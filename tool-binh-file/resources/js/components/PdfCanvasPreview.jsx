@@ -1443,21 +1443,33 @@ export default function PdfCanvasPreview({
           )}
         </div>
 
-        <div className="hidden md:flex items-center gap-3.5">
+        <div className="hidden md:flex items-center gap-3 overflow-x-auto" data-testid="canvas-legend-bar">
           {parityCheck?.status === PARITY_STATUS.VERIFIED && (
             <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[#064E3B] font-semibold text-[10px] whitespace-nowrap">
               ✓ Khớp PDF xuất
             </span>
           )}
-          <span className="flex items-center gap-1.5">
-            <span className="w-3.5 border-t-[1.5px] border-dashed border-[#DC4545] inline-block" /> Bleed
+          <span className="flex items-center gap-1.5 whitespace-nowrap">
+            <span className="w-3.5 border-t-[1.5px] border-[#e11d48] inline-block" /> Đường cắt (CutContour)
           </span>
-          <span className="flex items-center gap-1.5">
-            <span className="w-3.5 border-t-[1.5px] border-[#475569] inline-block" /> Trim
+          <span className="flex items-center gap-1.5 whitespace-nowrap">
+            <span className="w-3.5 border-t-[1.5px] border-dashed border-[#06b6d4] inline-block" /> Tràn nền (Bleed)
           </span>
+          {(showSafeZoneOverlay || plan?.mode === 'sticker' || activeSheet?.isV1Authoritative) && (
+            <span className="flex items-center gap-1.5 whitespace-nowrap">
+              <span className="w-3.5 border-t-[1.5px] border-[#ec008c] inline-block" /> Vùng in an toàn (tự ẩn khi xuất)
+            </span>
+          )}
+          {((Array.isArray(activeSheet?.quietZoneRectsMm) && activeSheet.quietZoneRectsMm.length > 0) ||
+            (Array.isArray(activeSheet?.pontMarks) && activeSheet.pontMarks.length > 0) ||
+            (Array.isArray(activeSheet?.marks?.registrations) && activeSheet.marks.registrations.length > 0)) && (
+            <span className="flex items-center gap-1.5 whitespace-nowrap">
+              <span className="w-3.5 border-t-[1.5px] border-dashed border-amber-500 inline-block" /> Vùng trống mắt đọc boong
+            </span>
+          )}
           {showSafeArea && (
-            <span className="flex items-center gap-1.5">
-              <span className="w-3.5 border-t-[1.5px] border-dashed border-[#087F5B] inline-block" /> Safe ({safeInsetMm}mm)
+            <span className="flex items-center gap-1.5 whitespace-nowrap">
+              <span className="w-3.5 border-t-[1.5px] border-dashed border-[#087F5B] inline-block" /> Lề an toàn ({safeInsetMm}mm)
             </span>
           )}
         </div>

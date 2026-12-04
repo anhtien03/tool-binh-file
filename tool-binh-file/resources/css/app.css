@@ -179,3 +179,26 @@ aside input[type='checkbox'],
 aside input[type='radio'] {
   flex-shrink: 0;
 }
+
+/* Animated shimmer progress bar sheen for OptimizationProgressCard */
+@keyframes pk-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.pk-shimmer-bar {
+  background-image: linear-gradient(
+    90deg,
+    #2563eb 0%,
+    #3b82f6 35%,
+    #93c5fd 50%,
+    #3b82f6 65%,
+    #2563eb 100%
+  );
+  background-size: 200% 100%;
+  animation: pk-shimmer 1.6s linear infinite;
+}

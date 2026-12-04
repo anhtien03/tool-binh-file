@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import { PkIcon } from './PrintKitUI';
+import OptimizationProgressCard from './OptimizationProgressCard';
+import { humanizePrintKitMessage } from '../engine/humanizePrintKitError.js';
 import {
   buildPaperTransparentCanvas,
   drawContourBleedFillPreview,
@@ -378,7 +380,7 @@ export default function BleedAndContourStudio({
             current: idx + 1,
             total: targetList.length,
             pageNum: pNum,
-            stageText: `Trang ${pNum} đã BLEED Ready (dùng cache)`,
+            stageText: `Trang ${pNum} đã sẵn sàng (dùng cache)`,
           });
           continue;
         }
@@ -389,8 +391,8 @@ export default function BleedAndContourStudio({
           pageNum: pNum,
           stageText:
             existingStage === PAGE_STAGE.CUT_READY
-              ? `Cập nhật BLEED trang ${pNum}/${targetList.length}...`
-              : `Đang bóc tách trang ${pNum}/${targetList.length}...`,
+              ? `Đang tạo bù xén an toàn trang ${pNum}/${targetList.length}...`
+              : `Đang dò đường bế vector trang ${pNum}/${targetList.length}...`,
         });
         await new Promise((r) => setTimeout(r, 0));
 
@@ -1410,28 +1412,37 @@ export default function BleedAndContourStudio({
             <span className="px-2 py-0.5 rounded bg-[#DDF5EC] text-[#064E3B] font-bold">
               {subMode === 'contour' ? `${contoursMm.length} tem nhận diện` : `Bleed +${bleedAllMm}mm`}
             </span>
-            {subMode === 'contour' && renderedCanvas && (
-              <span
-                title={
-                  contourProvenance.fallbackReason
-                    ? `Nguồn: ${contourProvenance.provenance} · Lý do: ${contourProvenance.fallbackReason} · ${actualDpi} DPI`
-                    : `Nguồn: ${contourProvenance.provenance}${contourProvenance.selectionMode ? ` (${contourProvenance.selectionMode})` : ''} · ${actualDpi} DPI`
-                }
-                className={`px-2 py-0.5 rounded font-bold text-[10px] border ${contourProvenance.badgeTone === 'emerald'
-                  ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
-                  : contourProvenance.badgeTone === 'sky'
-                    ? 'bg-sky-50 border-sky-300 text-sky-800'
-                    : contourProvenance.badgeTone === 'amber'
-                      ? 'bg-amber-50 border-amber-300 text-amber-800'
-                      : contourProvenance.badgeTone === 'rose'
-                        ? 'bg-rose-50 border-rose-300 text-rose-800'
-                        : 'bg-indigo-50 border-indigo-200 text-indigo-800'
-                  }`}
-              >
-                {contourProvenance.badgeLabel}
-                {contourProvenance.provenance === CONTOUR_PROVENANCE.RASTER_DERIVED ? ` · ${actualDpi} DPI` : ''}
-              </span>
-            )}
+            {subMode === 'contour' && renderedCanvas && (() => {
+              const friendlyBadgeLabel =
+                contourProvenance.provenance === CONTOUR_PROVENANCE.VECTOR_ORIGINAL
+                  ? 'Vector gốc chuẩn'
+                  : contourProvenance.provenance === CONTOUR_PROVENANCE.VECTOR_TRANSFORMED
+                    ? `Vector đã chỉnh (${offsetMm > 0 ? '+' : ''}${offsetMm}mm)`
+                    : contourProvenance.provenance === CONTOUR_PROVENANCE.VECTOR_IMPORT_REJECTED
+                      ? 'Cần kiểm tra đường bế'
+                      : 'Dò biên tự động';
+              return (
+                <span
+                  title={
+                    contourProvenance.fallbackReason
+                      ? `${contourProvenance.badgeLabel} · ${contourProvenance.provenance} · ${contourProvenance.fallbackReason} · ${actualDpi} DPI`
+                      : `${contourProvenance.badgeLabel} · ${contourProvenance.provenance}${contourProvenance.selectionMode ? ` (${contourProvenance.selectionMode})` : ''} · ${actualDpi} DPI`
+                  }
+                  className={`px-2 py-0.5 rounded font-bold text-[10px] border ${contourProvenance.badgeTone === 'emerald'
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                    : contourProvenance.badgeTone === 'sky'
+                      ? 'bg-sky-50 border-sky-300 text-sky-800'
+                      : contourProvenance.badgeTone === 'amber'
+                        ? 'bg-amber-50 border-amber-300 text-amber-800'
+                        : contourProvenance.badgeTone === 'rose'
+                          ? 'bg-rose-50 border-rose-300 text-rose-800'
+                          : 'bg-indigo-50 border-indigo-200 text-indigo-800'
+                    }`}
+                >
+                  {friendlyBadgeLabel}
+                </span>
+              );
+            })()}
             <span className="px-2 py-0.5 rounded bg-white border border-[#E2E8F0] text-[#17212F] font-semibold">
               {sizeMm.w} × {sizeMm.h} mm
             </span>
@@ -1537,28 +1548,37 @@ export default function BleedAndContourStudio({
           className={`relative flex-1 w-full flex overflow-auto p-6 select-none bg-[#52565E] ${isPanning ? 'cursor-grabbing' : 'cursor-grab'
             }`}
         >
-          {(loading || isTracing) && (
-            <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-2xs flex items-center justify-center p-4 pointer-events-none">
-              <div className="w-full max-w-sm bg-white rounded-xl border border-[#E2E8F0] shadow-2xl p-5 flex flex-col items-center gap-3 text-center">
-                <div className="relative w-12 h-12 flex items-center justify-center">
-                  <div className="absolute inset-0 rounded-full border-4 border-[#DDF5EC]" />
-                  <div className="absolute inset-0 rounded-full border-4 border-[#087F5B] border-t-transparent animate-spin" />
-                  <span className="text-[11px] font-extrabold font-mono text-[#087F5B]">
-                    {loading ? `${Math.max(10, loadPct)}%` : '300'}
-                  </span>
-                </div>
-                <div className="text-xs font-bold text-[#17212F]">
-                  {loading ? loadStage || 'Đang tải & kết xuất file ở 300 DPI...' : 'Đang dò đường bế Bézier & bù xén...'}
-                </div>
-                <div className="w-full h-2 bg-[#F3F5F7] rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-[#087F5B] transition-all duration-150 rounded-full"
-                    style={{ width: `${loading ? Math.max(12, loadPct) : 92}%` }}
-                  />
-                </div>
-              </div>
-            </div>
-          )}
+          {(loading || isTracing) && (() => {
+            const progressTitle = batchProgress
+              ? batchProgress.stageText || 'Đang tạo bù xén an toàn'
+              : loading
+                ? loadPct < 45
+                  ? 'Đang đọc file & tách nền'
+                  : loadPct < 80
+                    ? 'Đang dò đường bế vector'
+                    : 'Đang tạo bù xén an toàn'
+                : 'Đang dò đường bế vector';
+            const progressSubtitle = batchProgress
+              ? `Đang xử lý trang ${batchProgress.current}/${batchProgress.total} – vui lòng chờ giây lát.`
+              : loading
+                ? loadStage || 'Hệ thống đang chuẩn bị dữ liệu in sắc nét 300 DPI – vui lòng chờ giây lát.'
+                : 'Đang tạo bù xén an toàn và tối ưu đường cắt theo hình gốc.';
+            const progressPercent = batchProgress
+              ? Math.round((batchProgress.current / Math.max(1, batchProgress.total)) * 100)
+              : loading
+                ? Math.max(12, loadPct)
+                : 68;
+            return (
+              <OptimizationProgressCard
+                visible
+                floating
+                title={progressTitle}
+                subtitle={progressSubtitle}
+                percent={progressPercent}
+                onCancel={batchProgress ? () => { batchCancelRef.current = true; } : null}
+              />
+            );
+          })()}
           <div className="m-auto shrink-0">
             <canvas
               ref={previewCanvasRef}
@@ -1813,22 +1833,57 @@ export default function BleedAndContourStudio({
               </div>
             )}
           </div>
-          {error && <div className="p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[11px]">⚠️ {error}</div>}
+          {error && (() => {
+            const friendlyErr = humanizePrintKitMessage(error, { bleedMm: bleedOffsetMm });
+            const isWarn = friendlyErr.severity === 'warning';
+            return (
+              <div className={`p-2.5 rounded-lg border text-[11px] flex flex-col gap-1.5 ${isWarn ? 'bg-amber-50 border-amber-200 text-amber-900' : 'bg-rose-50 border-rose-200 text-rose-800'}`}>
+                <div className="font-bold">⚠️ {friendlyErr.title}</div>
+                <div className="leading-snug">{friendlyErr.detail}</div>
+                {friendlyErr.actions.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {friendlyErr.actions.map((act) => (
+                      <button
+                        key={act.id}
+                        type="button"
+                        onClick={() => {
+                          if (act.id === 'auto_extract_all' && totalPdfPages > 1) {
+                            runBatchProcessPages(Array.from({ length: totalPdfPages }, (_, i) => i + 1));
+                          }
+                        }}
+                        className="px-2 py-1 rounded-md bg-[#087F5B] hover:bg-[#064E3B] text-white text-[10.5px] font-bold cursor-pointer"
+                      >
+                        {act.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {friendlyErr.raw && (
+                  <details className="pt-1 border-t border-current/15 text-[10px]">
+                    <summary className="cursor-pointer font-semibold opacity-75 hover:opacity-100 select-none">
+                      Chi tiết kỹ thuật
+                    </summary>
+                    <div className="mt-1 font-mono text-[10px] break-words opacity-85">
+                      {friendlyErr.raw}
+                    </div>
+                  </details>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Provenance & Confirmation Banner (Points A, B, E) */}
           {subMode === 'contour' && renderedCanvas && (contourProvenance.requiresUserConfirmation || contourProvenance.fallbackReason || forceRasterFallback) && (
             <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-[11px] flex flex-col gap-1.5">
               <div className="font-bold flex items-center justify-between gap-1">
-                <span>{contourProvenance.badgeLabel}</span>
-                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/80 text-amber-900">
-                  {contourProvenance.provenance}
+                <span>
+                  {contourProvenance.requiresUserConfirmation
+                    ? 'Cần xác nhận cách dò đường bế'
+                    : forceRasterFallback
+                      ? 'Đang dò đường bế từ hình ảnh'
+                      : 'Đang dùng chế độ dò biên tự động'}
                 </span>
               </div>
-              {contourProvenance.fallbackReason && (
-                <div className="font-mono text-[10px] text-amber-800">
-                  Lý do: {contourProvenance.fallbackReason} · Render: {actualDpi} DPI
-                </div>
-              )}
               {contourProvenance.requiresUserConfirmation && (
                 <div className="flex flex-wrap gap-1.5 pt-1">
                   {contourProvenance.confirmationKind === 'CONFIRM_RASTER_FOR_TRANSFORM' && (
@@ -1842,7 +1897,7 @@ export default function BleedAndContourStudio({
                       }}
                       className="px-2 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[10px] font-bold cursor-pointer"
                     >
-                      Giữ PDF Vector gốc (Offset 0)
+                      Giữ đường bế vector gốc (Offset 0)
                     </button>
                   )}
                   <button
@@ -1853,7 +1908,7 @@ export default function BleedAndContourStudio({
                     }}
                     className="px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-bold cursor-pointer"
                   >
-                    Xác nhận chuyển sang Raster (High Detail)
+                    Dò lại chi tiết cao từ ảnh
                   </button>
                 </div>
               )}
@@ -1868,9 +1923,20 @@ export default function BleedAndContourStudio({
                   }}
                   className="self-start px-2 py-1 rounded-lg bg-white border border-emerald-400 text-emerald-800 text-[10px] font-bold cursor-pointer"
                 >
-                  ↩ Quay lại PDF VECTOR — ORIGINAL
+                  ↩ Quay lại đường bế vector gốc
                 </button>
               )}
+              <details className="pt-1 border-t border-amber-200/80 text-[10px] text-amber-900">
+                <summary className="cursor-pointer font-semibold opacity-80 hover:opacity-100 select-none">
+                  Chi tiết kỹ thuật
+                </summary>
+                <div className="mt-1 font-mono text-[10px] leading-relaxed">
+                  <div>Nguồn: {contourProvenance.badgeLabel} ({contourProvenance.provenance})</div>
+                  {contourProvenance.fallbackReason && (
+                    <div>Mã lý do: {contourProvenance.fallbackReason} · Render: {actualDpi} DPI</div>
+                  )}
+                </div>
+              </details>
             </div>
           )}
 
@@ -2474,95 +2540,99 @@ export default function BleedAndContourStudio({
                         ? 'bg-amber-50 border-amber-300 text-amber-950'
                         : 'bg-rose-50 border-rose-300 text-rose-950';
                     const headerTitle = prodReady
-                      ? '✓ Kiểm tra hình học đạt chuẩn'
+                      ? '✓ Đường cắt & bù xén đạt chuẩn'
                       : geomOk && !tolOk
-                        ? '⚠ BLEED cần kiểm tra'
-                        : '⚠️ Cảnh báo hình học';
+                        ? '⚠ Cần kiểm tra độ rộng bù xén'
+                        : '⚠️ Đường bế cần điều chỉnh';
+                    const operatorSummary = prodReady
+                      ? `Đã sẵn sàng sản xuất (${v.stickerCount} tem khớp biên, không chồng lấn).`
+                      : geomOk && !tolOk
+                        ? `${failedList.length || (v.stickerCount - (ps?.passedCount ?? 0))} tem có phần tràn nền mỏng hơn mức cài đặt.`
+                        : 'Phát hiện đường cắt chưa khép kín hoặc đang chạm vào tem kế bên.';
 
                     return (
                       <div className={`rounded-xl p-2.5 border text-[11px] flex flex-col gap-1.5 ${cardClass}`}>
-                        <div className="font-bold flex items-center justify-between">
+                        <div className="font-bold flex items-center justify-between gap-2">
                           <span>{headerTitle}</span>
-                          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/80 font-bold text-slate-700">
-                            {actualDpi} DPI
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/80 font-bold text-slate-700 shrink-0">
+                            {v.stickerCount} tem
                           </span>
                         </div>
+                        <div className="text-[11px] leading-snug opacity-90">
+                          {operatorSummary}
+                        </div>
 
-                        {prodReady ? (
-                          <>
-                            <div className="font-mono text-[10px] text-slate-700 leading-relaxed">
-                              • {v.closedCount}/{v.stickerCount} CUT khép kín
-                              {bleedActive ? (
-                                <>
-                                  <br />• {v.bleedPathCount}/{v.stickerCount} BLEED khép kín
-                                </>
-                              ) : null}
-                              <br />• Tự giao: {v.selfIntersections + (v.bleedSelfIntersections || 0)} · Va chạm:{' '}
-                              {v.collisions.length === 0 ? '0' : `${v.collisions.length} cặp`}
-                            </div>
-
-                            {bleedActive && ps && (
-                              <div className="pt-1.5 border-t border-emerald-200/80 font-mono text-[10px] text-slate-700 leading-relaxed">
-                                <div className="font-sans font-bold text-[10px] text-[#146C53] mb-0.5">
-                                  Precision BLEED ({ps.passedCount}/{ps.totalCount} đạt):
+                        <details className="pt-1 border-t border-current/15 text-[10px]">
+                          <summary className="cursor-pointer font-semibold opacity-80 hover:opacity-100 select-none">
+                            Chi tiết kỹ thuật
+                          </summary>
+                          <div className="mt-1.5 flex flex-col gap-1.5">
+                            {prodReady ? (
+                              <>
+                                <div className="font-mono text-[10px] text-slate-700 leading-relaxed">
+                                  • Độ phân giải: {actualDpi} DPI
+                                  <br />• {v.closedCount}/{v.stickerCount} CUT khép kín
+                                  {bleedActive ? (
+                                    <>
+                                      <br />• {v.bleedPathCount}/{v.stickerCount} BLEED khép kín
+                                    </>
+                                  ) : null}
+                                  <br />• Tự giao: {v.selfIntersections + (v.bleedSelfIntersections || 0)} · Va chạm:{' '}
+                                  {v.collisions.length === 0 ? '0' : `${v.collisions.length} cặp`}
                                 </div>
-                                • Mục tiêu: +{Number(ps.targetMm).toFixed(2)} mm (dung sai {Number(ps.toleranceUnderMm).toFixed(2)} mm)
-                                <br />• Nhỏ nhất: {ps.minDistMm != null ? Number(ps.minDistMm).toFixed(2) : '—'} mm · TB:{' '}
-                                {ps.avgDistMm != null ? Number(ps.avgDistMm).toFixed(2) : '—'} mm
-                                <br />• Sai lệch lớn nhất: {ps.maxDeficitMm > 0 ? `-${Number(ps.maxDeficitMm).toFixed(2)} mm` : '0.00 mm'}
-                              </div>
-                            )}
 
-                            <div className="pt-1 border-t border-emerald-200/80 text-[11px] font-extrabold text-[#146C53]">
-                              ✓ Sẵn sàng sản xuất
-                            </div>
-                          </>
-                        ) : geomOk && !tolOk ? (
-                          <>
-                            <div className="font-mono text-[10px] text-amber-900 font-semibold">
-                              {ps?.passedCount ?? 0}/{ps?.totalCount ?? v.stickerCount} đạt dung sai (≤ {Number(ps?.toleranceUnderMm ?? 0.15).toFixed(2)} mm)
-                            </div>
-                            {failedList.length > 0 && (
-                              <div className="flex flex-col gap-1 bg-white/75 rounded-lg p-1.5 border border-amber-200 font-mono text-[10px] text-amber-950">
-                                {failedList.slice(0, 4).map((item) => (
-                                  <div key={item.sticker} className="leading-snug">
-                                    <span className="font-bold">Tem #{item.sticker}</span>: Mục tiêu {Number(item.targetMm).toFixed(2)} mm · Thực tế nhỏ nhất{' '}
-                                    <span className="font-bold text-rose-700">{Number(item.minDistMm).toFixed(2)} mm</span> · Thiếu{' '}
-                                    <span className="font-bold text-rose-700">{Number(item.deficitMm).toFixed(2)} mm</span>
+                                {bleedActive && ps && (
+                                  <div className="pt-1 border-t border-emerald-200/80 font-mono text-[10px] text-slate-700 leading-relaxed">
+                                    <div className="font-sans font-bold text-[10px] text-[#146C53] mb-0.5">
+                                      Precision BLEED ({ps.passedCount}/{ps.totalCount} đạt):
+                                    </div>
+                                    • Mục tiêu: +{Number(ps.targetMm).toFixed(2)} mm (dung sai {Number(ps.toleranceUnderMm).toFixed(2)} mm)
+                                    <br />• Nhỏ nhất: {ps.minDistMm != null ? Number(ps.minDistMm).toFixed(2) : '—'} mm · TB:{' '}
+                                    {ps.avgDistMm != null ? Number(ps.avgDistMm).toFixed(2) : '—'} mm
+                                    <br />• Sai lệch lớn nhất: {ps.maxDeficitMm > 0 ? `-${Number(ps.maxDeficitMm).toFixed(2)} mm` : '0.00 mm'}
                                   </div>
-                                ))}
-                                {failedList.length > 4 && (
-                                  <div className="text-[9px] text-amber-700">+{failedList.length - 4} tem khác chưa đạt dung sai</div>
                                 )}
-                              </div>
+                              </>
+                            ) : geomOk && !tolOk ? (
+                              <>
+                                <div className="font-mono text-[10px] text-amber-900 font-semibold">
+                                  {ps?.passedCount ?? 0}/{ps?.totalCount ?? v.stickerCount} đạt dung sai (≤ {Number(ps?.toleranceUnderMm ?? 0.15).toFixed(2)} mm) · {actualDpi} DPI
+                                </div>
+                                {failedList.length > 0 && (
+                                  <div className="flex flex-col gap-1 bg-white/75 rounded-lg p-1.5 border border-amber-200 font-mono text-[10px] text-amber-950">
+                                    {failedList.slice(0, 4).map((item) => (
+                                      <div key={item.sticker} className="leading-snug">
+                                        <span className="font-bold">Tem #{item.sticker}</span>: Mục tiêu {Number(item.targetMm).toFixed(2)} mm · Thực tế nhỏ nhất{' '}
+                                        <span className="font-bold text-rose-700">{Number(item.minDistMm).toFixed(2)} mm</span> · Thiếu{' '}
+                                        <span className="font-bold text-rose-700">{Number(item.deficitMm).toFixed(2)} mm</span>
+                                      </div>
+                                    ))}
+                                    {failedList.length > 4 && (
+                                      <div className="text-[9px] text-amber-700">+{failedList.length - 4} tem khác chưa đạt dung sai</div>
+                                    )}
+                                  </div>
+                                )}
+                              </>
+                            ) : (
+                              <>
+                                <div className="font-mono text-[10px] text-rose-900 leading-relaxed">
+                                  • Độ phân giải: {actualDpi} DPI
+                                  <br />• {v.closedCount}/{v.stickerCount} CUT khép kín
+                                  {bleedActive ? ` · ${v.bleedPathCount}/${v.stickerCount} BLEED` : ''}
+                                  <br />• Tự giao: {v.selfIntersections + (v.bleedSelfIntersections || 0)} · Va chạm:{' '}
+                                  {v.collisions.length === 0 ? '0' : `${v.collisions.length} cặp`}
+                                </div>
+                                {v.errors?.length > 0 && (
+                                  <div className="bg-white/75 rounded-lg p-1.5 border border-rose-200 text-[10px] text-rose-900 leading-snug">
+                                    {v.errors.slice(0, 3).map((msg, i) => (
+                                      <div key={i}>• {msg}</div>
+                                    ))}
+                                  </div>
+                                )}
+                              </>
                             )}
-                            <div className="pt-1 border-t border-amber-200/80 font-mono text-[10px] leading-relaxed">
-                              • Hình học: <span className="font-bold text-emerald-700">hợp lệ</span>
-                              <br />• Precision: <span className="font-bold text-rose-700">không đạt</span>
-                              <br />• Sẵn sàng sản xuất: <span className="font-extrabold text-rose-700">KHÔNG</span>
-                            </div>
-                          </>
-                        ) : (
-                          <>
-                            <div className="font-mono text-[10px] text-rose-900 leading-relaxed">
-                              • {v.closedCount}/{v.stickerCount} CUT khép kín
-                              {bleedActive ? ` · ${v.bleedPathCount}/${v.stickerCount} BLEED` : ''}
-                              <br />• Tự giao: {v.selfIntersections + (v.bleedSelfIntersections || 0)} · Va chạm:{' '}
-                              {v.collisions.length === 0 ? '0' : `${v.collisions.length} cặp`}
-                            </div>
-                            {v.errors?.length > 0 && (
-                              <div className="bg-white/75 rounded-lg p-1.5 border border-rose-200 text-[10px] text-rose-900 leading-snug">
-                                {v.errors.slice(0, 3).map((msg, i) => (
-                                  <div key={i}>• {msg}</div>
-                                ))}
-                              </div>
-                            )}
-                            <div className="pt-1 border-t border-rose-200/80 font-mono text-[10px] leading-relaxed">
-                              • Hình học: <span className="font-bold text-rose-700">không hợp lệ</span>
-                              <br />• Sẵn sàng sản xuất: <span className="font-extrabold text-rose-700">KHÔNG</span>
-                            </div>
-                          </>
-                        )}
+                          </div>
+                        </details>
                       </div>
                     );
                   })()}
@@ -2675,13 +2745,13 @@ export default function BleedAndContourStudio({
                 const needBatchCount = counts.loaded + counts.cutOnly;
                 const batchBtnLabel =
                   counts.loaded === 0 && counts.cutOnly > 0
-                    ? `Cập nhật BLEED (${counts.cutOnly} trang)`
+                    ? `Cập nhật bù xén (${counts.cutOnly} trang)`
                     : `Bóc tách tất cả (${totalPdfPages} trang)`;
                 return (
                   <div className="flex flex-col gap-2 text-[11px] bg-white/90 border border-emerald-200 rounded-lg px-2.5 py-2">
                     <div className="flex items-center justify-between gap-1.5">
                       <span className="font-bold text-slate-700">
-                        Trạng thái từng trang ({counts.ready}/{totalPdfPages} BLEED Ready)
+                        Trạng thái từng trang ({counts.ready}/{totalPdfPages} trang sẵn sàng)
                       </span>
                       {batchProgress ? (
                         <button

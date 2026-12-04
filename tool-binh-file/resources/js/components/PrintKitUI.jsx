@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 
 /**
  * Crisp 16-18px Desktop Vector Icons for PrintKit Professional 2.0
@@ -309,6 +309,33 @@ export function PkIcon({ name, className = 'w-4 h-4' }) {
           <line x1="12" y1="3" x2="12" y2="15" />
         </svg>
       );
+    case 'help':
+      return (
+        <svg {...props}>
+          <circle cx="12" cy="12" r="10" />
+          <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+          <line x1="12" y1="17" x2="12.01" y2="17" />
+        </svg>
+      );
+    case 'keyboard':
+      return (
+        <svg {...props}>
+          <rect x="2" y="5" width="20" height="14" rx="2" />
+          <line x1="6" y1="9" x2="6.01" y2="9" />
+          <line x1="10" y1="9" x2="10.01" y2="9" />
+          <line x1="14" y1="9" x2="14.01" y2="9" />
+          <line x1="18" y1="9" x2="18.01" y2="9" />
+          <line x1="8" y1="15" x2="16" y2="15" />
+        </svg>
+      );
+    case 'flip':
+      return (
+        <svg {...props}>
+          <line x1="12" y1="3" x2="12" y2="21" strokeDasharray="2 2" />
+          <polygon points="8 7 3 12 8 17 8 7" />
+          <polygon points="16 7 21 12 16 17 16 7" />
+        </svg>
+      );
     default:
       return (
         <svg {...props}>
@@ -400,6 +427,308 @@ export function PrepressRulerBar({
           style={{ top: `${Math.round(originPx + cursorMm * safePxPerMm)}px` }}
         />
       )}
+    </div>
+  );
+}
+
+/**
+ * Unified Drag-and-Drop + Click-to-Browse Upload Dropzone (UX-3 Design System)
+ */
+export function PkUploadDropzone({
+  accept = '.pdf,application/pdf',
+  multiple = false,
+  title = 'Thả file PDF vào đây hoặc bấm chọn',
+  subtitle = 'Hỗ trợ kéo-thả trực tiếp, xử lý cục bộ trên trình duyệt',
+  onFilesSelected,
+  compact = false,
+  className = '',
+}) {
+  const [isDragging, setIsDragging] = useState(false);
+  const inputRef = useRef(null);
+
+  const emitFiles = (fileList) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
+    if (typeof onFilesSelected === 'function') {
+      onFilesSelected(files);
+    }
+  };
+
+  const handleDragOver = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!isDragging) setIsDragging(true);
+  };
+
+  const handleDragLeave = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+  };
+
+  const handleDrop = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+    emitFiles(e.dataTransfer?.files);
+  };
+
+  const handleChange = (e) => {
+    emitFiles(e.target.files);
+    e.target.value = '';
+  };
+
+  if (compact) {
+    return (
+      <label
+        onDragOver={handleDragOver}
+        onDragEnter={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+        className={`w-full flex items-center justify-center gap-2 cursor-pointer rounded-xl border-2 border-dashed px-3 py-2 text-center transition-all focus-within:ring-2 focus-within:ring-[#087F5B] ${
+          isDragging
+            ? 'border-[#087F5B] bg-[#DDF5EC] ring-2 ring-[#087F5B]/35'
+            : 'border-[#087F5B]/40 bg-[#E6F4EF]/45 hover:bg-[#E6F4EF]/80 hover:border-[#087F5B]'
+        } ${className}`}
+      >
+        <PkIcon name="upload" className="w-3.5 h-3.5 text-[#087F5B] shrink-0" />
+        <span className="text-xs font-bold text-[#087F5B] truncate">{title}</span>
+        <input
+          ref={inputRef}
+          type="file"
+          accept={accept}
+          multiple={multiple}
+          className="sr-only"
+          onChange={handleChange}
+        />
+      </label>
+    );
+  }
+
+  return (
+    <label
+      onDragOver={handleDragOver}
+      onDragEnter={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      className={`cursor-pointer rounded-2xl border-2 border-dashed px-8 py-9 flex flex-col items-center justify-center gap-2.5 text-center transition-all shadow-xl focus-within:ring-2 focus-within:ring-[#087F5B] ${
+        isDragging
+          ? 'border-[#087F5B] bg-[#DDF5EC] ring-4 ring-[#087F5B]/25 scale-[1.01]'
+          : 'border-[#087F5B]/50 bg-white hover:bg-[#E6F4EF]/55 hover:border-[#087F5B]'
+      } ${className}`}
+    >
+      <div
+        className={`w-12 h-12 rounded-2xl flex items-center justify-center transition-colors ${
+          isDragging ? 'bg-[#087F5B] text-white' : 'bg-[#DDF5EC] text-[#087F5B]'
+        }`}
+      >
+        <PkIcon name="upload" className="w-6 h-6" />
+      </div>
+      <span className="text-sm font-extrabold text-[#17212F]">{title}</span>
+      {subtitle && <span className="text-xs text-[#475569] max-w-md">{subtitle}</span>}
+      <span className="mt-1 px-3 py-1 rounded-lg bg-[#087F5B] text-white text-[11px] font-bold shadow-2xs">
+        Chọn file từ máy tính
+      </span>
+      <input
+        ref={inputRef}
+        type="file"
+        accept={accept}
+        multiple={multiple}
+        className="sr-only"
+        onChange={handleChange}
+      />
+    </label>
+  );
+}
+
+/**
+ * Unified Compact Canvas Zoom & Fit Bar (UX-3 Design System)
+ */
+export function PkZoomBar({ zoom, onZoomChange, onFit, min = 0.4, max = 4, extraActions = null }) {
+  const safeZoom = Number.isFinite(zoom) ? zoom : 1;
+  const clampZoom = (val) => Math.round(Math.min(max, Math.max(min, val)) * 100) / 100;
+  const step = safeZoom >= 2 ? 0.25 : 0.15;
+
+  const handleZoomOut = () => {
+    if (typeof onZoomChange === 'function') {
+      onZoomChange(clampZoom(safeZoom - step));
+    }
+  };
+
+  const handleZoomIn = () => {
+    if (typeof onZoomChange === 'function') {
+      onZoomChange(clampZoom(safeZoom + step));
+    }
+  };
+
+  const handleFit = () => {
+    if (typeof onFit === 'function') {
+      onFit();
+    } else if (typeof onZoomChange === 'function') {
+      onZoomChange(1);
+    }
+  };
+
+  return (
+    <div className="inline-flex items-center gap-1 bg-white border border-[#E2E8F0] rounded-lg px-1 py-0.5 shadow-2xs text-xs">
+      <button
+        type="button"
+        onClick={handleZoomOut}
+        disabled={safeZoom <= min}
+        title="Thu nhỏ"
+        className="w-6 h-6 rounded flex items-center justify-center text-[#334155] hover:bg-[#E6F4EF] hover:text-[#087F5B] disabled:opacity-35 font-bold cursor-pointer transition-colors"
+      >
+        −
+      </button>
+      <span className="min-w-[44px] text-center font-mono font-bold text-[#17212F] select-none">
+        {Math.round(safeZoom * 100)}%
+      </span>
+      <button
+        type="button"
+        onClick={handleZoomIn}
+        disabled={safeZoom >= max}
+        title="Phóng to"
+        className="w-6 h-6 rounded flex items-center justify-center text-[#334155] hover:bg-[#E6F4EF] hover:text-[#087F5B] disabled:opacity-35 font-bold cursor-pointer transition-colors"
+      >
+        +
+      </button>
+      <div className="w-px h-4 bg-[#E2E8F0] mx-0.5" />
+      <button
+        type="button"
+        onClick={handleFit}
+        title="Vừa khung nhìn (Ctrl+0)"
+        className="px-2 h-6 rounded text-[11px] font-semibold text-[#334155] hover:bg-[#E6F4EF] hover:text-[#087F5B] cursor-pointer transition-colors"
+      >
+        Vừa khung
+      </button>
+      {extraActions && (
+        <>
+          <div className="w-px h-4 bg-[#E2E8F0] mx-0.5" />
+          <div className="flex items-center gap-1">{extraActions}</div>
+        </>
+      )}
+    </div>
+  );
+}
+
+const PK_SHORTCUT_ITEMS = [
+  { keys: 'Ctrl+K', desc: 'Mở tìm công cụ nhanh (Studio Switcher)' },
+  { keys: 'Space', desc: 'Giữ Space + kéo chuột để dịch chuyển (Pan) bàn làm việc' },
+  { keys: 'Ctrl+0', desc: 'Đưa khung xem về Vừa khung (Fit to view)' },
+  { keys: 'Escape', desc: 'Thoát chế độ Focus hoặc đóng hộp thoại đang mở' },
+  { keys: 'F1 / ?', desc: 'Mở hoặc đóng bảng Phím tắt & Hướng dẫn nhanh' },
+];
+
+const PK_PRINT_TIPS = [
+  {
+    title: 'Luôn chọn Actual Size (100%) khi in',
+    desc: 'Tắt "Fit to page / Shrink to printable area" trong trình in để giữ chính xác kích thước mm và vị trí bon máy bế.',
+  },
+  {
+    title: 'Tách riêng File In và File Cắt sạch',
+    desc: 'Xuất riêng file In (có màu + bon định vị) và file Cắt sạch (đường bế vector) để máy bế đọc chuẩn, không cắt phạm nội dung.',
+  },
+  {
+    title: 'Kiểm tra gáy sách & in 2 mặt trước khi xuất',
+    desc: 'Dùng Trim & Shift (đảo X trang chẵn) hoặc Lật gương (Flip) cho mặt sau để căn khớp lề gáy khi in đảo mặt.',
+  },
+];
+
+/**
+ * Vietnamese Keyboard Shortcuts & Quick Prepress Help Modal (UX-3 Design System)
+ */
+export function PkShortcutsModal({ open, onClose }) {
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape' && typeof onClose === 'function') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+      onClick={() => typeof onClose === 'function' && onClose()}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Phím tắt và Hướng dẫn nhanh"
+    >
+      <div
+        className="w-full max-w-lg bg-white rounded-2xl border border-[#E2E8F0] shadow-2xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-5 py-3.5 bg-[#F8FAFC] border-b border-[#E2E8F0] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-[#DDF5EC] text-[#087F5B] flex items-center justify-center">
+              <PkIcon name="keyboard" className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-extrabold text-[#17212F]">Phím tắt &amp; Hướng dẫn nhanh</h2>
+              <p className="text-[11px] text-[#64748B]">Thao tác nhanh trên bàn làm việc PrintKit</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => typeof onClose === 'function' && onClose()}
+            title="Đóng (Escape)"
+            className="w-7 h-7 rounded-lg bg-white border border-[#E2E8F0] hover:bg-slate-100 text-[#475569] flex items-center justify-center cursor-pointer"
+          >
+            <PkIcon name="close" className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="p-5 flex flex-col gap-4 max-h-[75vh] overflow-y-auto">
+          <div>
+            <div className="text-[11px] font-extrabold uppercase tracking-wide text-[#087F5B] mb-2">
+              Phím tắt bàn làm việc
+            </div>
+            <div className="divide-y divide-[#F1F5F9] rounded-xl border border-[#E2E8F0] overflow-hidden">
+              {PK_SHORTCUT_ITEMS.map((item) => (
+                <div key={item.keys} className="px-3.5 py-2.5 bg-white flex items-center justify-between gap-3">
+                  <span className="text-xs text-[#334155] font-medium">{item.desc}</span>
+                  <kbd className="px-2 py-0.5 rounded-md bg-[#F1F5F9] border border-[#CBD5E1] text-[11px] font-mono font-bold text-[#0F172A] shrink-0">
+                    {item.keys}
+                  </kbd>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <div className="text-[11px] font-extrabold uppercase tracking-wide text-[#087F5B] mb-2">
+              Lưu ý in &amp; gia công nhanh
+            </div>
+            <div className="flex flex-col gap-2">
+              {PK_PRINT_TIPS.map((tip) => (
+                <div
+                  key={tip.title}
+                  className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] px-3.5 py-2.5"
+                >
+                  <div className="text-xs font-bold text-[#17212F]">{tip.title}</div>
+                  <div className="text-[11px] text-[#475569] mt-0.5 leading-relaxed">{tip.desc}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="px-5 py-3 bg-[#F8FAFC] border-t border-[#E2E8F0] flex items-center justify-end">
+          <button
+            type="button"
+            onClick={() => typeof onClose === 'function' && onClose()}
+            className="px-4 py-1.5 rounded-lg bg-[#087F5B] hover:bg-[#06694B] text-white text-xs font-bold cursor-pointer transition-colors"
+          >
+            Đã hiểu
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

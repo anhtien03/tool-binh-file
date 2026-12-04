@@ -9,7 +9,18 @@ import {
   embedVietnameseFont,
   normalizeVietnamesePdfText,
 } from '../engine/pdfFontRegistry';
-import { PkIcon } from './PrintKitUI';
+import { PkIcon, PkUploadDropzone, PkZoomBar } from './PrintKitUI';
+import {
+  ANCHOR_LOCATIONS,
+  parsePageExpression,
+  parseShuffleExpression,
+  applyHeaderFooterSlug,
+  splitPdfByChunkSize,
+  insertPagesInterval,
+  overlayPdfVector,
+  flipPdfPages,
+  applyShuffleToPdf,
+} from '../engine/pdfSnakeUtilities';
 
 function hexToPdfRgb(hex) {
   const clean = String(hex || '#DC2626').replace('#', '').trim();
@@ -34,8 +45,156 @@ const RESIZE_PRESETS = [
   { key: 'Custom', label: 'Tùy chỉnh (W × H mm)...', w: 210, h: 297 },
 ];
 
+const FILEPREP_SUBTABS = [
+  {
+    id: 'organizer',
+    shortLabel: 'Xáo trộn',
+    badge: 'XÁO TRỘN & SẮP XẾP TRANG',
+    title: 'XÁO TRỘN & SẮP XẾP TRANG',
+    subtitle: 'Kéo thả đổi thứ tự, xoay, nhân bản, chèn trang trắng',
+  },
+  {
+    id: 'resize',
+    shortLabel: 'Co giãn',
+    badge: 'CO GIÃN TRANG (RESIZE PDF)',
+    title: 'CO GIÃN TRANG (RESIZE)',
+    subtitle: 'Đổi khổ trang PDF hàng loạt & tự động thêm Bleed',
+  },
+  {
+    id: 'crop',
+    shortLabel: 'Cắt lề',
+    badge: 'CẮT KHỔ TRANG (CROP PDF)',
+    title: 'CẮT KHỔ TRANG (CROP)',
+    subtitle: 'Cắt bỏ lề thừa / bon cắt cũ theo 4 cạnh hoặc vùng mực',
+  },
+  {
+    id: 'trimShift',
+    shortLabel: 'Dịch gáy',
+    badge: 'TRIM & SHIFT (DỊCH LỀ CHẴN / LẺ)',
+    title: 'TRIM & SHIFT (DỊCH LỀ)',
+    subtitle: 'Dịch chuyển nội dung trang Chẵn / Lẻ để chừa gáy đóng sách',
+  },
+  {
+    id: 'overlay',
+    shortLabel: 'Watermark',
+    badge: 'WATERMARK / CHỮ & LOGO',
+    title: 'WATERMARK / CHỮ & LOGO',
+    subtitle: 'Đóng dấu chữ tiếng Việt UTF-8 hoặc chèn Logo lên trang PDF',
+  },
+  {
+    id: 'headerFooter',
+    shortLabel: 'Mã lệnh in',
+    badge: 'MÃ LỆNH IN (HEADER / FOOTER)',
+    title: 'MÃ LỆNH IN (HEADER / FOOTER)',
+    subtitle: 'Gắn biến số trang, tên file, số tờ in theo lưới neo 9 điểm',
+  },
+  {
+    id: 'split',
+    shortLabel: 'Tách cụm',
+    badge: 'TÁCH PDF THEO CỤM (SPLIT)',
+    title: 'TÁCH PDF THEO CỤM (SPLIT)',
+    subtitle: 'Chia file PDF lớn thành nhiều phần cố định & tải gói ZIP',
+  },
+  {
+    id: 'insertPages',
+    shortLabel: 'Chèn trang',
+    badge: 'CHÈN TRANG CHU KỲ (INSERT PAGES)',
+    title: 'CHÈN TRANG CHU KỲ (INSERT)',
+    subtitle: 'Chèn file PDF thứ 2 xen kẽ hoặc lặp theo chu kỳ trang',
+  },
+  {
+    id: 'pdfOverlay',
+    shortLabel: 'Chồng Vector',
+    badge: 'CHỒNG FILE PDF VECTOR (OVERLAY)',
+    title: 'CHỒNG FILE PDF VECTOR',
+    subtitle: 'Đè lớp PDF vector (khung, nền, dấu) giữ nguyên độ nét 100%',
+  },
+  {
+    id: 'flipShuffle',
+    shortLabel: 'Lật & Shuffle',
+    badge: 'LẬT GƯƠNG & SHUFFLE NHANH',
+    title: 'LẬT GƯƠNG & SHUFFLE NHANH',
+    subtitle: 'Lật gương vector trang Chẵn/Lẻ hoặc sắp xếp nhanh theo biểu thức',
+  },
+];
+
+const ANCHOR_GRID_CELLS = [
+  { key: ANCHOR_LOCATIONS.TOP_LEFT, label: 'Trên Trái', dot: '↖' },
+  { key: ANCHOR_LOCATIONS.TOP_CENTER, label: 'Trên Giữa', dot: '↑' },
+  { key: ANCHOR_LOCATIONS.TOP_RIGHT, label: 'Trên Phải', dot: '↗' },
+  { key: ANCHOR_LOCATIONS.MID_LEFT, label: 'Giữa Trái', dot: '←' },
+  { key: ANCHOR_LOCATIONS.CENTER, label: 'Chính Giữa', dot: '•' },
+  { key: ANCHOR_LOCATIONS.MID_RIGHT, label: 'Giữa Phải', dot: '→' },
+  { key: ANCHOR_LOCATIONS.BOTTOM_LEFT, label: 'Dưới Trái', dot: '↙' },
+  { key: ANCHOR_LOCATIONS.BOTTOM_CENTER, label: 'Dưới Giữa', dot: '↓' },
+  { key: ANCHOR_LOCATIONS.BOTTOM_RIGHT, label: 'Dưới Phải', dot: '↘' },
+];
+
+const HEADER_FOOTER_CHIPS = [
+  { token: '[page-number]', label: '[page-number]' },
+  { token: '[page-count]', label: '[page-count]' },
+  { token: '[sheet-number]', label: '[sheet-number]' },
+  { token: '[file-name]', label: '[file-name]' },
+];
+
+function mirrorAnchorHorizontal(loc) {
+  if (loc === ANCHOR_LOCATIONS.TOP_LEFT) return ANCHOR_LOCATIONS.TOP_RIGHT;
+  if (loc === ANCHOR_LOCATIONS.TOP_RIGHT) return ANCHOR_LOCATIONS.TOP_LEFT;
+  if (loc === ANCHOR_LOCATIONS.MID_LEFT) return ANCHOR_LOCATIONS.MID_RIGHT;
+  if (loc === ANCHOR_LOCATIONS.MID_RIGHT) return ANCHOR_LOCATIONS.MID_LEFT;
+  if (loc === ANCHOR_LOCATIONS.BOTTOM_LEFT) return ANCHOR_LOCATIONS.BOTTOM_RIGHT;
+  if (loc === ANCHOR_LOCATIONS.BOTTOM_RIGHT) return ANCHOR_LOCATIONS.BOTTOM_LEFT;
+  return loc;
+}
+
+function getAnchorPreviewStyle(location, padXpx = 12, padYpx = 12) {
+  const style = { position: 'absolute' };
+  const isTop =
+    location === ANCHOR_LOCATIONS.TOP_LEFT ||
+    location === ANCHOR_LOCATIONS.TOP_CENTER ||
+    location === ANCHOR_LOCATIONS.TOP_RIGHT;
+  const isBottom =
+    location === ANCHOR_LOCATIONS.BOTTOM_LEFT ||
+    location === ANCHOR_LOCATIONS.BOTTOM_CENTER ||
+    location === ANCHOR_LOCATIONS.BOTTOM_RIGHT;
+  const isLeft =
+    location === ANCHOR_LOCATIONS.TOP_LEFT ||
+    location === ANCHOR_LOCATIONS.MID_LEFT ||
+    location === ANCHOR_LOCATIONS.BOTTOM_LEFT;
+  const isRight =
+    location === ANCHOR_LOCATIONS.TOP_RIGHT ||
+    location === ANCHOR_LOCATIONS.MID_RIGHT ||
+    location === ANCHOR_LOCATIONS.BOTTOM_RIGHT;
+
+  let tx = '0%';
+  let ty = '0%';
+  if (isTop) {
+    style.top = `${padYpx}px`;
+  } else if (isBottom) {
+    style.bottom = `${padYpx}px`;
+  } else {
+    style.top = '50%';
+    ty = '-50%';
+  }
+
+  if (isLeft) {
+    style.left = `${padXpx}px`;
+  } else if (isRight) {
+    style.right = `${padXpx}px`;
+  } else {
+    style.left = '50%';
+    tx = '-50%';
+  }
+
+  if (tx !== '0%' || ty !== '0%') {
+    style.transform = `translate(${tx}, ${ty})`;
+  }
+  return style;
+}
+
 export default function FilePrepStudio({
   activeTool = 'organizer',
+  onToolChange,
   initialFile,
   onSharedFileChange,
   onApplyToWorkspace,
@@ -45,6 +204,7 @@ export default function FilePrepStudio({
   isFocusMode = false,
   onToggleFocusMode,
 }) {
+  const [currentTool, setCurrentTool] = useState(activeTool || 'organizer');
   const [sourceFile, setSourceFile] = useState(null);
   const [pdfBytes, setPdfBytes] = useState(null);
   const [rawPages, setRawPages] = useState([]); // [{ origIndex, widthMm, heightMm, dataUrl, inkCropMm }]
@@ -54,6 +214,23 @@ export default function FilePrepStudio({
   const [error, setError] = useState(null);
   const [activePageIdx, setActivePageIdx] = useState(0);
   const [zoom, setZoom] = useState(1.0);
+
+  useEffect(() => {
+    if (activeTool) {
+      setCurrentTool(activeTool);
+    }
+  }, [activeTool]);
+
+  const handleSelectTool = (toolId) => {
+    setCurrentTool(toolId);
+    setError(null);
+    if (typeof onToolChange === 'function') {
+      onToolChange(toolId);
+    }
+  };
+
+  const currentTabMeta =
+    FILEPREP_SUBTABS.find((t) => t.id === currentTool) || FILEPREP_SUBTABS[0];
 
   // 1. Page Organizer state: ordered array of items { id, origIndex, isBlank, rotate: 0|90|180|270, wMm, hMm }
   const [organizedPages, setOrganizedPages] = useState([]);
@@ -102,6 +279,44 @@ export default function FilePrepStudio({
   const [overlayLogoPosition, setOverlayLogoPosition] = useState('top-right'); // 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'center'
   const [overlayLogoWidthMm, setOverlayLogoWidthMm] = useState(28);
   const [overlayLogoOpacity, setOverlayLogoOpacity] = useState(0.85);
+
+  // 6. Header / Footer Slug state ('headerFooter')
+  const [hfTemplate, setHfTemplate] = useState('[file-name] - Trang [page-number]/[page-count]');
+  const [hfFontKey, setHfFontKey] = useState(DEFAULT_PDF_FONT_KEY);
+  const [hfFontSizePt, setHfFontSizePt] = useState(9);
+  const [hfLocation, setHfLocation] = useState(ANCHOR_LOCATIONS.TOP_CENTER);
+  const [hfRotateDeg, setHfRotateDeg] = useState(0);
+  const [hfMarginMm, setHfMarginMm] = useState(5);
+  const [hfPagesExpr, setHfPagesExpr] = useState('all');
+  const [hfAlternateOddEven, setHfAlternateOddEven] = useState(false);
+
+  // 7. Split PDF by Chunk Size state ('split')
+  const [splitChunkSize, setSplitChunkSize] = useState(2000);
+
+  // 8. Insert Pages Interval state ('insertPages')
+  const [insertFileName, setInsertFileName] = useState('');
+  const [insertPdfBytes, setInsertPdfBytes] = useState(null);
+  const [insertPageCount, setInsertPageCount] = useState(0);
+  const [insertPagesExpr, setInsertPagesExpr] = useState('all');
+  const [insertBeforePage, setInsertBeforePage] = useState(1);
+  const [repeatEveryPages, setRepeatEveryPages] = useState(0);
+
+  // 9. Vector PDF Overlay state ('pdfOverlay')
+  const [vectorOverlayFileName, setVectorOverlayFileName] = useState('');
+  const [vectorOverlayBytes, setVectorOverlayBytes] = useState(null);
+  const [vectorOverlayPageCount, setVectorOverlayPageCount] = useState(0);
+  const [vectorOverlayPagesExpr, setVectorOverlayPagesExpr] = useState('all');
+  const [vectorOverlayRepeat, setVectorOverlayRepeat] = useState(true);
+  const [vectorOverlayOpacity, setVectorOverlayOpacity] = useState(1.0);
+  const [vectorOverlayLocation, setVectorOverlayLocation] = useState(ANCHOR_LOCATIONS.CENTER);
+  const [vectorOverlayPadXmm, setVectorOverlayPadXmm] = useState(0);
+  const [vectorOverlayPadYmm, setVectorOverlayPadYmm] = useState(0);
+
+  // 10. Flip & Shuffle state ('flipShuffle')
+  const [flipShuffleMode, setFlipShuffleMode] = useState('flip'); // 'flip' | 'shuffle'
+  const [flipPagesExpr, setFlipPagesExpr] = useState('even');
+  const [flipAxis, setFlipAxis] = useState('horizontal'); // 'horizontal' | 'vertical'
+  const [shuffleExpr, setShuffleExpr] = useState('1-5, 3* all, >2, ^4');
 
   const viewportRef = useRef(null);
 
@@ -229,13 +444,87 @@ export default function FilePrepStudio({
     }
   }, [initialFile]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Build output PDF according to activeTool ('organizer' | 'resize' | 'crop' | 'trimShift')
+  const handleSecondaryPdfUpload = async (file, kind) => {
+    if (!file) return;
+    setError(null);
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+      const count = doc.getPageCount();
+      if (kind === 'insert') {
+        setInsertPdfBytes(bytes);
+        setInsertFileName(file.name);
+        setInsertPageCount(count);
+      } else if (kind === 'overlay') {
+        setVectorOverlayBytes(bytes);
+        setVectorOverlayFileName(file.name);
+        setVectorOverlayPageCount(count);
+      }
+    } catch (e) {
+      console.error(e);
+      setError('Không thể đọc file PDF phụ. Vui lòng kiểm tra lại định dạng PDF.');
+    }
+  };
+
+  // Build output PDF according to currentTool
   const buildProcessedPdfBytes = async () => {
     if (!pdfBytes || rawPages.length === 0) return null;
+
+    if (currentTool === 'headerFooter') {
+      return await applyHeaderFooterSlug(pdfBytes, {
+        template: hfTemplate,
+        fontKey: hfFontKey,
+        fontSizePt: Math.max(4, Math.min(72, Number(hfFontSizePt) || 9)),
+        location: hfLocation,
+        rotateDeg: Number(hfRotateDeg) || 0,
+        marginMm: Math.max(0, Number(hfMarginMm) || 5),
+        pagesExpr: hfPagesExpr || 'all',
+        alternateOddEven: hfAlternateOddEven,
+        fileName: sourceFile?.name || 'document.pdf',
+      });
+    }
+
+    if (currentTool === 'insertPages') {
+      if (!insertPdfBytes) {
+        throw new Error('Vui lòng chọn file PDF thứ 2 cần chèn trước khi thực hiện.');
+      }
+      const res = await insertPagesInterval(pdfBytes, insertPdfBytes, {
+        insertPagesExpr: insertPagesExpr || 'all',
+        insertBeforePage: Math.max(1, parseInt(insertBeforePage, 10) || 1),
+        repeatEveryPages: Math.max(0, parseInt(repeatEveryPages, 10) || 0),
+      });
+      return res.pdfBytes;
+    }
+
+    if (currentTool === 'pdfOverlay') {
+      if (!vectorOverlayBytes) {
+        throw new Error('Vui lòng chọn file PDF Vector cần chồng lớp trước khi thực hiện.');
+      }
+      return await overlayPdfVector(pdfBytes, vectorOverlayBytes, {
+        pagesExpr: vectorOverlayPagesExpr || 'all',
+        repeat: vectorOverlayRepeat,
+        opacity: Math.max(0.05, Math.min(1, Number(vectorOverlayOpacity) || 1)),
+        location: vectorOverlayLocation,
+        paddingXmm: Number(vectorOverlayPadXmm) || 0,
+        paddingYmm: Number(vectorOverlayPadYmm) || 0,
+      });
+    }
+
+    if (currentTool === 'flipShuffle') {
+      if (flipShuffleMode === 'flip') {
+        return await flipPdfPages(pdfBytes, {
+          pagesExpr: flipPagesExpr || 'even',
+          axis: flipAxis,
+        });
+      }
+      const res = await applyShuffleToPdf(pdfBytes, shuffleExpr || 'all');
+      return res.pdfBytes;
+    }
+
     const srcDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
     const outDoc = await PDFDocument.create();
 
-    if (activeTool === 'organizer') {
+    if (currentTool === 'organizer') {
       for (const item of organizedPages) {
         if (item.isBlank) {
           outDoc.addPage([item.wMm * MM_TO_PT, item.hMm * MM_TO_PT]);
@@ -246,7 +535,7 @@ export default function FilePrepStudio({
           outDoc.addPage(copied);
         }
       }
-    } else if (activeTool === 'resize') {
+    } else if (currentTool === 'resize') {
       const srcPages = srcDoc.getPages();
       for (let i = 0; i < srcPages.length; i++) {
         const shouldResize = resizeScope === 'all' || i === activePageIdx;
@@ -310,7 +599,7 @@ export default function FilePrepStudio({
         }
         newPage.drawPage(embedded, { x: dx, y: dy, width: drawW, height: drawH });
       }
-    } else if (activeTool === 'crop') {
+    } else if (currentTool === 'crop') {
       const srcPages = srcDoc.getPages();
       for (let i = 0; i < srcPages.length; i++) {
         const [copied] = await outDoc.copyPages(srcDoc, [i]);
@@ -341,7 +630,7 @@ export default function FilePrepStudio({
         }
         outDoc.addPage(copied);
       }
-    } else if (activeTool === 'trimShift') {
+    } else if (currentTool === 'trimShift') {
       const srcPages = srcDoc.getPages();
       const scaleFactor = Math.max(0.1, (Number(shiftScalePct) || 100) / 100);
       for (let i = 0; i < srcPages.length; i++) {
@@ -361,7 +650,7 @@ export default function FilePrepStudio({
         const dy = (outHpt - drawH) / 2 + syPt;
         newPage.drawPage(embedded, { x: dx, y: dy, width: drawW, height: drawH });
       }
-    } else if (activeTool === 'overlay') {
+    } else if (currentTool === 'overlay') {
       const srcPages = srcDoc.getPages();
       const safeText = normalizeVietnamesePdfText(overlayText).trim();
       const font = safeText ? await embedVietnameseFont(outDoc, overlayFontKey) : null;
@@ -490,19 +779,73 @@ export default function FilePrepStudio({
   const handleExportOrImpose = async (action = 'download') => {
     if (!pdfBytes) return;
     setLoading(true);
+    setError(null);
     try {
+      const base = (sourceFile?.name || 'file').replace(/\.pdf$/i, '');
+
+      if (currentTool === 'split') {
+        const safeChunk = Math.max(1, parseInt(splitChunkSize, 10) || 2000);
+        const splitRes = await splitPdfByChunkSize(pdfBytes, {
+          chunkSize: safeChunk,
+          baseName: base,
+        });
+        if (!splitRes || !splitRes.parts || splitRes.parts.length === 0) return;
+
+        if (action === 'apply' && onApplyToWorkspace) {
+          const firstPart = splitRes.parts[0];
+          const f = new File([firstPart.bytes], firstPart.name, { type: 'application/pdf' });
+          await handleUpload(f, false);
+          onApplyToWorkspace(f);
+        } else if ((action === 'impose' || action === true) && onSendToImpose) {
+          const firstPart = splitRes.parts[0];
+          const f = new File([firstPart.bytes], firstPart.name, { type: 'application/pdf' });
+          onSendToImpose(f);
+        } else if (splitRes.zipBytes && splitRes.parts.length > 1) {
+          const blob = new Blob([splitRes.zipBytes], { type: 'application/zip' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `Tach_${safeChunk}tr_${base}.zip`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+        } else {
+          const onlyPart = splitRes.parts[0];
+          const blob = new Blob([onlyPart.bytes], { type: 'application/pdf' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = onlyPart.name || `Tach_${base}.pdf`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+        }
+        return;
+      }
+
       const outBytes = await buildProcessedPdfBytes();
       if (!outBytes) return;
-      const base = (sourceFile?.name || 'file').replace(/\.pdf$/i, '');
       const prefix =
-        activeTool === 'organizer'
+        currentTool === 'organizer'
           ? 'XaoTrang'
-          : activeTool === 'resize'
+          : currentTool === 'resize'
           ? `Resize_${targetWmm}x${targetHmm}mm`
-          : activeTool === 'crop'
+          : currentTool === 'crop'
           ? 'Crop'
-          : activeTool === 'overlay'
+          : currentTool === 'overlay'
           ? 'Watermark'
+          : currentTool === 'headerFooter'
+          ? 'MaLenhIn'
+          : currentTool === 'insertPages'
+          ? 'ChenTrang'
+          : currentTool === 'pdfOverlay'
+          ? 'ChongVector'
+          : currentTool === 'flipShuffle'
+          ? flipShuffleMode === 'flip'
+            ? 'LatGuong'
+            : 'Shuffle'
           : 'TrimShift';
       const outName = `${prefix}_${base}.pdf`;
       const f = new File([outBytes], outName, { type: 'application/pdf' });
@@ -525,7 +868,7 @@ export default function FilePrepStudio({
       }
     } catch (e) {
       console.error(e);
-      setError('Lỗi khi xuất file PDF đã xử lý.');
+      setError(e?.message || 'Lỗi khi xuất file PDF đã xử lý.');
     } finally {
       setLoading(false);
     }
@@ -573,18 +916,31 @@ export default function FilePrepStudio({
     <div className="flex flex-1 min-w-0 h-full overflow-hidden">
       {/* 1. LEFT: VISUAL WORKSPACE / DARK PASTEBOARD PREVIEW */}
       <main className="flex-1 min-w-0 bg-[#52565E] flex flex-col overflow-hidden">
+        {/* Compact internal sub-tab switcher bar across all FilePrep & PDF Snake tools */}
+        <div className="px-3 py-1.5 bg-white border-b border-[#E2E8F0] flex items-center gap-1 overflow-x-auto shrink-0">
+          {FILEPREP_SUBTABS.map((tab) => {
+            const isActive = currentTool === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => handleSelectTool(tab.id)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap transition-colors cursor-pointer shrink-0 ${
+                  isActive
+                    ? 'bg-[#087F5B] text-white shadow-2xs'
+                    : 'bg-[#F8FAFC] text-[#475569] hover:bg-[#E6F4EF] hover:text-[#087F5B] border border-[#E2E8F0]'
+                }`}
+              >
+                {tab.shortLabel}
+              </button>
+            );
+          })}
+        </div>
+
         <div className="min-h-[40px] px-3 py-1 bg-[#F8FAFC] border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="px-2 py-0.5 rounded bg-[#DDF5EC] text-[#064E3B] font-bold">
-              {activeTool === 'organizer'
-                ? 'XÁO TRỘN & SẮP XẾP TRANG'
-                : activeTool === 'resize'
-                ? 'CO GIÃN TRANG (RESIZE PDF)'
-                : activeTool === 'crop'
-                ? 'CẮT KHỔ TRANG (CROP PDF)'
-                : activeTool === 'overlay'
-                ? 'WATERMARK / CHỮ & LOGO'
-                : 'TRIM & SHIFT (DỊCH LỀ CHẴN / LẺ)'}
+              {currentTabMeta.badge}
             </span>
             {curPage && (
               <span className="px-2 py-0.5 rounded bg-white border border-[#E2E8F0] text-[#17212F] font-mono font-semibold">
@@ -593,31 +949,36 @@ export default function FilePrepStudio({
             )}
           </div>
 
-          {activeTool !== 'organizer' && rawPages.length > 0 && (
-            <div className="flex items-center gap-1.5 text-xs font-mono">
-              <button
-                onClick={() => setActivePageIdx((p) => Math.max(0, p - 1))}
-                disabled={activePageIdx <= 0}
-                className="px-2 py-0.5 rounded bg-white border border-[#E2E8F0] hover:bg-[#F3F5F7] disabled:opacity-40 cursor-pointer"
-              >
-                ‹
-              </button>
-              <span className="font-bold text-[#17212F]">
-                Trang {activePageIdx + 1}/{rawPages.length} ({(activePageIdx + 1) % 2 === 1 ? 'Lẻ' : 'Chẵn'})
-              </span>
-              <button
-                onClick={() => setActivePageIdx((p) => Math.min(rawPages.length - 1, p + 1))}
-                disabled={activePageIdx >= rawPages.length - 1}
-                className="px-2 py-0.5 rounded bg-white border border-[#E2E8F0] hover:bg-[#F3F5F7] disabled:opacity-40 cursor-pointer"
-              >
-                ›
-              </button>
-              <button
-                onClick={() => setZoom(1.0)}
-                className="ml-1 px-2 py-0.5 rounded bg-white border border-[#E2E8F0] hover:text-[#087F5B] font-sans font-semibold cursor-pointer"
-              >
-                Fit ({Math.round(zoom * 100)}%)
-              </button>
+          {currentTool !== 'organizer' && rawPages.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setActivePageIdx((p) => Math.max(0, p - 1))}
+                  disabled={activePageIdx <= 0}
+                  className="px-2 py-0.5 rounded bg-white border border-[#E2E8F0] hover:bg-[#F3F5F7] disabled:opacity-40 cursor-pointer"
+                >
+                  ‹
+                </button>
+                <span className="font-bold text-[#17212F]">
+                  Trang {activePageIdx + 1}/{rawPages.length} ({(activePageIdx + 1) % 2 === 1 ? 'Lẻ' : 'Chẵn'})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActivePageIdx((p) => Math.min(rawPages.length - 1, p + 1))}
+                  disabled={activePageIdx >= rawPages.length - 1}
+                  className="px-2 py-0.5 rounded bg-white border border-[#E2E8F0] hover:bg-[#F3F5F7] disabled:opacity-40 cursor-pointer"
+                >
+                  ›
+                </button>
+              </div>
+              <PkZoomBar
+                zoom={zoom}
+                onZoomChange={setZoom}
+                onFit={() => setZoom(1.0)}
+                min={0.4}
+                max={4}
+              />
             </div>
           )}
           <div className="flex items-center gap-1.5">
@@ -657,15 +1018,15 @@ export default function FilePrepStudio({
               <div className="w-full max-w-sm bg-white rounded-2xl border border-slate-200 shadow-2xl p-5 flex flex-col items-center gap-3 text-center">
                 <div className="relative w-12 h-12 flex items-center justify-center">
                   <div className="absolute inset-0 rounded-full border-4 border-emerald-100" />
-                  <div className="absolute inset-0 rounded-full border-4 border-[#146C53] border-t-transparent animate-spin" />
-                  <span className="text-[11px] font-extrabold font-mono text-[#146C53]">{Math.max(8, loadPct)}%</span>
+                  <div className="absolute inset-0 rounded-full border-4 border-[#087F5B] border-t-transparent animate-spin" />
+                  <span className="text-[11px] font-extrabold font-mono text-[#087F5B]">{Math.max(8, loadPct)}%</span>
                 </div>
                 <div className="text-xs font-extrabold text-slate-800">
                   {loadText || 'Đang xử lý file PDF...'}
                 </div>
                 <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
                   <div
-                    className="h-full bg-gradient-to-r from-[#146C53] to-emerald-400 transition-all duration-150 rounded-full"
+                    className="h-full bg-gradient-to-r from-[#087F5B] to-emerald-400 transition-all duration-150 rounded-full"
                     style={{ width: `${Math.max(10, loadPct)}%` }}
                   />
                 </div>
@@ -673,22 +1034,15 @@ export default function FilePrepStudio({
             </div>
           )}
           {rawPages.length === 0 ? (
-            <label className="m-auto cursor-pointer bg-white hover:bg-emerald-50/60 border-2 border-dashed border-[#087F5B]/50 rounded-xl p-10 flex flex-col items-center gap-2 text-center shadow-2xl transition-all">
-              <span className="text-3xl">📄</span>
-              <span className="text-sm font-bold text-slate-800">
-                {loading ? '⏳ Đang đọc file PDF...' : 'Bấm để chọn file PDF cần xử lý'}
-              </span>
-              <span className="text-xs text-slate-500">
-                Hỗ trợ Xáo trộn trang, Co giãn đổi khổ (Resize), Cắt lề (Crop) &amp; Dịch trang Chẵn/Lẻ (Trim &amp; Shift)
-              </span>
-              <input
-                type="file"
+            <div className="m-auto w-full max-w-lg">
+              <PkUploadDropzone
                 accept=".pdf,application/pdf"
-                className="hidden"
-                onChange={(e) => handleUpload(e.target.files?.[0])}
+                title={loading ? 'Đang đọc file PDF...' : 'Thả file PDF vào đây hoặc bấm chọn'}
+                subtitle="Hỗ trợ Xáo trộn, Co giãn, Cắt lề, Dịch gáy, Mã lệnh in, Tách cụm, Chèn trang, Chồng PDF Vector & Lật gương"
+                onFilesSelected={(files) => handleUpload(files?.[0])}
               />
-            </label>
-          ) : activeTool === 'organizer' ? (
+            </div>
+          ) : currentTool === 'organizer' ? (
             /* GRID OF DRAGGABLE PAGE CARDS */
             <div className="w-full self-start grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-3.5">
               {organizedPages.map((item, idx) => {
@@ -710,11 +1064,11 @@ export default function FilePrepStudio({
                       setDragIdx(null);
                     }}
                     className={`bg-white rounded-xl border-2 p-2.5 flex flex-col items-center gap-2 shadow-xs transition-all cursor-grab ${
-                      dragIdx === idx ? 'border-violet-500 opacity-60' : 'border-slate-200 hover:border-[#146C53]'
+                      dragIdx === idx ? 'border-violet-500 opacity-60' : 'border-slate-200 hover:border-[#087F5B]'
                     }`}
                   >
                     <div className="w-full flex items-center justify-between text-[11px] font-bold text-slate-700">
-                      <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-[#146C53]">#{idx + 1}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-[#087F5B]">#{idx + 1}</span>
                       <span className="text-[10px] font-mono text-slate-400">
                         {item.isBlank ? 'Trang trắng' : `Gốc T${item.origIndex + 1}`}
                         {item.rotate > 0 ? ` · ${item.rotate}°` : ''}
@@ -773,7 +1127,7 @@ export default function FilePrepStudio({
             curPage && (() => {
               const basePxPerMm = (440 / Math.max(curPage.widthMm, curPage.heightMm)) * zoom;
 
-              if (activeTool === 'resize') {
+              if (currentTool === 'resize') {
                 let tw = Math.max(10, Number(targetWmm) || 210);
                 let th = Math.max(10, Number(targetHmm) || 297);
                 if (resizeOrientation === 'landscape' && tw < th) [tw, th] = [th, tw];
@@ -845,7 +1199,7 @@ export default function FilePrepStudio({
                 );
               }
 
-              if (activeTool === 'crop') {
+              if (currentTool === 'crop') {
                 const wPx = Math.round(curPage.widthMm * basePxPerMm);
                 const hPx = Math.round(curPage.heightMm * basePxPerMm);
                 const cL = Math.min(curPage.widthMm * 0.45, Math.max(0, Number(cropLeftMm) || 0)) * basePxPerMm;
@@ -881,7 +1235,7 @@ export default function FilePrepStudio({
                 );
               }
 
-              if (activeTool === 'overlay') {
+              if (currentTool === 'overlay') {
                 const wPx = Math.round(curPage.widthMm * basePxPerMm);
                 const hPx = Math.round(curPage.heightMm * basePxPerMm);
                 const ptToPx = (basePxPerMm / MM_TO_PT);
@@ -977,6 +1331,164 @@ export default function FilePrepStudio({
                 );
               }
 
+              if (currentTool === 'headerFooter') {
+                const wPx = Math.round(curPage.widthMm * basePxPerMm);
+                const hPx = Math.round(curPage.heightMm * basePxPerMm);
+                const ptToPx = basePxPerMm / MM_TO_PT;
+                const previewFontPx = Math.max(8, (Number(hfFontSizePt) || 9) * ptToPx);
+                const marginPx = Math.max(4, (Number(hfMarginMm) || 5) * basePxPerMm);
+                const pageNum = activePageIdx + 1;
+                const isEven = pageNum % 2 === 0;
+                const effLoc = hfAlternateOddEven && isEven ? mirrorAnchorHorizontal(hfLocation) : hfLocation;
+                const matchedIndices = parsePageExpression(hfPagesExpr || 'all', rawPages.length);
+                const isTargeted = matchedIndices.includes(activePageIdx);
+                const previewText = String(hfTemplate || '')
+                  .replaceAll('[page-number]', String(pageNum))
+                  .replaceAll('[page-count]', String(rawPages.length))
+                  .replaceAll('[sheet-number]', String(Math.ceil(pageNum / 2)))
+                  .replaceAll('[sheet-count]', String(Math.ceil(rawPages.length / 2)))
+                  .replaceAll('[file-name]', sourceFile?.name || 'document.pdf')
+                  .replaceAll('[timestamp]', new Date().toISOString().slice(0, 16).replace('T', ' '));
+                const anchorStyle = getAnchorPreviewStyle(effLoc, marginPx, marginPx);
+
+                return (
+                  <div
+                    className="m-auto relative bg-white shadow-xl overflow-hidden border border-slate-400 shrink-0"
+                    style={{ width: wPx, height: hPx }}
+                  >
+                    <img src={curPage.dataUrl} alt="Header/Footer preview" className="w-full h-full block" />
+                    {isTargeted && previewText.trim() && (
+                      <div
+                        className="pointer-events-none select-none px-1.5 py-0.5 rounded bg-emerald-50/85 border border-[#087F5B]/40 text-[#0F172A] font-semibold whitespace-nowrap"
+                        style={{
+                          ...anchorStyle,
+                          fontSize: `${previewFontPx}px`,
+                          transform: `${anchorStyle.transform || ''} rotate(${-Number(hfRotateDeg || 0)}deg)`.trim(),
+                        }}
+                      >
+                        {previewText}
+                      </div>
+                    )}
+                    <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-slate-900/80 text-white text-[11px] font-mono">
+                      Mã lệnh in · {isTargeted ? `${effLoc}` : 'Bỏ qua trang này'} · {matchedIndices.length}/{rawPages.length} trang
+                    </div>
+                  </div>
+                );
+              }
+
+              if (currentTool === 'split') {
+                const wPx = Math.round(curPage.widthMm * basePxPerMm);
+                const hPx = Math.round(curPage.heightMm * basePxPerMm);
+                const safeChunk = Math.max(1, parseInt(splitChunkSize, 10) || 2000);
+                const totalParts = Math.max(1, Math.ceil(rawPages.length / safeChunk));
+                const curPart = Math.floor(activePageIdx / safeChunk) + 1;
+
+                return (
+                  <div
+                    className="m-auto relative bg-white shadow-xl overflow-hidden border border-slate-400 shrink-0"
+                    style={{ width: wPx, height: hPx }}
+                  >
+                    <img src={curPage.dataUrl} alt="Split preview" className="w-full h-full block" />
+                    <div className="absolute top-2 left-2 px-2.5 py-1 rounded-lg bg-[#087F5B] text-white text-xs font-bold shadow">
+                      Phần {curPart} / {totalParts} (Cụm {safeChunk} trang)
+                    </div>
+                    <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-slate-900/80 text-white text-[11px] font-mono">
+                      Tổng {rawPages.length} trang → {totalParts} file {totalParts > 1 ? '(ZIP)' : '(PDF)'}
+                    </div>
+                  </div>
+                );
+              }
+
+              if (currentTool === 'insertPages') {
+                const wPx = Math.round(curPage.widthMm * basePxPerMm);
+                const hPx = Math.round(curPage.heightMm * basePxPerMm);
+                return (
+                  <div
+                    className="m-auto relative bg-white shadow-xl overflow-hidden border border-slate-400 shrink-0"
+                    style={{ width: wPx, height: hPx }}
+                  >
+                    <img src={curPage.dataUrl} alt="Insert pages preview" className="w-full h-full block" />
+                    <div className="absolute top-2 left-2 px-2.5 py-1 rounded-lg bg-[#087F5B] text-white text-xs font-bold shadow">
+                      {insertPdfBytes
+                        ? `Chèn "${insertFileName}" (${insertPageCount} tr) trước trang ${insertBeforePage}${
+                            repeatEveryPages > 0 ? ` · Lặp mỗi ${repeatEveryPages} tr` : ''
+                          }`
+                        : 'Chưa chọn file PDF thứ 2 để chèn'}
+                    </div>
+                  </div>
+                );
+              }
+
+              if (currentTool === 'pdfOverlay') {
+                const wPx = Math.round(curPage.widthMm * basePxPerMm);
+                const hPx = Math.round(curPage.heightMm * basePxPerMm);
+                const matched = parsePageExpression(vectorOverlayPagesExpr || 'all', rawPages.length);
+                const isTargeted = matched.includes(activePageIdx);
+                const anchorStyle = getAnchorPreviewStyle(
+                  vectorOverlayLocation,
+                  Math.max(4, Math.abs(Number(vectorOverlayPadXmm) || 0) * basePxPerMm),
+                  Math.max(4, Math.abs(Number(vectorOverlayPadYmm) || 0) * basePxPerMm)
+                );
+                return (
+                  <div
+                    className="m-auto relative bg-white shadow-xl overflow-hidden border border-slate-400 shrink-0"
+                    style={{ width: wPx, height: hPx }}
+                  >
+                    <img src={curPage.dataUrl} alt="PDF Vector Overlay preview" className="w-full h-full block" />
+                    {isTargeted && (
+                      <div
+                        className="pointer-events-none px-2.5 py-1.5 rounded-lg border-2 border-dashed border-[#087F5B] bg-[#DDF5EC]/75 text-[#064E3B] text-[11px] font-bold shadow-xs"
+                        style={{ ...anchorStyle, opacity: vectorOverlayOpacity }}
+                      >
+                        {vectorOverlayFileName
+                          ? `Vector: ${vectorOverlayFileName}`
+                          : 'Vị trí chồng PDF Vector'}
+                      </div>
+                    )}
+                    <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-slate-900/80 text-white text-[11px] font-mono">
+                      Chồng Vector · {Math.round(vectorOverlayOpacity * 100)}% · {matched.length}/{rawPages.length} trang
+                    </div>
+                  </div>
+                );
+              }
+
+              if (currentTool === 'flipShuffle') {
+                const wPx = Math.round(curPage.widthMm * basePxPerMm);
+                const hPx = Math.round(curPage.heightMm * basePxPerMm);
+                const flipTargets = parsePageExpression(flipPagesExpr || 'even', rawPages.length);
+                const willFlip = flipShuffleMode === 'flip' && flipTargets.includes(activePageIdx);
+                const flipTransform = willFlip
+                  ? flipAxis === 'vertical'
+                    ? 'scaleY(-1)'
+                    : 'scaleX(-1)'
+                  : undefined;
+                const shufflePlan =
+                  flipShuffleMode === 'shuffle'
+                    ? parseShuffleExpression(shuffleExpr || 'all', rawPages.length)
+                    : [];
+
+                return (
+                  <div
+                    className="m-auto relative bg-white shadow-xl overflow-hidden border border-slate-400 shrink-0"
+                    style={{ width: wPx, height: hPx }}
+                  >
+                    <img
+                      src={curPage.dataUrl}
+                      alt="Flip & Shuffle preview"
+                      className="w-full h-full block transition-transform"
+                      style={flipTransform ? { transform: flipTransform } : undefined}
+                    />
+                    <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-slate-900/80 text-white text-[11px] font-mono">
+                      {flipShuffleMode === 'flip'
+                        ? willFlip
+                          ? `Lật gương ${flipAxis === 'vertical' ? 'Dọc' : 'Ngang'} (${flipTargets.length} trang)`
+                          : `Giữ nguyên trang #${activePageIdx + 1}`
+                        : `Shuffle: ${shufflePlan.length} trang đầu ra`}
+                    </div>
+                  </div>
+                );
+              }
+
               // Trim & Shift preview
               const isOdd = (activePageIdx + 1) % 2 === 1;
               const sxMm = isOdd ? Number(oddShiftX) || 0 : Number(evenShiftX) || 0;
@@ -1024,26 +1536,10 @@ export default function FilePrepStudio({
         <div className="flex items-start justify-between gap-2 border-b border-[#E2E8F0] pb-2">
           <div className="min-w-0">
             <div className="text-[11.5px] font-extrabold text-[#17212F] uppercase truncate">
-              {activeTool === 'organizer'
-                ? 'XÁO TRỘN & SẮP XẾP TRANG'
-                : activeTool === 'resize'
-                ? 'CO GIÃN TRANG (RESIZE)'
-                : activeTool === 'crop'
-                ? 'CẮT KHỔ TRANG (CROP)'
-                : activeTool === 'overlay'
-                ? 'WATERMARK / CHỮ & LOGO'
-                : 'TRIM & SHIFT (DỊCH LỀ)'}
+              {currentTabMeta.title}
             </div>
             <div className="text-[10px] text-[#64748B] mt-0.5">
-              {activeTool === 'organizer'
-                ? 'Kéo thả đổi thứ tự, xoay, nhân bản, chèn trang trắng'
-                : activeTool === 'resize'
-                ? 'Đổi khổ trang PDF hàng loạt & tự động thêm Bleed'
-                : activeTool === 'crop'
-                ? 'Cắt bỏ lề thừa / bon cắt cũ theo 4 cạnh hoặc vùng mực'
-                : activeTool === 'overlay'
-                ? 'Đóng dấu chữ tiếng Việt UTF-8 hoặc chèn Logo lên trang PDF'
-                : 'Dịch chuyển nội dung trang Chẵn / Lẻ để chừa gáy đóng sách'}
+              {currentTabMeta.subtitle}
             </div>
           </div>
           {typeof onToggleSettings === 'function' && (
@@ -1059,20 +1555,15 @@ export default function FilePrepStudio({
         </div>
 
         {/* File Upload box */}
-        <label className="w-full cursor-pointer rounded-xl border-2 border-dashed border-[#146C53]/40 bg-[#E6F4EF]/40 hover:bg-[#E6F4EF]/70 px-3 py-2.5 text-center transition-colors">
-          <div className="text-xs font-bold text-[#146C53] truncate">
-            {sourceFile ? `📄 ${sourceFile.name} (${rawPages.length} trang)` : '+ Chọn file PDF nguồn'}
-          </div>
-          <input
-            type="file"
-            accept=".pdf,application/pdf"
-            className="hidden"
-            onChange={(e) => handleUpload(e.target.files?.[0])}
-          />
-        </label>
+        <PkUploadDropzone
+          compact
+          accept=".pdf,application/pdf"
+          title={sourceFile ? `${sourceFile.name} (${rawPages.length} trang)` : 'Thả hoặc chọn file PDF nguồn'}
+          onFilesSelected={(files) => handleUpload(files?.[0])}
+        />
 
         {/* TOOL-SPECIFIC CONTROLS */}
-        {activeTool === 'organizer' && (
+        {currentTool === 'organizer' && (
           <div className="flex flex-col gap-2.5">
             <span className="text-xs font-bold text-slate-800">Thao tác hàng loạt ({organizedPages.length} trang)</span>
             <div className="grid grid-cols-2 gap-2">
@@ -1124,7 +1615,7 @@ export default function FilePrepStudio({
                   setOrganizedPages((prev) => [...prev, ...blanks]);
                 }}
                 disabled={organizedPages.length === 0}
-                className="col-span-2 px-2.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-xs font-bold text-[#146C53] cursor-pointer disabled:opacity-40"
+                className="col-span-2 px-2.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-xs font-bold text-[#087F5B] cursor-pointer disabled:opacity-40"
               >
                 📖 Tự bù trang trắng cho chẵn bội số 4 (Đóng sách)
               </button>
@@ -1150,7 +1641,7 @@ export default function FilePrepStudio({
           </div>
         )}
 
-        {activeTool === 'resize' && (
+        {currentTool === 'resize' && (
           <div className="flex flex-col gap-2.5">
             <span className="text-xs font-bold text-slate-800">1. Chọn khổ thành phẩm mới</span>
             <select
@@ -1252,7 +1743,7 @@ export default function FilePrepStudio({
           </div>
         )}
 
-        {activeTool === 'crop' && (
+        {currentTool === 'crop' && (
           <div className="flex flex-col gap-2.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-slate-800">1. Lề cắt bỏ 4 cạnh (mm)</span>
@@ -1265,7 +1756,7 @@ export default function FilePrepStudio({
                   setCropRightMm(curPage.inkCropMm.right);
                 }}
                 disabled={!curPage}
-                className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[#146C53] text-[11px] font-bold cursor-pointer disabled:opacity-40"
+                className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[#087F5B] text-[11px] font-bold cursor-pointer disabled:opacity-40"
               >
                 ✨ Tự bắt sát vùng mực
               </button>
@@ -1361,7 +1852,7 @@ export default function FilePrepStudio({
           </div>
         )}
 
-        {activeTool === 'trimShift' && (
+        {currentTool === 'trimShift' && (
           <div className="flex flex-col gap-2.5">
             <span className="text-xs font-bold text-slate-800">1. Dịch chuyển trang LẺ (1, 3, 5...)</span>
             <div className="grid grid-cols-2 gap-2">
@@ -1372,7 +1863,7 @@ export default function FilePrepStudio({
                   step="0.5"
                   value={oddShiftX}
                   onChange={(e) => setOddShiftX(parseFloat(e.target.value) || 0)}
-                  className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold text-[#146C53]"
+                  className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold text-[#087F5B]"
                 />
               </div>
               <div>
@@ -1393,7 +1884,7 @@ export default function FilePrepStudio({
                 type="checkbox"
                 checked={mirrorEvenShiftX}
                 onChange={(e) => setMirrorEvenShiftX(e.target.checked)}
-                className="accent-[#146C53]"
+                className="accent-[#087F5B]"
               />
             </label>
 
@@ -1457,7 +1948,7 @@ export default function FilePrepStudio({
           </div>
         )}
 
-        {activeTool === 'overlay' && (
+        {currentTool === 'overlay' && (
           <div className="flex flex-col gap-2.5">
             <span className="text-xs font-bold text-slate-800">1. Chữ đóng dấu (Watermark UTF-8)</span>
             <input
@@ -1530,7 +2021,7 @@ export default function FilePrepStudio({
                   step="0.05"
                   value={overlayOpacity}
                   onChange={(e) => setOverlayOpacity(parseFloat(e.target.value) || 0.25)}
-                  className="w-full accent-[#146C53] mt-2"
+                  className="w-full accent-[#087F5B] mt-2"
                 />
               </div>
             </div>
@@ -1544,7 +2035,7 @@ export default function FilePrepStudio({
                     type="button"
                     onClick={() => setOverlayColor(hex)}
                     className={`w-5 h-5 rounded-full border cursor-pointer ${
-                      overlayColor === hex ? 'ring-2 ring-offset-1 ring-[#146C53] border-white' : 'border-slate-300'
+                      overlayColor === hex ? 'ring-2 ring-offset-1 ring-[#087F5B] border-white' : 'border-slate-300'
                     }`}
                     style={{ backgroundColor: hex }}
                   />
@@ -1559,7 +2050,7 @@ export default function FilePrepStudio({
             </div>
 
             <span className="text-xs font-bold text-slate-800 pt-1">2. Chèn Logo (PNG / JPG — Tùy chọn)</span>
-            <label className="w-full cursor-pointer rounded-lg border border-dashed border-slate-300 hover:border-[#146C53] bg-slate-50 px-2.5 py-2 text-center text-[11px] font-semibold text-slate-700">
+            <label className="w-full cursor-pointer rounded-lg border border-dashed border-slate-300 hover:border-[#087F5B] bg-slate-50 px-2.5 py-2 text-center text-[11px] font-semibold text-slate-700">
               {overlayLogoName ? `🖼️ ${overlayLogoName}` : '+ Chọn ảnh Logo (PNG / JPG)'}
               <input
                 type="file"
@@ -1641,12 +2132,501 @@ export default function FilePrepStudio({
           </div>
         )}
 
+        {currentTool === 'headerFooter' && (
+          <div className="flex flex-col gap-2.5">
+            <span className="text-xs font-bold text-slate-800">1. Mẫu chữ Mã lệnh in (Header / Footer)</span>
+            <input
+              type="text"
+              value={hfTemplate}
+              onChange={(e) => setHfTemplate(e.target.value)}
+              placeholder="[file-name] - Trang [page-number]/[page-count]"
+              className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-800"
+            />
+            <div className="flex flex-wrap gap-1">
+              {HEADER_FOOTER_CHIPS.map((chip) => (
+                <button
+                  key={chip.token}
+                  type="button"
+                  onClick={() =>
+                    setHfTemplate((prev) => (prev ? `${prev} ${chip.token}` : chip.token))
+                  }
+                  className="px-2 py-0.5 rounded-md bg-[#E6F4EF] hover:bg-[#DDF5EC] border border-[#087F5B]/30 text-[10.5px] font-mono font-bold text-[#087F5B] cursor-pointer"
+                >
+                  + {chip.label}
+                </button>
+              ))}
+            </div>
+
+            <span className="text-xs font-bold text-slate-800 pt-1">2. Vị trí neo 9 điểm</span>
+            <div className="grid grid-cols-3 gap-1.5 bg-[#F8FAFC] p-2 rounded-xl border border-slate-200">
+              {ANCHOR_GRID_CELLS.map((cell) => {
+                const active = hfLocation === cell.key;
+                return (
+                  <button
+                    key={cell.key}
+                    type="button"
+                    title={cell.label}
+                    onClick={() => setHfLocation(cell.key)}
+                    className={`py-1.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#087F5B] text-white shadow-2xs'
+                        : 'bg-white border border-slate-200 text-slate-600 hover:border-[#087F5B] hover:text-[#087F5B]'
+                    }`}
+                  >
+                    {cell.dot} {cell.label.split(' ')[0]}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="text-[10px] text-slate-500">Font tiếng Việt</label>
+                <select
+                  value={hfFontKey}
+                  onChange={(e) => setHfFontKey(e.target.value)}
+                  className="w-full bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs"
+                >
+                  {PDF_FONT_CATALOG.map((f) => (
+                    <option key={f.key} value={f.key}>
+                      {f.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="text-[10px] text-slate-500">Cỡ chữ (pt)</label>
+                <input
+                  type="number"
+                  min="4"
+                  max="72"
+                  value={hfFontSizePt}
+                  onChange={(e) => setHfFontSizePt(Math.max(4, parseFloat(e.target.value) || 9))}
+                  className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] text-slate-500">Lề cách mép (mm)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.5"
+                  value={hfMarginMm}
+                  onChange={(e) => setHfMarginMm(Math.max(0, parseFloat(e.target.value) || 0))}
+                  className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] text-slate-500">Góc xoay (°)</label>
+                <input
+                  type="number"
+                  step="90"
+                  value={hfRotateDeg}
+                  onChange={(e) => setHfRotateDeg(parseFloat(e.target.value) || 0)}
+                  className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-mono"
+                />
+              </div>
+            </div>
+
+            <label className="flex items-center justify-between gap-2 text-[11px] text-slate-700 bg-[#E6F4EF]/60 px-2.5 py-1.5 rounded-lg border border-[#087F5B]/25 cursor-pointer">
+              <span>Đảo Trái ↔ Phải cho trang Chẵn</span>
+              <input
+                type="checkbox"
+                checked={hfAlternateOddEven}
+                onChange={(e) => setHfAlternateOddEven(e.target.checked)}
+                className="accent-[#087F5B]"
+              />
+            </label>
+
+            <div>
+              <label className="text-[10px] text-slate-500">
+                Phạm vi trang ({parsePageExpression(hfPagesExpr || 'all', rawPages.length).length}/{rawPages.length} trang)
+              </label>
+              <input
+                type="text"
+                value={hfPagesExpr}
+                onChange={(e) => setHfPagesExpr(e.target.value)}
+                placeholder="all, odd, even, 1-5, 10-15 even"
+                className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-mono"
+              />
+            </div>
+          </div>
+        )}
+
+        {currentTool === 'split' && (() => {
+          const safeChunk = Math.max(1, parseInt(splitChunkSize, 10) || 2000);
+          const partCount = rawPages.length > 0 ? Math.ceil(rawPages.length / safeChunk) : 0;
+          const previewParts = Array.from({ length: Math.min(partCount, 6) }, (_, idx) => {
+            const startPage = idx * safeChunk + 1;
+            const endPage = Math.min(rawPages.length, (idx + 1) * safeChunk);
+            return { idx: idx + 1, startPage, endPage, count: endPage - startPage + 1 };
+          });
+          return (
+            <div className="flex flex-col gap-2.5">
+              <span className="text-xs font-bold text-slate-800">1. Số trang mỗi cụm (Chunk Size)</span>
+              <input
+                type="number"
+                min="1"
+                value={splitChunkSize}
+                onChange={(e) => setSplitChunkSize(Math.max(1, parseInt(e.target.value, 10) || 1))}
+                className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold text-[#087F5B]"
+              />
+              <div className="flex flex-wrap gap-1.5">
+                {[50, 100, 500, 1000, 2000].map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() => setSplitChunkSize(v)}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-mono font-semibold cursor-pointer ${
+                      splitChunkSize === v
+                        ? 'bg-[#087F5B] text-white'
+                        : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {v} tr
+                  </button>
+                ))}
+              </div>
+
+              <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-3 flex flex-col gap-1.5">
+                <div className="flex items-center justify-between text-xs font-bold text-[#17212F]">
+                  <span>Dự kiến tách thành:</span>
+                  <span className="px-2 py-0.5 rounded bg-[#DDF5EC] text-[#087F5B] font-mono">
+                    {partCount} phần {partCount > 1 ? '(ZIP)' : '(PDF)'}
+                  </span>
+                </div>
+                {previewParts.map((pt) => (
+                  <div key={pt.idx} className="text-[11px] font-mono text-slate-600 flex justify-between">
+                    <span>Phần #{pt.idx}</span>
+                    <span>
+                      Trang {pt.startPage}–{pt.endPage} ({pt.count} tr)
+                    </span>
+                  </div>
+                ))}
+                {partCount > 6 && (
+                  <div className="text-[10px] text-slate-400 italic">
+                    ... và {partCount - 6} phần tiếp theo
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
+        {currentTool === 'insertPages' && (
+          <div className="flex flex-col gap-2.5">
+            <span className="text-xs font-bold text-slate-800">1. File PDF thứ 2 cần chèn</span>
+            <PkUploadDropzone
+              compact
+              accept=".pdf,application/pdf"
+              title={
+                insertFileName
+                  ? `${insertFileName} (${insertPageCount} trang)`
+                  : 'Thả hoặc chọn file PDF cần chèn'
+              }
+              onFilesSelected={(files) => handleSecondaryPdfUpload(files?.[0], 'insert')}
+            />
+
+            <div>
+              <label className="text-[10px] text-slate-500">Trang lấy từ file chèn (insertPagesExpr)</label>
+              <input
+                type="text"
+                value={insertPagesExpr}
+                onChange={(e) => setInsertPagesExpr(e.target.value)}
+                placeholder="all, 1, 1-2, odd..."
+                className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-mono"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="text-[10px] text-slate-500">Chèn trước trang #</label>
+                <input
+                  type="number"
+                  min="1"
+                  value={insertBeforePage}
+                  onChange={(e) => setInsertBeforePage(Math.max(1, parseInt(e.target.value, 10) || 1))}
+                  className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold text-[#087F5B]"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] text-slate-500">Lặp sau mỗi (trang)</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={repeatEveryPages}
+                  onChange={(e) => setRepeatEveryPages(Math.max(0, parseInt(e.target.value, 10) || 0))}
+                  className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-mono"
+                />
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setInsertBeforePage(2);
+                setRepeatEveryPages(1);
+              }}
+              className="px-2.5 py-1.5 rounded-lg bg-[#E6F4EF] hover:bg-[#DDF5EC] border border-[#087F5B]/30 text-[11px] font-bold text-[#087F5B] cursor-pointer"
+            >
+              Mẹo: Xen kẽ mặt sau vào sau mỗi trang (Trước T2 · Lặp 1)
+            </button>
+          </div>
+        )}
+
+        {currentTool === 'pdfOverlay' && (
+          <div className="flex flex-col gap-2.5">
+            <span className="text-xs font-bold text-slate-800">1. File PDF Vector chồng lớp (Overlay)</span>
+            <PkUploadDropzone
+              compact
+              accept=".pdf,application/pdf"
+              title={
+                vectorOverlayFileName
+                  ? `${vectorOverlayFileName} (${vectorOverlayPageCount} trang)`
+                  : 'Thả hoặc chọn file PDF Vector'
+              }
+              onFilesSelected={(files) => handleSecondaryPdfUpload(files?.[0], 'overlay')}
+            />
+
+            <div>
+              <label className="text-[10px] text-slate-500">
+                Trang áp dụng ({parsePageExpression(vectorOverlayPagesExpr || 'all', rawPages.length).length}/{rawPages.length} trang)
+              </label>
+              <input
+                type="text"
+                value={vectorOverlayPagesExpr}
+                onChange={(e) => setVectorOverlayPagesExpr(e.target.value)}
+                placeholder="all, 1-3, odd, even"
+                className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-mono"
+              />
+              <div className="flex flex-wrap gap-1 mt-1">
+                {['all', '1-3', 'odd', 'even'].map((expr) => (
+                  <button
+                    key={expr}
+                    type="button"
+                    onClick={() => setVectorOverlayPagesExpr(expr)}
+                    className={`px-2 py-0.5 rounded text-[10.5px] font-mono font-semibold cursor-pointer ${
+                      vectorOverlayPagesExpr === expr
+                        ? 'bg-[#087F5B] text-white'
+                        : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {expr}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <label className="flex items-center justify-between gap-2 text-[11px] text-slate-700 bg-[#E6F4EF]/60 px-2.5 py-1.5 rounded-lg border border-[#087F5B]/25 cursor-pointer">
+              <span>Lặp lại file Overlay nếu ít trang hơn</span>
+              <input
+                type="checkbox"
+                checked={vectorOverlayRepeat}
+                onChange={(e) => setVectorOverlayRepeat(e.target.checked)}
+                className="accent-[#087F5B]"
+              />
+            </label>
+
+            <div>
+              <label className="text-[10px] text-slate-500">
+                Độ mờ Overlay ({Math.round(vectorOverlayOpacity * 100)}%)
+              </label>
+              <input
+                type="range"
+                min="0.05"
+                max="1"
+                step="0.05"
+                value={vectorOverlayOpacity}
+                onChange={(e) => setVectorOverlayOpacity(parseFloat(e.target.value) || 1)}
+                className="w-full accent-[#087F5B]"
+              />
+            </div>
+
+            <span className="text-xs font-bold text-slate-800">2. Neo 9 điểm &amp; Lệch lề (mm)</span>
+            <div className="grid grid-cols-3 gap-1.5 bg-[#F8FAFC] p-2 rounded-xl border border-slate-200">
+              {ANCHOR_GRID_CELLS.map((cell) => {
+                const active = vectorOverlayLocation === cell.key;
+                return (
+                  <button
+                    key={cell.key}
+                    type="button"
+                    title={cell.label}
+                    onClick={() => setVectorOverlayLocation(cell.key)}
+                    className={`py-1.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#087F5B] text-white shadow-2xs'
+                        : 'bg-white border border-slate-200 text-slate-600 hover:border-[#087F5B] hover:text-[#087F5B]'
+                    }`}
+                  >
+                    {cell.dot} {cell.label.split(' ')[0]}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="text-[10px] text-slate-500">Padding X (mm)</label>
+                <input
+                  type="number"
+                  step="0.5"
+                  value={vectorOverlayPadXmm}
+                  onChange={(e) => setVectorOverlayPadXmm(parseFloat(e.target.value) || 0)}
+                  className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] text-slate-500">Padding Y (mm)</label>
+                <input
+                  type="number"
+                  step="0.5"
+                  value={vectorOverlayPadYmm}
+                  onChange={(e) => setVectorOverlayPadYmm(parseFloat(e.target.value) || 0)}
+                  className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-mono"
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {currentTool === 'flipShuffle' && (() => {
+          const shufflePlan = parseShuffleExpression(shuffleExpr || 'all', rawPages.length);
+          return (
+            <div className="flex flex-col gap-2.5">
+              <div className="grid grid-cols-2 gap-1.5 bg-[#F1F5F9] p-1 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setFlipShuffleMode('flip')}
+                  className={`py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                    flipShuffleMode === 'flip'
+                      ? 'bg-[#087F5B] text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Lật gương (Flip)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFlipShuffleMode('shuffle')}
+                  className={`py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                    flipShuffleMode === 'shuffle'
+                      ? 'bg-[#087F5B] text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Shuffle nhanh
+                </button>
+              </div>
+
+              {flipShuffleMode === 'flip' ? (
+                <div className="flex flex-col gap-2.5">
+                  <div>
+                    <label className="text-[10px] text-slate-500">
+                      Trang cần lật ({parsePageExpression(flipPagesExpr || 'even', rawPages.length).length}/{rawPages.length} trang)
+                    </label>
+                    <input
+                      type="text"
+                      value={flipPagesExpr}
+                      onChange={(e) => setFlipPagesExpr(e.target.value)}
+                      placeholder="even, odd, all, 1-4"
+                      className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-mono"
+                    />
+                    <div className="flex gap-1.5 mt-1">
+                      {['even', 'odd', 'all'].map((expr) => (
+                        <button
+                          key={expr}
+                          type="button"
+                          onClick={() => setFlipPagesExpr(expr)}
+                          className={`px-2 py-0.5 rounded text-[11px] font-mono font-semibold cursor-pointer ${
+                            flipPagesExpr === expr
+                              ? 'bg-[#087F5B] text-white'
+                              : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {expr}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-[10px] text-slate-500">Trục lật gương Vector</label>
+                    <div className="grid grid-cols-2 gap-1.5 mt-1">
+                      <button
+                        type="button"
+                        onClick={() => setFlipAxis('horizontal')}
+                        className={`py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
+                          flipAxis === 'horizontal'
+                            ? 'bg-[#DDF5EC] border-[#087F5B] text-[#087F5B]'
+                            : 'bg-white border-slate-200 text-slate-600'
+                        }`}
+                      >
+                        ⇄ Lật Ngang
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFlipAxis('vertical')}
+                        className={`py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
+                          flipAxis === 'vertical'
+                            ? 'bg-[#DDF5EC] border-[#087F5B] text-[#087F5B]'
+                            : 'bg-white border-slate-200 text-slate-600'
+                        }`}
+                      >
+                        ⇅ Lật Dọc
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  <div>
+                    <label className="text-[10px] text-slate-500">Biểu thức Shuffle (PDF Snake syntax)</label>
+                    <input
+                      type="text"
+                      value={shuffleExpr}
+                      onChange={(e) => setShuffleExpr(e.target.value)}
+                      placeholder="1-5, 3* all, >2, ^4"
+                      className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold text-[#087F5B]"
+                    />
+                  </div>
+                  <div className="text-[10.5px] text-slate-500 leading-relaxed bg-[#F8FAFC] p-2 rounded-lg border border-slate-200">
+                    Cú pháp: <code className="font-mono font-bold">1-5</code> (dải),{' '}
+                    <code className="font-mono font-bold">3* all</code> (lặp 3 lần),{' '}
+                    <code className="font-mono font-bold">&gt;2</code> (+90°),{' '}
+                    <code className="font-mono font-bold">^4</code> (180°),{' '}
+                    <code className="font-mono font-bold">&lt;3</code> (-90°).
+                  </div>
+                  <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-2.5">
+                    <div className="text-[11px] font-bold text-slate-700 mb-1">
+                      Kết quả dự kiến: {shufflePlan.length} trang
+                    </div>
+                    <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto">
+                      {shufflePlan.slice(0, 24).map((step, i) => (
+                        <span
+                          key={`${step.pageIndex}-${step.rotateDeg}-${i}`}
+                          className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-mono text-slate-700"
+                        >
+                          T{step.pageIndex + 1}
+                          {step.rotateDeg ? ` ${step.rotateDeg}°` : ''}
+                        </span>
+                      ))}
+                      {shufflePlan.length > 24 && (
+                        <span className="text-[10px] text-slate-400">+{shufflePlan.length - 24} nữa</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
         {/* ACTION BUTTONS */}
         <div className="mt-auto pt-3 border-t border-slate-100 flex flex-col gap-2">
           <button
             onClick={() => handleExportOrImpose('apply')}
             disabled={loading || !pdfBytes}
-            className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-40 shadow-xs"
+            className="w-full py-2.5 rounded-xl bg-[#087F5B] hover:bg-[#06694B] text-white text-xs font-bold cursor-pointer disabled:opacity-40 shadow-xs"
           >
             ✅ Áp dụng lên File đang mở (Làm tiếp công cụ khác)
           </button>
@@ -1662,7 +2642,11 @@ export default function FilePrepStudio({
             disabled={loading || !pdfBytes}
             className="w-full py-2 rounded-lg bg-[#17212F] hover:bg-slate-800 text-white text-xs font-bold cursor-pointer disabled:opacity-40"
           >
-            {loading ? 'Đang xử lý PDF...' : 'Tải File PDF Đã Xử Lý'}
+            {loading
+              ? 'Đang xử lý PDF...'
+              : currentTool === 'split' && rawPages.length > Math.max(1, parseInt(splitChunkSize, 10) || 2000)
+              ? `Tải Gói ZIP (${Math.ceil(rawPages.length / Math.max(1, parseInt(splitChunkSize, 10) || 2000))} file PDF)`
+              : 'Tải File PDF Đã Xử Lý'}
           </button>
         </div>
       </aside>

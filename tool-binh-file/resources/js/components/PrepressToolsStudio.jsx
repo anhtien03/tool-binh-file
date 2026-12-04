@@ -20,7 +20,7 @@ import {
   renderVdpTemplate,
 } from '../engine/vdpEngine';
 import { useDragPan } from '../hooks/useDragPan';
-import { PkIcon } from './PrintKitUI';
+import { PkIcon, PkUploadDropzone } from './PrintKitUI';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -41,6 +41,7 @@ function hexToPdfRgb(hex) {
 export default function PrepressToolsStudio({
   activeTool = 'numbering',
   initialFile,
+  sharedCacheRef = null,
   onSharedFileChange,
   onSendToImpose,
   imposeSummary,
@@ -202,12 +203,21 @@ export default function PrepressToolsStudio({
       c.height = Math.round(vp.height);
       await p1.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
 
-      setPageInfo({
+      const nextPageInfo = {
         widthMm: wMm,
         heightMm: hMm,
         dataUrl: c.toDataURL('image/jpeg', 0.9),
         numPages: pdf.numPages,
-      });
+      };
+      setPageInfo(nextPageInfo);
+      if (sharedCacheRef?.current) {
+        sharedCacheRef.current.lastFile = file;
+        sharedCacheRef.current.prepressToolsCache = {
+          file,
+          pdfBytes: bytes,
+          pageInfo: nextPageInfo,
+        };
+      }
       setNumXmm(Math.max(4, Math.round(wMm * 0.65)));
       setNumYmm(Math.max(6, Math.round(hMm * 0.2)));
     } catch (e) {
@@ -219,8 +229,16 @@ export default function PrepressToolsStudio({
   };
 
   useEffect(() => {
-    if (initialFile && initialFile !== sourceFile) {
-      handleUpload(initialFile, false);
+    const targetFile = initialFile || sharedCacheRef?.current?.lastFile || null;
+    if (targetFile && targetFile !== sourceFile) {
+      const cached = sharedCacheRef?.current?.prepressToolsCache;
+      if (cached && cached.file === targetFile && cached.pdfBytes && cached.pageInfo) {
+        setSourceFile(targetFile);
+        setPdfBytes(cached.pdfBytes);
+        setPageInfo(cached.pageInfo);
+      } else {
+        handleUpload(targetFile, false);
+      }
     }
   }, [initialFile]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -881,12 +899,18 @@ export default function PrepressToolsStudio({
               </div>
             </div>
           ) : !pageInfo ? (
-            <label className="m-auto cursor-pointer bg-white rounded-xl border-2 border-dashed border-[#CBD5E1] hover:border-[#087F5B] p-9 max-w-md w-full flex flex-col items-center gap-2.5 text-center shadow-2xl">
-              <span className="text-sm font-bold text-[#17212F]">Mở file PDF để chạy {activeTool === 'preflight' ? 'Preflight' : activeTool === 'vdp' ? 'VDP' : 'Số nhảy'}</span>
-              <span className="text-xs text-[#64748B]">Chọn file PDF mẫu từ máy tính hoặc quay lại bàn chính để mở file dùng chung.</span>
-              <span className="mt-1 px-4 py-2 rounded-lg bg-[#087F5B] text-white text-xs font-semibold">Mở file PDF</span>
-              <input type="file" accept=".pdf,application/pdf" className="hidden" onChange={(e) => handleUpload(e.target.files?.[0])} />
-            </label>
+            <div className="m-auto w-full max-w-md">
+              <PkUploadDropzone
+                accept=".pdf,application/pdf"
+                multiple={false}
+                title={`Mở file PDF để chạy ${activeTool === 'preflight' ? 'Preflight' : activeTool === 'vdp' ? 'VDP' : 'Số nhảy'}`}
+                subtitle="Kéo thả file PDF vào đây hoặc chọn từ máy tính. File dùng chung sẽ tự động đồng bộ giữa các studio."
+                onFilesSelected={(files) => {
+                  const file = Array.isArray(files) ? files[0] : files?.[0];
+                  if (file) handleUpload(file);
+                }}
+              />
+            </div>
           ) : activeTool === 'preflight' ? (
             /* PREFLIGHT REPORT CARDS */
             <div className="m-auto w-full max-w-3xl bg-white rounded-xl border border-[#E2E8F0] shadow-2xl p-5 flex flex-col gap-4 shrink-0">

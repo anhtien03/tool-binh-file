@@ -6,7 +6,21 @@ import FilePrepStudio from './FilePrepStudio';
 import PrepressToolsStudio from './PrepressToolsStudio';
 import TemplateLibrary from './TemplateLibrary';
 import BleedAndContourStudio from './BleedAndContourStudio';
-import { PkIcon } from './PrintKitUI';
+import OptimizationProgressCard from './OptimizationProgressCard';
+import {
+  FlowPatternPicker,
+  BookBindingPicker,
+  MarkShapePicker,
+  SafeZoneCornerPicker,
+  StudioSwitcherMenu,
+  ExportSplitButton,
+  QuickStartEmptyState,
+} from './VisualControls';
+import { PkIcon, PkShortcutsModal } from './PrintKitUI';
+import {
+  humanizePrintKitMessage,
+  formatFriendlyStatusBadge,
+} from '../engine/humanizePrintKitError';
 import { PAPER_SIZES, computeImpositionPlan } from '../engine/impositionEngine';
 import { exportImposedPdf, exportStickerPdf, exportStickerCutSvg } from '../engine/pdfExporter';
 import {
@@ -77,14 +91,17 @@ import {
 } from '../engine/rasterSheetExporter';
 
 export default function PdfEditor() {
-  // --- Top-Level Navigation ('viewer' | 'library' | 'dieline' | 'namecard' | 'sticker' | 'booklet' | 'bleed' | 'resize' | 'organizer' | 'crop' | 'trimShift') ---
+  // --- Top-Level Navigation ('viewer' | 'library' | 'dieline' | 'namecard' | 'sticker' | 'booklet' | 'bleed' | 'resize' | 'organizer' | 'crop' | 'trimShift' | 'overlay' | 'headerFooter' | 'split' | 'insertPages' | 'pdfOverlay' | 'flipShuffle') ---
   const [activeStudio, setActiveStudio] = useState('viewer');
   const [selectedTemplateId, setSelectedTemplateId] = useState('ste');
   const [toolSearch, setToolSearch] = useState('');
   const [showSettingsPanel, setShowSettingsPanel] = useState(true);
   const [showPagesSidebar, setShowPagesSidebar] = useState(true);
-  const [isToolRailCollapsed, setIsToolRailCollapsed] = useState(false);
+  const [isToolRailCollapsed, setIsToolRailCollapsed] = useState(true);
   const [isFocusMode, setIsFocusMode] = useState(false);
+  const [studioMenuOpen, setStudioMenuOpen] = useState(false);
+  const [showShortcutsModal, setShowShortcutsModal] = useState(false);
+  const [inspectorTab, setInspectorTab] = useState('basic'); // 'basic' | 'advanced'
   const preFocusStateRef = useRef(null);
   const [inspectedPageIndex, setInspectedPageIndex] = useState(null);
 
@@ -120,10 +137,111 @@ export default function PdfEditor() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isFocusMode, toggleFocusMode]);
 
+  // Global Ctrl+K / Cmd+K shortcut for Studio Switcher Menu
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setStudioMenuOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Global F1 or ? shortcut for Shortcuts & Help Modal
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === 'F1') {
+        e.preventDefault();
+        setShowShortcutsModal((prev) => !prev);
+        return;
+      }
+      if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const tag = (e.target?.tagName || '').toLowerCase();
+        const isEditable =
+          tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable;
+        if (!isEditable) {
+          e.preventDefault();
+          setShowShortcutsModal((prev) => !prev);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const studioSwitcherGroups = useMemo(
+    () => [
+      {
+        title: 'Bình Bài In',
+        items: [
+          { id: 'namecard', label: 'Bình Cắt Xén', description: 'Namecard, tờ rơi, voucher N-Up' },
+          { id: 'sticker', label: 'Bình Tem Bế', description: 'Tem nhãn Decal, Boong & CutContour' },
+          { id: 'booklet', label: 'Bình Sách & Tờ gấp', description: 'Đóng ghim, keo gáy, Wire-O, Brochure' },
+        ],
+      },
+      {
+        title: 'Chế bản & Đường cắt',
+        items: [
+          { id: 'bleed', label: 'Bù xén & Tạo đường cắt', description: 'Trace 300 DPI, CutContour & Bleed' },
+          { id: 'preflight', label: 'Preflight chuẩn in', description: 'Kiểm tra TrimBox, RGB, vùng an toàn' },
+        ],
+      },
+      {
+        title: 'Chuẩn hóa File PDF',
+        items: [
+          { id: 'viewer', label: 'Xem trang PDF gốc', description: 'Kiểm tra trang gốc & TrimBox' },
+          { id: 'resize', label: 'Co giãn trang (Resize)', description: 'Đổi khổ trang & tự động bù Bleed' },
+          { id: 'organizer', label: 'Xáo trộn trang', description: 'Kéo thả, xoay, nhân bản & bù trang trắng' },
+          { id: 'crop', label: 'Cắt khổ trang (Crop)', description: 'Cắt bỏ lề thừa, bon cũ theo 4 cạnh' },
+          { id: 'trimShift', label: 'Trim & Shift', description: 'Dịch nội dung trang Chẵn / Lẻ chừa gáy' },
+          { id: 'overlay', label: 'Đóng dấu / Watermark', description: 'Chèn chữ bản quyền, watermark hoặc logo' },
+          { id: 'headerFooter', label: 'Đánh số trang & Header/Footer', description: 'Chèn số trang, tiêu đề đầu/chân trang PDF' },
+          { id: 'split', label: 'Tách file PDF (Split)', description: 'Tách theo khoảng trang hoặc chia nhỏ file' },
+          { id: 'insertPages', label: 'Chèn / Gộp trang PDF', description: 'Chèn thêm trang từ file PDF khác vào vị trí bất kỳ' },
+          { id: 'pdfOverlay', label: 'Chồng lớp PDF (Overlay)', description: 'Chồng nền / mẫu biểu PDF (Background / Stamp)' },
+          { id: 'flipShuffle', label: 'Đảo mặt & Lật trang', description: 'Đảo ngược thứ tự, trộn Chẵn/Lẻ, lật gương' },
+        ],
+      },
+      {
+        title: 'Bao bì & Dữ liệu',
+        items: [
+          { id: 'dieline', label: 'Khuôn Bế 2D & 3D', description: 'Thiết kế khuôn hộp giấy 2D và gập 3D' },
+          { id: 'library', label: 'Thư viện mẫu ECMA', description: 'Chọn nhanh khuôn hộp chuẩn ECMA' },
+          { id: 'numbering', label: 'Chạy số nhảy', description: 'Đánh số vé, phiếu bảo hành, hóa đơn' },
+          { id: 'vdp', label: 'Trộn dữ liệu (VDP)', description: 'Đổ Excel/CSV & mã QR Code vector' },
+        ],
+      },
+      {
+        title: 'Tiện ích xưởng',
+        items: [
+          { id: 'quote', label: 'Báo giá & Giá thành', description: 'Tính nhanh giá vốn & báo giá theo số tờ' },
+        ],
+      },
+    ],
+    []
+  );
+
+  const activeStudioLabel = useMemo(() => {
+    for (const grp of studioSwitcherGroups) {
+      const found = grp.items.find((it) => it.id === activeStudio);
+      if (found) return found.label;
+    }
+    return 'Xem trang PDF gốc';
+  }, [activeStudio, studioSwitcherGroups]);
+
   // --- Multi-File & Gang-Run State ---
   const [sourceFiles, setSourceFiles] = useState([]);
   const [pdfPages, setPdfPages] = useState([]);
   const [gangItems, setGangItems] = useState([]);
+  const sharedPrepressCacheRef = useRef({ lastFile: null, prepressToolsCache: null });
+
+  useEffect(() => {
+    if (sourceFiles[0]?.file) {
+      sharedPrepressCacheRef.current.lastFile = sourceFiles[0].file;
+    }
+  }, [sourceFiles]);
 
   // --- PrintKit V1 Authoritative Sticker Handoff State (from BleedAndContourStudio) ---
   const [v1StickerPayload, setV1StickerPayload] = useState(null);
@@ -266,12 +384,52 @@ export default function PdfEditor() {
   // --- UI State ---
   const [currentSheetIndex, setCurrentSheetIndex] = useState(0);
   const [loading, setLoading] = useState(false);
+  const exporting = loading;
+  const [exportProgressPct, setExportProgressPct] = useState(0);
   const [error, setError] = useState(null);
   const [success, setSuccess] = useState(false);
   const [zoom, setZoom] = useState(1.0);
   const [showRulers, setShowRulers] = useState(true);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [showBook3D, setShowBook3D] = useState(false);
+
+  // Smooth progress indicator while heavy vector or raster exports are running
+  useEffect(() => {
+    if (!exporting && !rasterExporting) {
+      setExportProgressPct(0);
+      return undefined;
+    }
+    setExportProgressPct(18);
+    const id = setInterval(() => {
+      setExportProgressPct((prev) => (prev >= 92 ? 92 : Math.min(92, prev + 8)));
+    }, 320);
+    return () => clearInterval(id);
+  }, [exporting, rasterExporting]);
+
+  // 1-Click Auto-Fix handler for humanized PrintKit V1/H.2 error & warning cards
+  const handlePrintKitAutoFix = useCallback((action) => {
+    if (!action?.id) return;
+    if (action.id === 'auto_increase_gap') {
+      if (Number.isFinite(Number(action.payload?.gapMm))) {
+        const nextGap = Math.max(0.5, Math.round(Number(action.payload.gapMm) * 10) / 10);
+        setGutterX(nextGap);
+        setGutterY(nextGap);
+      } else if (Number.isFinite(Number(action.payload?.deltaMm))) {
+        const delta = Number(action.payload.deltaMm);
+        setGutterX((prev) => Math.max(0.5, Math.round((Number(prev || 0) + delta) * 10) / 10));
+        setGutterY((prev) => Math.max(0.5, Math.round((Number(prev || 0) + delta) * 10) / 10));
+      }
+      setError(null);
+    } else if (action.id === 'allow_bleed_overlap' || action.id === 'confirm_bleed_overlap') {
+      setV1BleedPolicy('allow_overlap');
+      setV1BleedOverlapConfirmed(true);
+      setV1BleedOverlapJustification('Người dùng xác nhận tem cùng màu nền ở vùng rác');
+      setError(null);
+    } else if (action.id === 'auto_extract_all') {
+      setActiveStudio('bleed');
+      setShowSettingsPanel(true);
+    }
+  }, []);
 
   useEffect(() => {
     const preventDefault = (e) => e.preventDefault();
@@ -1911,6 +2069,23 @@ export default function PdfEditor() {
 
           <span className="h-5 w-px bg-[#E2E8F0] hidden sm:block shrink-0" />
 
+          {/* UX-2 Studio Switcher Menu (5 Vietnamese Groups + Ctrl+K) */}
+          <StudioSwitcherMenu
+            activeStudio={activeStudio}
+            activeLabel={activeStudioLabel}
+            groups={studioSwitcherGroups}
+            openExternal={studioMenuOpen}
+            onOpenChange={setStudioMenuOpen}
+            onSelectStudio={(studioId) => {
+              setActiveStudio(studioId);
+              setShowSettingsPanel(studioId !== 'viewer');
+              setCurrentSheetIndex(0);
+              setStudioMenuOpen(false);
+            }}
+          />
+
+          <span className="h-5 w-px bg-[#E2E8F0] hidden md:block shrink-0" />
+
           {/* Active Document Tab Pill */}
           {sourceFiles.length > 0 ? (
             <div className="flex items-center bg-[#F3F5F7] rounded-md border border-[#E2E8F0] overflow-hidden max-w-[300px] min-w-0 shrink">
@@ -1934,6 +2109,7 @@ export default function PdfEditor() {
               </button>
               <button
                 onClick={() => {
+                  sharedPrepressCacheRef.current = { lastFile: null, prepressToolsCache: null };
                   clearAllFiles();
                   setInspectedPageIndex(null);
                   setActiveStudio('viewer');
@@ -2055,6 +2231,20 @@ export default function PdfEditor() {
             </span>
           </button>
 
+          <button
+            type="button"
+            onClick={() => setShowShortcutsModal((prev) => !prev)}
+            title="Phím tắt & Hướng dẫn (F1 hoặc ?)"
+            aria-label="Phím tắt & Hướng dẫn"
+            className={`h-8 w-8 rounded-md border text-xs font-bold flex items-center justify-center cursor-pointer transition-colors ${
+              showShortcutsModal
+                ? 'bg-[#087F5B] border-[#087F5B] text-white shadow-xs'
+                : 'bg-white border-[#E2E8F0] text-[#475569] hover:bg-[#F3F5F7] hover:text-[#087F5B]'
+            }`}
+          >
+            ?
+          </button>
+
           {(activeStudio === 'namecard' || activeStudio === 'sticker' || activeStudio === 'booklet') && (
             <button
               onClick={() => handleDownload('print')}
@@ -2089,6 +2279,7 @@ export default function PdfEditor() {
           { id: 'resize', label: 'Co giãn' },
           { id: 'crop', label: 'Cắt khổ' },
           { id: 'trimShift', label: 'Trim & Shift' },
+          { id: 'overlay', label: 'Đóng dấu / Watermark' },
           { id: 'numbering', label: 'Số nhảy' },
           { id: 'vdp', label: 'Trộn VDP' },
           { id: 'preflight', label: 'Preflight' },
@@ -2326,28 +2517,33 @@ export default function PdfEditor() {
           />
         )}
 
-        {(activeStudio === 'organizer' ||
+        {(['headerFooter', 'split', 'insertPages', 'pdfOverlay', 'flipShuffle'].includes(activeStudio) ||
+          activeStudio === 'organizer' ||
           activeStudio === 'resize' ||
           activeStudio === 'crop' ||
-          activeStudio === 'trimShift') && (
+          activeStudio === 'trimShift' ||
+          activeStudio === 'overlay') && (
           <FilePrepStudio
             activeTool={activeStudio}
-            initialFile={sourceFiles[0]?.file || null}
+            initialFile={sourceFiles[0]?.file || sharedPrepressCacheRef.current.lastFile || null}
             settingsCollapsed={!showSettingsPanel}
             onToggleSettings={() => setShowSettingsPanel((v) => !v)}
             isFocusMode={isFocusMode}
             onToggleFocusMode={toggleFocusMode}
             onSharedFileChange={(newFile) => {
               if (newFile) {
+                sharedPrepressCacheRef.current.lastFile = newFile;
                 setSourceFiles([{ id: `prep-src-${Date.now()}`, file: newFile }]);
               }
             }}
             onApplyToWorkspace={(processedFile) => {
+              sharedPrepressCacheRef.current.lastFile = processedFile;
               setSourceFiles([{ id: `prep-apply-${Date.now()}`, file: processedFile }]);
               setInspectedPageIndex(0);
               setCurrentSheetIndex(0);
             }}
             onSendToImpose={(processedFile) => {
+              sharedPrepressCacheRef.current.lastFile = processedFile;
               setSourceFiles([{ id: `prep-${Date.now()}`, file: processedFile }]);
               setActiveStudio('namecard');
               setShowSettingsPanel(true);
@@ -2363,15 +2559,20 @@ export default function PdfEditor() {
           activeStudio === 'quote') && (
           <PrepressToolsStudio
             activeTool={activeStudio}
-            initialFile={sourceFiles[0]?.file || null}
+            initialFile={sourceFiles[0]?.file || sharedPrepressCacheRef.current.lastFile || null}
+            sharedCacheRef={sharedPrepressCacheRef}
             settingsCollapsed={!showSettingsPanel}
             onToggleSettings={() => setShowSettingsPanel((v) => !v)}
             isFocusMode={isFocusMode}
             onToggleFocusMode={toggleFocusMode}
             onSharedFileChange={(newFile) => {
-              if (newFile) setSourceFiles([{ id: `pp-${Date.now()}`, file: newFile }]);
+              if (newFile) {
+                sharedPrepressCacheRef.current.lastFile = newFile;
+                setSourceFiles([{ id: `pp-${Date.now()}`, file: newFile }]);
+              }
             }}
             onSendToImpose={(processedFile) => {
+              sharedPrepressCacheRef.current.lastFile = processedFile;
               setSourceFiles([{ id: `pp-out-${Date.now()}`, file: processedFile }]);
               setActiveStudio('namecard');
               setShowSettingsPanel(true);
@@ -2427,12 +2628,12 @@ export default function PdfEditor() {
                           if (e.key === 'Enter') applyPageRangeFilter();
                         }}
                         placeholder="e.g. 3-15, odd, 3*"
-                        className="flex-1 min-w-0 bg-slate-50 border border-slate-300 rounded px-2 py-1 text-[11px] font-mono text-slate-800 focus:outline-none focus:border-[#146C53]"
+                        className="flex-1 min-w-0 bg-slate-50 border border-slate-300 rounded px-2 py-1 text-[11px] font-mono text-slate-800 focus:outline-none focus:border-[#087F5B]"
                       />
                       <button
                         onClick={() => applyPageRangeFilter()}
                         title="Áp dụng lọc trang (Enter)"
-                        className="px-2 py-1 rounded bg-[#146C53] hover:bg-[#115e48] text-white text-[10px] font-bold cursor-pointer shrink-0"
+                        className="px-2 py-1 rounded bg-[#087F5B] hover:bg-[#115e48] text-white text-[10px] font-bold cursor-pointer shrink-0"
                       >
                         Lọc
                       </button>
@@ -2444,7 +2645,7 @@ export default function PdfEditor() {
                         onClick={() => setAutoCropInk((v) => !v)}
                         title="Tự động cắt sát vùng mực (Auto-Crop lề trắng)"
                         className={`px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
-                          autoCropInk ? 'bg-[#146C53] text-white' : 'text-slate-600 hover:bg-slate-200'
+                          autoCropInk ? 'bg-[#087F5B] text-white' : 'text-slate-600 hover:bg-slate-200'
                         }`}
                       >
                         ✂️ Crop
@@ -2473,7 +2674,7 @@ export default function PdfEditor() {
                 {inspectedPageIndex !== null && (
                   <button
                     onClick={() => setInspectedPageIndex(null)}
-                    className="w-full py-1 rounded-lg bg-[#146C53] text-white text-[11px] font-bold cursor-pointer shadow-xs"
+                    className="w-full py-1 rounded-lg bg-[#087F5B] text-white text-[11px] font-bold cursor-pointer shadow-xs"
                   >
                     ← Xem Tờ Bình
                   </button>
@@ -2504,8 +2705,8 @@ export default function PdfEditor() {
                           title={`Bấm để chuyển đồng bộ cặp IN/BẾ Tờ #${pt.sheetNumber} (${pt.placementCount} tem, ×${pt.runCount} tờ)`}
                           className={`group relative rounded-xl p-1.5 border transition-all cursor-pointer flex flex-col items-center ${
                             isActiveSheet
-                              ? 'bg-emerald-50/90 border-[#146C53] ring-2 ring-[#146C53]/25'
-                              : 'bg-slate-100/80 hover:bg-emerald-50/40 border-slate-200 hover:border-[#146C53]'
+                              ? 'bg-emerald-50/90 border-[#087F5B] ring-2 ring-[#087F5B]/25'
+                              : 'bg-slate-100/80 hover:bg-emerald-50/40 border-slate-200 hover:border-[#087F5B]'
                           }`}
                         >
                           <div className="w-full flex items-center justify-between mb-1 px-0.5 gap-1">
@@ -2529,7 +2730,7 @@ export default function PdfEditor() {
 
                           {/* Side-by-side Mini PRINT + Mini CUT Imposed Sheet Pair Thumbnail (1:1 sheet coords) */}
                           <div className="w-full grid grid-cols-2 gap-1">
-                            <div className="h-20 bg-[#9ca3af] rounded-md border border-[#146C53]/70 flex flex-col items-center justify-center p-0.5 overflow-hidden relative">
+                            <div className="h-20 bg-[#9ca3af] rounded-md border border-[#087F5B]/70 flex flex-col items-center justify-center p-0.5 overflow-hidden relative">
                               <span className="absolute top-0.5 left-0.5 px-1 rounded bg-[#087F5B]/90 text-white text-[7px] font-extrabold leading-tight">
                                 IN
                               </span>
@@ -2596,7 +2797,7 @@ export default function PdfEditor() {
                           </div>
 
                           <div className="mt-1 flex items-center justify-between w-full px-0.5 gap-1">
-                            <span className="text-[9px] font-bold text-[#146C53] truncate">
+                            <span className="text-[9px] font-bold text-[#087F5B] truncate">
                               {pt.placementCount} tem · {pt.cutPathCount} bế
                             </span>
                             <span
@@ -2638,8 +2839,8 @@ export default function PdfEditor() {
                           title={`Bấm để xem Tờ ${idx + 1} (Trang gốc ${vpg.pageNum})`}
                           className={`group relative rounded-xl p-1.5 border transition-all cursor-pointer flex flex-col items-center ${
                             isActiveSheet
-                              ? 'bg-emerald-50/90 border-[#146C53] ring-2 ring-[#146C53]/20'
-                              : 'bg-slate-100/80 hover:bg-emerald-50/40 border-slate-200 hover:border-[#146C53]'
+                              ? 'bg-emerald-50/90 border-[#087F5B] ring-2 ring-[#087F5B]/20'
+                              : 'bg-slate-100/80 hover:bg-emerald-50/40 border-slate-200 hover:border-[#087F5B]'
                           }`}
                         >
                           <div className="w-full flex items-center justify-between mb-1 px-0.5">
@@ -2669,7 +2870,7 @@ export default function PdfEditor() {
                             </div>
                           </div>
 
-                          <div className="w-full h-24 bg-[#9ca3af] rounded-lg border-2 border-[#146C53]/60 flex items-center justify-center p-1 overflow-hidden">
+                          <div className="w-full h-24 bg-[#9ca3af] rounded-lg border-2 border-[#087F5B]/60 flex items-center justify-center p-1 overflow-hidden">
                             {thumbSrc ? (
                               <img
                                 src={thumbSrc}
@@ -2684,7 +2885,7 @@ export default function PdfEditor() {
                           </div>
 
                           <div className="mt-1 flex items-center justify-between w-full px-0.5">
-                            <span className="text-[10px] font-bold text-[#146C53]">
+                            <span className="text-[10px] font-bold text-[#087F5B]">
                               {vpg.contoursMm?.length || 0} tem
                             </span>
                             <span className="text-[10px] font-mono font-semibold text-slate-600">
@@ -2727,7 +2928,7 @@ export default function PdfEditor() {
                               <button
                                 onClick={() => duplicateGangItem(idx)}
                                 title="Nhân bản trang này (x2)"
-                                className="px-1 rounded bg-white hover:bg-emerald-50 border border-slate-200 text-[10px] font-bold text-[#146C53] cursor-pointer"
+                                className="px-1 rounded bg-white hover:bg-emerald-50 border border-slate-200 text-[10px] font-bold text-[#087F5B] cursor-pointer"
                               >
                                 +2×
                               </button>
@@ -3003,11 +3204,36 @@ export default function PdfEditor() {
                 </div>
               </div>
 
-              {error && (
-                <div className="px-3 py-1.5 bg-rose-50 border-b border-rose-200 text-[#DC4545] text-xs font-medium shrink-0">
-                  {error}
-                </div>
-              )}
+              {error && (() => {
+                const humanizedTopErr = humanizePrintKitMessage(error, {
+                  gutterMm: Math.min(gutterX, gutterY),
+                  bleedMm,
+                });
+                return (
+                  <div className="px-3 py-2 bg-rose-50 border-b border-rose-200 text-rose-900 text-xs shrink-0 flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-bold text-[#DC4545]">{humanizedTopErr.title}</div>
+                      {humanizedTopErr.detail && (
+                        <div className="text-[11px] text-rose-800/90 mt-0.5">{humanizedTopErr.detail}</div>
+                      )}
+                    </div>
+                    {Array.isArray(humanizedTopErr.actions) && humanizedTopErr.actions.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {humanizedTopErr.actions.map((act) => (
+                          <button
+                            key={act.id}
+                            type="button"
+                            onClick={() => handlePrintKitAutoFix(act)}
+                            className="px-2.5 py-1 rounded-md bg-[#087F5B] hover:bg-[#064E3B] text-white text-[11px] font-semibold cursor-pointer shadow-2xs transition-colors"
+                          >
+                            {act.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
               {success && (
                 <div className="px-3 py-1.5 bg-[#DDF5EC] border-b border-[#087F5B]/20 text-[#064E3B] text-xs font-semibold shrink-0">
                   Đã xuất file PDF vector chuẩn CMYK (giữ nguyên Bleed &amp; Smart Clipping).
@@ -3030,43 +3256,60 @@ export default function PdfEditor() {
                 }}
               >
                 {sourceFiles.length === 0 && !isV1StickerActive && (
-                  <div className="absolute inset-0 z-10 flex items-center justify-center p-6 bg-[#52565E]">
-                    <label
-                      className={`cursor-pointer bg-white rounded-xl border-2 border-dashed p-9 max-w-[420px] w-full flex flex-col items-center gap-3 text-center shadow-2xl transition-all ${
-                        isDraggingOver
-                          ? 'border-[#087F5B] bg-[#DDF5EC]/30 scale-[1.01]'
-                          : 'border-[#CBD5E1] hover:border-[#087F5B]'
-                      }`}
-                    >
-                      <div className="w-14 h-14 rounded-xl bg-[#DDF5EC] text-[#087F5B] flex items-center justify-center">
-                        <PkIcon name="file" className="w-7 h-7" />
-                      </div>
-                      <div className="flex flex-col gap-1">
-                        <h2 className="text-[17px] font-bold text-[#17212F]">Bắt đầu dự án in ấn</h2>
-                        <p className="text-xs text-[#64748B] leading-relaxed">
-                          Kéo thả file PDF vào đây hoặc bấm chọn từ máy tính. File sẽ được đồng bộ sẵn cho tất cả công cụ
-                          Bình bài, Bù xén đường cắt và Xử lý trang.
-                        </p>
-                      </div>
-                      <span className="mt-1 px-5 py-2.5 rounded-lg bg-[#087F5B] hover:bg-[#064E3B] text-white text-xs font-semibold flex items-center gap-2 shadow-xs transition-colors">
-                        <PkIcon name="folder" className="w-4 h-4" />
-                        Mở file PDF
-                      </span>
-                      <span className="text-[11px] text-[#94A3B8]">Hỗ trợ PDF vector, CMYK, nhiều trang &amp; đường bế CutContour</span>
-                      <input
-                        type="file"
-                        accept=".pdf,application/pdf"
-                        multiple
-                        className="hidden"
-                        onChange={(e) => {
-                          if (e.target.files?.length) {
-                            handleAddFiles(e.target.files);
-                            e.target.value = '';
+                  activeStudio === 'viewer' ? (
+                    <div className="absolute inset-0 z-10 overflow-y-auto bg-[#F3F5F7]">
+                      <QuickStartEmptyState
+                        onPickTask={(taskId) => {
+                          setActiveStudio(taskId);
+                          setShowSettingsPanel(taskId !== 'viewer');
+                          setCurrentSheetIndex(0);
+                        }}
+                        onFilesSelected={(files) => {
+                          if (files?.length) {
+                            handleAddFiles(files);
                           }
                         }}
                       />
-                    </label>
-                  </div>
+                    </div>
+                  ) : (
+                    <div className="absolute inset-0 z-10 flex items-center justify-center p-6 bg-[#52565E]">
+                      <label
+                        className={`cursor-pointer bg-white rounded-xl border-2 border-dashed p-9 max-w-[420px] w-full flex flex-col items-center gap-3 text-center shadow-2xl transition-all ${
+                          isDraggingOver
+                            ? 'border-[#087F5B] bg-[#DDF5EC]/30 scale-[1.01]'
+                            : 'border-[#CBD5E1] hover:border-[#087F5B]'
+                        }`}
+                      >
+                        <div className="w-14 h-14 rounded-xl bg-[#DDF5EC] text-[#087F5B] flex items-center justify-center">
+                          <PkIcon name="file" className="w-7 h-7" />
+                        </div>
+                        <div className="flex flex-col gap-1">
+                          <h2 className="text-[17px] font-bold text-[#17212F]">Bắt đầu dự án in ấn</h2>
+                          <p className="text-xs text-[#64748B] leading-relaxed">
+                            Kéo thả file PDF vào đây hoặc bấm chọn từ máy tính. File sẽ được đồng bộ sẵn cho tất cả công cụ
+                            Bình bài, Bù xén đường cắt và Xử lý trang.
+                          </p>
+                        </div>
+                        <span className="mt-1 px-5 py-2.5 rounded-lg bg-[#087F5B] hover:bg-[#064E3B] text-white text-xs font-semibold flex items-center gap-2 shadow-xs transition-colors">
+                          <PkIcon name="folder" className="w-4 h-4" />
+                          Mở file PDF
+                        </span>
+                        <span className="text-[11px] text-[#94A3B8]">Hỗ trợ PDF vector, CMYK, nhiều trang &amp; đường bế CutContour</span>
+                        <input
+                          type="file"
+                          accept=".pdf,application/pdf"
+                          multiple
+                          className="hidden"
+                          onChange={(e) => {
+                            if (e.target.files?.length) {
+                              handleAddFiles(e.target.files);
+                              e.target.value = '';
+                            }
+                          }}
+                        />
+                      </label>
+                    </div>
+                  )
                 )}
                 <PdfCanvasPreview
                   sourceFiles={sourceFiles}
@@ -3125,6 +3368,21 @@ export default function PdfEditor() {
                   }
                   parametricMarkLayout={mode === 'sticker' ? parametricMarkLayout : null}
                   showSafeZoneOverlay={mode === 'sticker' && showSafeZoneOverlay}
+                />
+                <OptimizationProgressCard
+                  visible={exporting || rasterExporting}
+                  floating={true}
+                  title={
+                    rasterExporting
+                      ? 'Đang render ảnh độ phân giải cao...'
+                      : 'Đang xuất file in chuẩn sản xuất...'
+                  }
+                  subtitle={
+                    rasterExporting
+                      ? `Đang kết xuất tờ in ${rasterFormat.toUpperCase()} ở độ phân giải ${rasterDpi} DPI — vui lòng chờ giây lát.`
+                      : 'Hệ thống đang đóng gói dữ liệu vector CMYK, đường bế và boong định vị.'
+                  }
+                  percent={exportProgressPct || (rasterExporting ? 68 : 60)}
                 />
               </div>
               {showBook3D && mode === 'booklet' && (
@@ -3192,6 +3450,43 @@ export default function PdfEditor() {
                   </div>
                 </div>
 
+                {/* UX-2 Progressive Disclosure Inspector Tabs: [ Cơ bản | Nâng cao ] */}
+                <div
+                  data-testid="inspector-mode-tabs"
+                  role="tablist"
+                  aria-label="Mức độ hiển thị thông số"
+                  className="px-3.5 py-2 bg-white border-b border-[#E2E8F0] shrink-0"
+                >
+                  <div className="grid grid-cols-2 p-0.5 rounded-lg bg-[#F1F5F9] border border-[#E2E8F0]">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={inspectorTab === 'basic'}
+                      onClick={() => setInspectorTab('basic')}
+                      className={`py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                        inspectorTab === 'basic'
+                          ? 'bg-white text-[#087F5B] shadow-2xs'
+                          : 'text-[#64748B] hover:text-[#17212F]'
+                      }`}
+                    >
+                      Cơ bản
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={inspectorTab === 'advanced'}
+                      onClick={() => setInspectorTab('advanced')}
+                      className={`py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                        inspectorTab === 'advanced'
+                          ? 'bg-white text-[#087F5B] shadow-2xs'
+                          : 'text-[#64748B] hover:text-[#17212F]'
+                      }`}
+                    >
+                      Nâng cao
+                    </button>
+                  </div>
+                </div>
+
                 {/* Scrollable Settings Body */}
                 <div className="flex-1 overflow-y-auto p-3.5 flex flex-col gap-3">
             {/* Multi-File Upload & Gang-Run Item List */}
@@ -3199,13 +3494,13 @@ export default function PdfEditor() {
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-slate-800">1. File PDF nguồn</span>
                 {pdfPages.length > 0 && (
-                  <span className="px-2 py-0.5 rounded-full bg-[#E6F4EF] text-[#146C53] text-[10px] font-mono font-bold">
+                  <span className="px-2 py-0.5 rounded-full bg-[#E6F4EF] text-[#087F5B] text-[10px] font-mono font-bold">
                     {pdfPages.length} trang
                   </span>
                 )}
               </div>
 
-              <div className="relative border border-dashed border-slate-300 hover:border-[#146C53] rounded-xl p-3 flex flex-col items-center justify-center cursor-pointer bg-[#FAFBF9] transition-colors">
+              <div className="relative border border-dashed border-slate-300 hover:border-[#087F5B] rounded-xl p-3 flex flex-col items-center justify-center cursor-pointer bg-[#FAFBF9] transition-colors">
                 <input
                   type="file"
                   accept=".pdf"
@@ -3239,11 +3534,11 @@ export default function PdfEditor() {
                         if (e.key === 'Enter') applyPageRangeFilter();
                       }}
                       placeholder="Lọc trang: VD 3-15, odd, 3*"
-                      className="flex-1 min-w-0 bg-white border border-slate-300 rounded-lg px-2 py-1 text-[11px] font-mono text-slate-800 focus:outline-none focus:border-[#146C53]"
+                      className="flex-1 min-w-0 bg-white border border-slate-300 rounded-lg px-2 py-1 text-[11px] font-mono text-slate-800 focus:outline-none focus:border-[#087F5B]"
                     />
                     <button
                       onClick={() => applyPageRangeFilter()}
-                      className="px-2.5 py-1 rounded-lg bg-[#146C53] hover:bg-[#115e48] text-white text-[11px] font-bold cursor-pointer shrink-0"
+                      className="px-2.5 py-1 rounded-lg bg-[#087F5B] hover:bg-[#115e48] text-white text-[11px] font-bold cursor-pointer shrink-0"
                     >
                       Lọc
                     </button>
@@ -3259,12 +3554,12 @@ export default function PdfEditor() {
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1 border-t border-slate-200/70">
-                    <label className="flex items-center gap-1.5 text-[11px] font-semibold text-[#146C53] cursor-pointer">
+                    <label className="flex items-center gap-1.5 text-[11px] font-semibold text-[#087F5B] cursor-pointer">
                       <input
                         type="checkbox"
                         checked={autoCropInk}
                         onChange={(e) => setAutoCropInk(e.target.checked)}
-                        className="accent-[#146C53]"
+                        className="accent-[#087F5B]"
                       />
                       ✂️ Tự cắt sát vùng mực (Auto-Crop)
                     </label>
@@ -3319,7 +3614,7 @@ export default function PdfEditor() {
                           <span
                             className={`px-1.5 rounded text-[10px] font-bold ${
                               item.backIndex !== null
-                                ? 'bg-[#E6F4EF] text-[#146C53]'
+                                ? 'bg-[#E6F4EF] text-[#087F5B]'
                                 : 'bg-slate-200/70 text-slate-600'
                             }`}
                           >
@@ -3354,7 +3649,7 @@ export default function PdfEditor() {
                           min="1"
                           value={item.quantity}
                           onChange={(e) => updateItemQuantity(idx, e.target.value)}
-                          className="w-14 bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[11px] font-mono text-right text-[#146C53] font-bold"
+                          className="w-14 bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[11px] font-mono text-right text-[#087F5B] font-bold"
                         />
                       )}
                       <button
@@ -3441,7 +3736,7 @@ export default function PdfEditor() {
                   type="checkbox"
                   checked={marginIncludesMarks}
                   onChange={(e) => setMarginIncludesMarks(e.target.checked)}
-                  className="accent-[#146C53]"
+                  className="accent-[#087F5B]"
                 />
                 Lề bao gồm cả bon cắt
               </label>
@@ -3458,25 +3753,25 @@ export default function PdfEditor() {
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
                     onClick={() => applyNamecardPreset('a3_dutch_90x54')}
-                    className="px-2 py-1.5 rounded-lg bg-[#FAFBF9] hover:bg-[#E6F4EF] border border-slate-200 hover:border-[#146C53] text-[10px] font-semibold text-slate-700 hover:text-[#146C53] text-left cursor-pointer"
+                    className="px-2 py-1.5 rounded-lg bg-[#FAFBF9] hover:bg-[#E6F4EF] border border-slate-200 hover:border-[#087F5B] text-[10px] font-semibold text-slate-700 hover:text-[#087F5B] text-left cursor-pointer"
                   >
                     90×54 · A3 (Dutch Cut)
                   </button>
                   <button
                     onClick={() => applyNamecardPreset('sra3_90x54')}
-                    className="px-2 py-1.5 rounded-lg bg-[#FAFBF9] hover:bg-[#E6F4EF] border border-slate-200 hover:border-[#146C53] text-[10px] font-semibold text-slate-700 hover:text-[#146C53] text-left cursor-pointer"
+                    className="px-2 py-1.5 rounded-lg bg-[#FAFBF9] hover:bg-[#E6F4EF] border border-slate-200 hover:border-[#087F5B] text-[10px] font-semibold text-slate-700 hover:text-[#087F5B] text-left cursor-pointer"
                   >
                     90×54 · SRA3 (In nhanh)
                   </button>
                   <button
                     onClick={() => applyNamecardPreset('d325_90x54')}
-                    className="px-2 py-1.5 rounded-lg bg-[#FAFBF9] hover:bg-[#E6F4EF] border border-slate-200 hover:border-[#146C53] text-[10px] font-semibold text-slate-700 hover:text-[#146C53] text-left cursor-pointer"
+                    className="px-2 py-1.5 rounded-lg bg-[#FAFBF9] hover:bg-[#E6F4EF] border border-slate-200 hover:border-[#087F5B] text-[10px] font-semibold text-slate-700 hover:text-[#087F5B] text-left cursor-pointer"
                   >
                     90×54 · 325×430mm
                   </button>
                   <button
                     onClick={() => applyNamecardPreset('a3_grid_88x53')}
-                    className="px-2 py-1.5 rounded-lg bg-[#FAFBF9] hover:bg-[#E6F4EF] border border-slate-200 hover:border-[#146C53] text-[10px] font-semibold text-slate-700 hover:text-[#146C53] text-left cursor-pointer"
+                    className="px-2 py-1.5 rounded-lg bg-[#FAFBF9] hover:bg-[#E6F4EF] border border-slate-200 hover:border-[#087F5B] text-[10px] font-semibold text-slate-700 hover:text-[#087F5B] text-left cursor-pointer"
                   >
                     88×53 · A3 (Lưới thẳng)
                   </button>
@@ -3549,17 +3844,12 @@ export default function PdfEditor() {
                 </div>
 
                 {(collation === 'sequential' || collation === 'cutAndStack') && (
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="text-[10px] text-slate-500">Thứ tự điền ô (Flow):</label>
-                    <select
+                  <div className="flex flex-col gap-1.5">
+                    <label className="text-[10px] font-semibold text-slate-500">Thứ tự điền ô (Flow):</label>
+                    <FlowPatternPicker
                       value={flowPattern}
-                      onChange={(e) => setFlowPattern(e.target.value)}
-                      className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs"
-                    >
-                      <option value="Z">Chữ Z (Trái → Phải)</option>
-                      <option value="S">Chữ S (Ziczac hàng)</option>
-                      <option value="N">Chữ N (Trên → Dưới cột)</option>
-                    </select>
+                      onChange={setFlowPattern}
+                    />
                   </div>
                 )}
 
@@ -3691,7 +3981,7 @@ export default function PdfEditor() {
               <div className="flex flex-col gap-2.5 pt-2 border-t border-slate-100">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-slate-800">3. Cấu hình Bình Bài Bế Tem</span>
-                  <span className="px-2 py-0.5 rounded-full bg-[#E6F4EF] text-[#146C53] text-[10px] font-bold">
+                  <span className="px-2 py-0.5 rounded-full bg-[#E6F4EF] text-[#087F5B] text-[10px] font-bold">
                     {stickerUnit === 'sheet' ? 'Nguyên tấm decal' : 'Từng tem'}
                   </span>
                 </div>
@@ -4058,7 +4348,7 @@ export default function PdfEditor() {
                           ? `Số lượng tem từng mẫu V1 (${v1SelectedPages.length} mẫu):`
                           : `Số tờ in từng trang V1 (${v1SelectedPages.length} trang):`}
                       </span>
-                      <span className="font-mono text-[#146C53]">
+                      <span className="font-mono text-[#087F5B]">
                         Tổng: {plan.summary?.physicalSheets || v1SelectedPages.length} tờ
                       </span>
                     </div>
@@ -4088,7 +4378,7 @@ export default function PdfEditor() {
                             const n = Math.max(1, parseInt(e.target.value, 10) || 1);
                             setV1PageRunCounts((prev) => ({ ...prev, [vpg.pageNum]: n }));
                           }}
-                          className="w-16 bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[11px] font-mono text-right font-bold text-[#146C53]"
+                          className="w-16 bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[11px] font-mono text-right font-bold text-[#087F5B]"
                         />
                       </div>
                     ))}
@@ -4099,12 +4389,12 @@ export default function PdfEditor() {
                   <div className="bg-slate-50 border border-slate-200 rounded-xl p-2 flex flex-col gap-1.5 max-h-36 overflow-y-auto">
                     <div className="flex items-center justify-between text-[10px] text-slate-500 font-semibold">
                       <span>Số lượng in từng mẫu:</span>
-                      <label className="flex items-center gap-1 text-[#146C53] cursor-pointer">
+                      <label className="flex items-center gap-1 text-[#087F5B] cursor-pointer">
                         <input
                           type="checkbox"
                           checked={stickerAutoFillSheet}
                           onChange={(e) => setStickerAutoFillSheet(e.target.checked)}
-                          className="accent-[#146C53]"
+                          className="accent-[#087F5B]"
                         />
                         Tự lấp đầy khoảng trống cuối tờ
                       </label>
@@ -4119,7 +4409,7 @@ export default function PdfEditor() {
                           min="1"
                           value={it.quantity}
                           onChange={(e) => updateItemQuantity(idx, e.target.value)}
-                          className="w-16 bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[11px] font-mono text-right font-bold text-[#146C53]"
+                          className="w-16 bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[11px] font-mono text-right font-bold text-[#087F5B]"
                         />
                       </div>
                     ))}
@@ -4219,12 +4509,11 @@ export default function PdfEditor() {
                               )}
                             </div>
                           )}
-                          <div className="grid grid-cols-[95px_1fr] items-center gap-2">
+                          <div className="flex flex-col gap-1.5">
                             <label className="text-[10px] font-bold text-slate-500">BOONG ĐỊNH VỊ</label>
-                            <select
+                            <MarkShapePicker
                               value={pontType}
-                              onChange={(e) => {
-                                const nextPont = e.target.value;
+                              onChange={(nextPont) => {
                                 setPontType(nextPont);
                                 if (nextPont === 'circle5mm' || nextPont === 'circleHollow') {
                                   setMachineProfileId('cn_circle');
@@ -4238,15 +4527,35 @@ export default function PdfEditor() {
                                   setMachineProfileId('custom');
                                 }
                               }}
-                              className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-semibold"
-                            >
-                              <option value="circle5mm">Boong tròn đặc ● (5mm)</option>
-                              <option value="circleHollow">Boong tròn rỗng ○</option>
-                              <option value="square">Boong vuông ■</option>
-                              <option value="graphtec">Boong góc L ôm trong (┌ ┐ └ ┘)</option>
-                              <option value="graphtecType2">Boong góc L ngược (┘ └ ┐ ┌)</option>
-                              <option value="none">Không dùng boong</option>
-                            </select>
+                            />
+                            {inspectorTab === 'advanced' && (
+                              <select
+                                value={pontType}
+                                onChange={(e) => {
+                                  const nextPont = e.target.value;
+                                  setPontType(nextPont);
+                                  if (nextPont === 'circle5mm' || nextPont === 'circleHollow') {
+                                    setMachineProfileId('cn_circle');
+                                  } else if (nextPont === 'square') {
+                                    setMachineProfileId('cn_square');
+                                  } else if (nextPont === 'graphtec') {
+                                    setMachineProfileId('sheet_l_inward');
+                                  } else if (nextPont === 'graphtecType2') {
+                                    setMachineProfileId('graphtec_arms_t2');
+                                  } else {
+                                    setMachineProfileId('custom');
+                                  }
+                                }}
+                                className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-semibold"
+                              >
+                                <option value="circle5mm">Boong tròn đặc ● (5mm)</option>
+                                <option value="circleHollow">Boong tròn rỗng ○</option>
+                                <option value="square">Boong vuông ■</option>
+                                <option value="graphtec">Boong góc L ôm trong (┌ ┐ └ ┘)</option>
+                                <option value="graphtecType2">Boong góc L ngược (┘ └ ┐ ┌)</option>
+                                <option value="none">Không dùng boong</option>
+                              </select>
+                            )}
                             {(pontType === 'graphtec' || pontType === 'graphtecType2') && (
                               <button
                                 type="button"
@@ -4255,7 +4564,7 @@ export default function PdfEditor() {
                                   setPontType(nextPont);
                                   setMachineProfileId(nextPont === 'graphtecType2' ? 'graphtec_arms_t2' : 'sheet_l_inward');
                                 }}
-                                className="mt-1 px-2 py-1 rounded-lg bg-slate-100 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 text-[10px] font-bold text-slate-700 hover:text-emerald-800 cursor-pointer transition-colors"
+                                className="mt-0.5 px-2 py-1 rounded-lg bg-slate-100 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 text-[10px] font-bold text-slate-700 hover:text-emerald-800 cursor-pointer transition-colors"
                               >
                                 ⇄ Lật hướng boong ({pontType === 'graphtec' ? 'sang Type 2: ┘ └ ┐ ┌' : 'sang Type 1: ┌ ┐ └ ┘'})
                               </button>
@@ -4278,7 +4587,7 @@ export default function PdfEditor() {
                             <label className="flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer">
                               <input
                                 type="checkbox"
-                                className="accent-[#146C53]"
+                                className="accent-[#087F5B]"
                                 checked={requireSpotCutContour}
                                 onChange={(e) => setRequireSpotCutContour(e.target.checked)}
                               />
@@ -4302,23 +4611,23 @@ export default function PdfEditor() {
                               </select>
                             </div>
                           )}
-                          <div className="flex flex-col gap-1">
-                            <label className="text-[10px] font-bold text-slate-500">
-                              Kiểu vùng an toàn (Vung In)
-                            </label>
-                            <select
+                          <div className="flex flex-col gap-1.5">
+                            <div className="flex items-center justify-between gap-1">
+                              <label className="text-[10px] font-bold text-slate-500">
+                                Kiểu vùng an toàn (Vung In)
+                              </label>
+                              <span className="text-[10px] font-semibold text-[#087F5B]">
+                                {safeZoneCornerStyle === SAFE_ZONE_CORNER_STYLES.CHAMFER_45
+                                  ? 'Vát chéo 45°'
+                                  : safeZoneCornerStyle === SAFE_ZONE_CORNER_STYLES.NOTCH_90
+                                  ? 'Khoét bậc 90°'
+                                  : 'Chữ nhật'}
+                              </span>
+                            </div>
+                            <SafeZoneCornerPicker
                               value={safeZoneCornerStyle}
-                              onChange={(e) => setSafeZoneCornerStyle(e.target.value)}
-                              className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-semibold"
-                            >
-                              <option value={SAFE_ZONE_CORNER_STYLES.CHAMFER_45}>
-                                Vát chéo 45° (Khuôn demi)
-                              </option>
-                              <option value={SAFE_ZONE_CORNER_STYLES.NOTCH_90}>
-                                Khoét bậc 90° (Khuôn bế)
-                              </option>
-                              <option value={SAFE_ZONE_CORNER_STYLES.RECT}>Chữ nhật</option>
-                            </select>
+                              onChange={setSafeZoneCornerStyle}
+                            />
                             <label className="flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer mt-0.5">
                               <input
                                 type="checkbox"
@@ -4397,7 +4706,7 @@ export default function PdfEditor() {
                             <label className="flex items-center gap-2 text-[11px] text-slate-600 cursor-pointer">
                               <input
                                 type="checkbox"
-                                className="accent-[#146C53]"
+                                className="accent-[#087F5B]"
                                 checked={avoidCornerMarks}
                                 onChange={(e) => setAvoidCornerMarks(e.target.checked)}
                               />
@@ -4424,7 +4733,7 @@ export default function PdfEditor() {
                           <label className="flex items-center gap-2 cursor-pointer">
                             <input
                               type="checkbox"
-                              className="accent-[#146C53]"
+                              className="accent-[#087F5B]"
                               checked={showSlugLine}
                               onChange={(e) => setShowSlugLine(e.target.checked)}
                             />
@@ -4434,7 +4743,7 @@ export default function PdfEditor() {
                             <label className="flex items-center gap-2 cursor-pointer">
                               <input
                                 type="checkbox"
-                                className="accent-[#146C53]"
+                                className="accent-[#087F5B]"
                                 checked={showPaperGuides}
                                 onChange={(e) => setShowPaperGuides(e.target.checked)}
                               />
@@ -4444,7 +4753,7 @@ export default function PdfEditor() {
                           <label className="flex items-center gap-2 cursor-pointer">
                             <input
                               type="checkbox"
-                              className="accent-[#146C53]"
+                              className="accent-[#087F5B]"
                               checked={showSafeArea}
                               onChange={(e) => setShowSafeArea(e.target.checked)}
                             />
@@ -4467,10 +4776,10 @@ export default function PdfEditor() {
                       </button>
                       {openStickerSubSection === 'export' && (
                         <div className="flex flex-col gap-1.5 pt-1 border-t border-slate-100 text-[11px] text-slate-600">
-                          <label className="flex items-center gap-2 font-semibold text-[#146C53] cursor-pointer">
+                          <label className="flex items-center gap-2 font-semibold text-[#087F5B] cursor-pointer">
                             <input
                               type="checkbox"
-                              className="accent-[#146C53]"
+                              className="accent-[#087F5B]"
                               checked={splitStickerPreview}
                               onChange={(e) => setSplitStickerPreview(e.target.checked)}
                             />
@@ -4481,7 +4790,7 @@ export default function PdfEditor() {
                               <label className="flex items-center gap-2 cursor-pointer">
                                 <input
                                   type="checkbox"
-                                  className="accent-[#146C53]"
+                                  className="accent-[#087F5B]"
                                   checked={singleCut1Dao}
                                   onChange={(e) => setSingleCut1Dao(e.target.checked)}
                                 />
@@ -4492,7 +4801,7 @@ export default function PdfEditor() {
                                   <label className="flex items-center gap-2 cursor-pointer text-[11px] font-medium text-slate-700">
                                     <input
                                       type="checkbox"
-                                      className="accent-[#146C53]"
+                                      className="accent-[#087F5B]"
                                       checked={straightGridCutlines1Dao}
                                       onChange={(e) => setStraightGridCutlines1Dao(e.target.checked)}
                                     />
@@ -4556,7 +4865,7 @@ export default function PdfEditor() {
                           <button
                             onClick={() => setShowTrimMarkModal(true)}
                             title="Tuỳ chỉnh kiểu và kích thước Dấu Xén"
-                            className="text-xs text-slate-500 hover:text-[#146C53] cursor-pointer font-bold px-1"
+                            className="text-xs text-slate-500 hover:text-[#087F5B] cursor-pointer font-bold px-1"
                           >
                             ⚙️ Tuỳ chỉnh
                           </button>
@@ -4611,7 +4920,7 @@ export default function PdfEditor() {
                             type="button"
                             disabled={!v1PresetNameInput.trim()}
                             onClick={handleSaveV1Preset}
-                            className="px-2 py-1 rounded-lg bg-[#146C53] hover:bg-[#0f5440] text-white text-[10px] font-bold cursor-pointer disabled:opacity-40 shrink-0"
+                            className="px-2 py-1 rounded-lg bg-[#087F5B] hover:bg-[#0f5440] text-white text-[10px] font-bold cursor-pointer disabled:opacity-40 shrink-0"
                           >
                             Lưu mẫu
                           </button>
@@ -4657,7 +4966,7 @@ export default function PdfEditor() {
                       <div className="text-center flex flex-col gap-0.5 text-[11px]">
                         <div className="font-semibold text-slate-700">
                           {plan.sheets.length} bố cục · Đã xếp{' '}
-                          <span className="font-bold text-[#146C53]">
+                          <span className="font-bold text-[#087F5B]">
                             {plan.summary.totalPlacedItems || plan.summary.itemsPerSheet}/
                             {Math.max(plan.summary.totalNeededItems || 1, plan.summary.totalPlacedItems || 1)}
                           </span>{' '}
@@ -4669,7 +4978,7 @@ export default function PdfEditor() {
                         </div>
                         <div className="text-slate-600">
                           Tem thành phẩm:{' '}
-                          <strong className="text-[#146C53] font-mono">
+                          <strong className="text-[#087F5B] font-mono">
                             {plan.summary.trimW.toFixed(1)} × {plan.summary.trimH.toFixed(1)} mm
                           </strong>
                         </div>
@@ -4866,7 +5175,7 @@ export default function PdfEditor() {
                   </div>
                 )}
 
-                <div className="grid grid-cols-2 gap-2">
+                <div className="flex flex-col gap-2">
                   <select
                     value={bookletStyle}
                     onChange={(e) => {
@@ -4886,24 +5195,27 @@ export default function PdfEditor() {
                     <option value={EXTENDED_BOOKLET_STYLES.BROCHURE}>Tờ gấp (Brochure)</option>
                     <option value={EXTENDED_BOOKLET_STYLES.ZINE_8}>Zine 8 trang</option>
                   </select>
-                  <select
-                    value={bookletBinding}
-                    onChange={(e) => setBookletBinding(e.target.value)}
-                    disabled={bookletStyle === EXTENDED_BOOKLET_STYLES.ZINE_8 || bookletStyle === EXTENDED_BOOKLET_STYLES.BROCHURE}
-                    className="bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs disabled:bg-slate-50 disabled:text-slate-400"
-                  >
-                    {bookletStyle === EXTENDED_BOOKLET_STYLES.WIRE_O ? (
-                      <>
-                        <option value="left">Gáy trái</option>
-                        <option value="top">Gáy trên (Lịch)</option>
-                      </>
-                    ) : (
-                      <>
-                        <option value="left">Mở Trái</option>
-                        <option value="right">Mở Phải</option>
-                      </>
-                    )}
-                  </select>
+                  {bookletStyle !== EXTENDED_BOOKLET_STYLES.ZINE_8 && bookletStyle !== EXTENDED_BOOKLET_STYLES.BROCHURE && (
+                    <div className="flex flex-col gap-1">
+                      <div className="flex items-center justify-between text-[10px]">
+                        <span className="font-semibold text-slate-500">Hướng mở / gáy sách:</span>
+                        <span className="font-bold text-[#087F5B]">
+                          {bookletStyle === EXTENDED_BOOKLET_STYLES.WIRE_O
+                            ? bookletBinding === 'top'
+                              ? 'Gáy trên (Lịch)'
+                              : 'Gáy trái'
+                            : bookletBinding === 'right'
+                            ? 'Mở Phải'
+                            : 'Mở Trái'}
+                        </span>
+                      </div>
+                      <BookBindingPicker
+                        value={bookletBinding}
+                        onChange={setBookletBinding}
+                        allowTop={bookletStyle === EXTENDED_BOOKLET_STYLES.WIRE_O}
+                      />
+                    </div>
+                  )}
                 </div>
 
                 {bookletStyle === EXTENDED_BOOKLET_STYLES.BROCHURE && (
@@ -5065,7 +5377,7 @@ export default function PdfEditor() {
                     <span>Giữ 2 trang bìa sau ở cuối sách</span>
                     <input
                       type="checkbox"
-                      className="accent-[#146C53]"
+                      className="accent-[#087F5B]"
                       checked={coverPagesAtEnd > 0}
                       onChange={(e) => setCoverPagesAtEnd(e.target.checked ? 2 : 0)}
                     />
@@ -5074,13 +5386,15 @@ export default function PdfEditor() {
               </div>
             )}
 
-            {/* Marks */}
+            {/* Marks & Job Checks (Progressive Disclosure: Nâng cao tab) */}
+            {inspectorTab === 'advanced' && (
+              <>
             <div className="flex flex-col gap-2 pt-2 border-t border-slate-100">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-slate-800">4. Dấu xén &amp; Báo cáo</span>
                 <button
                   onClick={() => setShowTrimMarkModal(true)}
-                  className="text-[11px] font-semibold text-[#146C53] hover:underline cursor-pointer"
+                  className="text-[11px] font-semibold text-[#087F5B] hover:underline cursor-pointer"
                 >
                   ⚙️ Tuỳ chỉnh Dấu Xén
                 </button>
@@ -5115,23 +5429,23 @@ export default function PdfEditor() {
               </div>
               <div className="grid grid-cols-2 gap-1.5 text-[11px] text-slate-600">
                 <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input type="checkbox" className="accent-[#146C53]" checked={registrationMarks} onChange={(e) => setRegistrationMarks(e.target.checked)} />
+                  <input type="checkbox" className="accent-[#087F5B]" checked={registrationMarks} onChange={(e) => setRegistrationMarks(e.target.checked)} />
                   Ốc chồng màu
                 </label>
                 <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input type="checkbox" className="accent-[#146C53]" checked={registrationColor} onChange={(e) => setRegistrationColor(e.target.checked)} />
+                  <input type="checkbox" className="accent-[#087F5B]" checked={registrationColor} onChange={(e) => setRegistrationColor(e.target.checked)} />
                   Registration 4 màu
                 </label>
                 <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input type="checkbox" className="accent-[#146C53]" checked={showSlugLine} onChange={(e) => setShowSlugLine(e.target.checked)} />
+                  <input type="checkbox" className="accent-[#087F5B]" checked={showSlugLine} onChange={(e) => setShowSlugLine(e.target.checked)} />
                   Slug chân tờ
                 </label>
                 <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input type="checkbox" className="accent-[#146C53]" checked={showBleedOverlay} onChange={(e) => setShowBleedOverlay(e.target.checked)} />
+                  <input type="checkbox" className="accent-[#087F5B]" checked={showBleedOverlay} onChange={(e) => setShowBleedOverlay(e.target.checked)} />
                   Soi Bleed đỏ
                 </label>
                 <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input type="checkbox" className="accent-[#146C53]" checked={showSafeArea} onChange={(e) => setShowSafeArea(e.target.checked)} />
+                  <input type="checkbox" className="accent-[#087F5B]" checked={showSafeArea} onChange={(e) => setShowSafeArea(e.target.checked)} />
                   Vùng an toàn
                 </label>
                 <div className="flex items-center gap-1">
@@ -5161,7 +5475,7 @@ export default function PdfEditor() {
                           <span
                             className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
                               warnCount === 0
-                                ? 'bg-[#E6F4EF] text-[#146C53]'
+                                ? 'bg-[#E6F4EF] text-[#087F5B]'
                                 : 'bg-amber-50 text-amber-700 border border-amber-200'
                             }`}
                           >
@@ -5189,85 +5503,291 @@ export default function PdfEditor() {
                     </div>
                   </div>
                 )}
+              </>
+            )}
 
                 {/* Export Buttons */}
                 <div className="flex flex-col gap-2 pt-2 border-t border-slate-100">
-                  {isV1StickerActive && (
-                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-2.5 py-2 text-[11px] flex flex-col gap-1">
-                      <div className="flex items-center justify-between font-bold text-emerald-900">
-                        <span>PrintKit V1 / H.2</span>
-                        <span className="font-mono text-[10px] text-emerald-700">
-                          {v1StickerPayload?.contourProvenance?.badge || 'V1'}
-                        </span>
-                      </div>
-                      {v1PlanState?.supported && v1PlanState?.summary && (
-                        <div className="text-[10px] text-emerald-800 flex flex-col gap-1">
-                          <div>
-                            <strong>{v1PlanState.summary.stickersPerSheet}</strong> tem/tờ · Cần in{' '}
-                            <strong>{v1PlanState.summary.physicalSheets}</strong> tờ ({v1PlanState.summary.totalSheets}{' '}
-                            khuôn) · Xoay <strong>{v1PlanState.summary.rotationDeg}°</strong>
+                  {isV1StickerActive && (() => {
+                    const v1StatusKey = !v1PlanState?.supported
+                      ? 'BLOCK'
+                      : Array.isArray(v1PlanState?.warnings) && v1PlanState.warnings.length > 0
+                      ? 'WARNING'
+                      : 'PASS';
+                    const v1StatusBadge = formatFriendlyStatusBadge(v1StatusKey, {
+                      stickersPerSheet: v1PlanState?.summary?.stickersPerSheet,
+                      physicalSheets: v1PlanState?.summary?.physicalSheets,
+                    });
+                    const rawErrors = !v1PlanState?.supported && Array.isArray(v1PlanState?.unsupportedReasons)
+                      ? v1PlanState.unsupportedReasons
+                      : [];
+                    const rawWarnings = Array.isArray(v1PlanState?.warnings) ? v1PlanState.warnings : [];
+                    const humanizedErrors = rawErrors.map((msg) =>
+                      humanizePrintKitMessage(msg, {
+                        gutterMm: Math.min(gutterX, gutterY),
+                        bleedMm,
+                      })
+                    );
+                    const humanizedWarnings = rawWarnings.map((msg) =>
+                      humanizePrintKitMessage(msg, {
+                        gutterMm: Math.min(gutterX, gutterY),
+                        bleedMm,
+                      })
+                    );
+                    const cardToneClass =
+                      v1StatusBadge.tone === 'error'
+                        ? 'border-rose-200 bg-rose-50/75'
+                        : v1StatusBadge.tone === 'warning'
+                        ? 'border-amber-200 bg-amber-50/75'
+                        : 'border-emerald-200 bg-emerald-50/70';
+                    const headerToneClass =
+                      v1StatusBadge.tone === 'error'
+                        ? 'text-rose-900'
+                        : v1StatusBadge.tone === 'warning'
+                        ? 'text-amber-900'
+                        : 'text-emerald-900';
+                    return (
+                      <div
+                        data-testid="v1-sticker-status-card"
+                        className={`rounded-xl border px-2.5 py-2 text-[11px] flex flex-col gap-1.5 ${cardToneClass}`}
+                      >
+                        <div className={`flex flex-col gap-0.5 ${headerToneClass}`}>
+                          <div className="flex items-center justify-between gap-2 font-bold">
+                            <span>
+                              {v1StatusBadge.tone === 'success' ? '✓ ' : v1StatusBadge.tone === 'warning' ? '⚠ ' : '⛔ '}
+                              {v1StatusBadge.label}
+                            </span>
                           </div>
-                          {(v1PlanState.yieldSummary?.readout || v1PlanState.summary?.yieldReadout) && (
-                            <div className="font-bold text-[#064E3B] bg-white/90 rounded-lg border border-emerald-200 px-2 py-1 text-[10px]">
-                              {v1PlanState.yieldSummary?.readout || v1PlanState.summary?.yieldReadout}
-                            </div>
-                          )}
-                          {v1PlanState.wasteMetrics && (
-                            <div className="grid grid-cols-2 gap-1 bg-white/80 rounded-lg border border-emerald-200/80 px-2 py-1 font-mono text-[9.5px]">
-                              <span>
-                                Hiệu suất: <strong className="text-[#087F5B]">{v1PlanState.wasteMetrics.utilizationPct}%</strong>
-                              </span>
-                              <span>
-                                Giấy dư:{' '}
-                                <strong className="text-amber-700">
-                                  {v1PlanState.wasteMetrics.wastePct}% ({v1PlanState.wasteMetrics.wasteAreaCm2} cm²)
-                                </strong>
-                              </span>
-                            </div>
-                          )}
-                          {Array.isArray(v1PlanState.clusters) && v1PlanState.clusters.length > 1 && (
-                            <div className="text-[9.5px] text-indigo-800 font-semibold">
-                              Chia cụm ({v1PlanState.clusters.length}):{' '}
-                              {v1PlanState.clusters.map((c) => `${c.clusterLabel} (${c.physicalSheets} tờ)`).join(' · ')}
-                            </div>
-                          )}
-                          {v1PlanState.cacheStats && (
-                            <div className="font-mono text-[9px] text-emerald-700/90">
-                              {v1PlanState.summary.geometryStatus} · BLEED: {v1PlanState.cacheStats.bleedEngineCalls} lần · Cache hit:{' '}
-                              {v1PlanState.cacheStats.geoCacheHits} · Layout: {v1PlanState.cacheStats.lastLayoutMs}ms
-                            </div>
+                          {v1StatusBadge.sublabel && (
+                            <span className="text-[10px] opacity-85 font-medium">{v1StatusBadge.sublabel}</span>
                           )}
                         </div>
-                      )}
-                      <label className="flex items-center gap-1.5 text-[10px] text-slate-700 font-semibold cursor-pointer pt-0.5">
-                        <input
-                          type="checkbox"
-                          checked={v1BleedPolicy === 'allow_overlap'}
-                          onChange={(e) => {
-                            const allow = e.target.checked;
-                            setV1BleedPolicy(allow ? 'allow_overlap' : 'strict');
-                            setV1BleedOverlapConfirmed(allow);
-                            setV1BleedOverlapJustification(
-                              allow ? 'Các tem dùng cùng màu nền tràn viền, chỉ chồng BLEED trong vùng rác' : ''
-                            );
-                          }}
-                        />
-                        Cho phép chồng BLEED vùng rác (cùng nền)
-                      </label>
-                      {v1LastExport?.postExportVerification && (
-                        <div className="text-[10px] text-emerald-900 font-mono">
-                          Hậu kiểm CUT.pdf: {v1LastExport.postExportVerification.status} · Hausdorff{' '}
-                          {v1LastExport.postExportVerification.metrics?.maxHausdorffMm?.toFixed?.(4) ?? '0'}mm · Khấc mới:{' '}
-                          {v1LastExport.postExportVerification.metrics?.newKinksCount ?? 0}
-                        </div>
-                      )}
-                      {!v1PlanState?.supported && v1PlanState?.unsupportedReasons?.length > 0 && (
-                        <div className="text-[10px] text-rose-700 font-semibold">
-                          ⛔ {v1PlanState.unsupportedReasons[0]}
-                        </div>
-                      )}
-                    </div>
-                  )}
+
+                        {v1PlanState?.supported && v1PlanState?.summary && (
+                          <div className="text-[10px] text-emerald-800 flex flex-col gap-1">
+                            <div>
+                              <strong>{v1PlanState.summary.stickersPerSheet}</strong> tem/tờ · Cần in{' '}
+                              <strong>{v1PlanState.summary.physicalSheets}</strong> tờ ({v1PlanState.summary.totalSheets}{' '}
+                              khuôn) · Xoay <strong>{v1PlanState.summary.rotationDeg}°</strong>
+                            </div>
+                            {(v1PlanState.yieldSummary?.readout || v1PlanState.summary?.yieldReadout) && (
+                              <div className="font-bold text-[#064E3B] bg-white/90 rounded-lg border border-emerald-200 px-2 py-1 text-[10px]">
+                                {v1PlanState.yieldSummary?.readout || v1PlanState.summary?.yieldReadout}
+                              </div>
+                            )}
+                            {v1PlanState.wasteMetrics && (
+                              <div className="grid grid-cols-2 gap-1 bg-white/80 rounded-lg border border-emerald-200/80 px-2 py-1 font-mono text-[9.5px]">
+                                <span>
+                                  Hiệu suất: <strong className="text-[#087F5B]">{v1PlanState.wasteMetrics.utilizationPct}%</strong>
+                                </span>
+                                <span>
+                                  Giấy dư:{' '}
+                                  <strong className="text-amber-700">
+                                    {v1PlanState.wasteMetrics.wastePct}% ({v1PlanState.wasteMetrics.wasteAreaCm2} cm²)
+                                  </strong>
+                                </span>
+                              </div>
+                            )}
+                            {Array.isArray(v1PlanState.clusters) && v1PlanState.clusters.length > 1 && (
+                              <div className="text-[9.5px] text-indigo-800 font-semibold">
+                                Chia cụm ({v1PlanState.clusters.length}):{' '}
+                                {v1PlanState.clusters.map((c) => `${c.clusterLabel} (${c.physicalSheets} tờ)`).join(' · ')}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {humanizedErrors.map((item, idx) => (
+                          <div
+                            key={`v1-err-${idx}`}
+                            data-testid="v1-humanized-error-card"
+                            className="rounded-lg border border-rose-200 bg-white/95 p-2 text-[10.5px] text-rose-950 flex flex-col gap-1.5"
+                          >
+                            <div className="font-bold text-rose-800">{item.title}</div>
+                            {item.detail && <div className="text-[10px] text-slate-700 leading-snug">{item.detail}</div>}
+                            {Array.isArray(item.actions) && item.actions.length > 0 && (
+                              <div className="flex flex-col gap-1 pt-0.5">
+                                {item.actions.map((act) => (
+                                  <button
+                                    key={act.id}
+                                    type="button"
+                                    onClick={() => handlePrintKitAutoFix(act)}
+                                    className="w-full px-2 py-1.5 rounded-md bg-[#087F5B] hover:bg-[#064E3B] text-white text-[10.5px] font-bold text-center cursor-pointer shadow-2xs transition-colors"
+                                  >
+                                    {act.label}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+
+                        {humanizedWarnings.map((item, idx) => (
+                          <div
+                            key={`v1-warn-${idx}`}
+                            data-testid="v1-humanized-warning-card"
+                            className="rounded-lg border border-amber-200 bg-white/95 p-2 text-[10.5px] text-amber-950 flex flex-col gap-1.5"
+                          >
+                            <div className="font-bold text-amber-800">{item.title}</div>
+                            {item.detail && <div className="text-[10px] text-slate-700 leading-snug">{item.detail}</div>}
+                            {Array.isArray(item.actions) && item.actions.length > 0 && (
+                              <div className="flex flex-col gap-1 pt-0.5">
+                                {item.actions.map((act) => (
+                                  <button
+                                    key={act.id}
+                                    type="button"
+                                    onClick={() => handlePrintKitAutoFix(act)}
+                                    className="w-full px-2 py-1.5 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-[10.5px] font-bold text-center cursor-pointer shadow-2xs transition-colors"
+                                  >
+                                    {act.label}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+
+                        <label className="flex items-center gap-1.5 text-[10px] text-slate-700 font-semibold cursor-pointer pt-0.5">
+                          <input
+                            type="checkbox"
+                            checked={v1BleedPolicy === 'allow_overlap'}
+                            onChange={(e) => {
+                              const allow = e.target.checked;
+                              setV1BleedPolicy(allow ? 'allow_overlap' : 'strict');
+                              setV1BleedOverlapConfirmed(allow);
+                              setV1BleedOverlapJustification(
+                                allow ? 'Người dùng xác nhận tem cùng màu nền ở vùng rác' : ''
+                              );
+                            }}
+                          />
+                          Cho phép chồng tràn nền vùng rác (cùng màu nền)
+                        </label>
+
+                        <details className="rounded-lg border border-slate-200/80 bg-white/75 px-2 py-1 text-[9.5px] text-slate-600">
+                          <summary className="cursor-pointer font-semibold text-slate-700 select-none">
+                            Chi tiết kỹ thuật
+                          </summary>
+                          <div className="mt-1.5 flex flex-col gap-1 font-mono text-[9px] text-slate-600 break-words">
+                            <div className="flex items-center justify-between">
+                              <span>PrintKit V1 / H.2</span>
+                              <span>{v1StickerPayload?.contourProvenance?.badge || 'V1'}</span>
+                            </div>
+                            {v1PlanState?.cacheStats && (
+                              <div>
+                                {v1PlanState.summary?.geometryStatus} · BLEED: {v1PlanState.cacheStats.bleedEngineCalls} lần · Cache hit:{' '}
+                                {v1PlanState.cacheStats.geoCacheHits} · Layout: {v1PlanState.cacheStats.lastLayoutMs}ms
+                              </div>
+                            )}
+                            {v1LastExport?.postExportVerification && (
+                              <div>
+                                Hậu kiểm CUT.pdf: {v1LastExport.postExportVerification.status} · Hausdorff{' '}
+                                {v1LastExport.postExportVerification.metrics?.maxHausdorffMm?.toFixed?.(4) ?? '0'}mm · Khấc mới:{' '}
+                                {v1LastExport.postExportVerification.metrics?.newKinksCount ?? 0}
+                              </div>
+                            )}
+                            {rawErrors.map((rawMsg, i) => (
+                              <div key={`raw-err-${i}`} className="text-rose-700">
+                                [RAW] {rawMsg}
+                              </div>
+                            ))}
+                            {rawWarnings.map((rawMsg, i) => (
+                              <div key={`raw-warn-${i}`} className="text-amber-700">
+                                [WARN] {rawMsg}
+                              </div>
+                            ))}
+                          </div>
+                        </details>
+                      </div>
+                    );
+                  })()}
+                  {/* UX-2 Unified Export Split Button (1 Primary #087F5B CTA + Organized Dropdown) */}
+                  <ExportSplitButton
+                    primaryLabel={
+                      loading
+                        ? 'Đang xuất...'
+                        : mode === 'booklet'
+                        ? 'Xuất PDF Sách'
+                        : 'Xuất File IN'
+                    }
+                    onPrimaryClick={() => handleDownload('print')}
+                    primaryDisabled={
+                      loading ||
+                      (isV1StickerActive
+                        ? !v1PlanState?.supported || !v1PlanState?.checkpoint
+                        : sourceFiles.length === 0)
+                    }
+                    loading={loading || exporting}
+                    menuItems={[
+                      ...(mode === 'sticker'
+                        ? [
+                            {
+                              id: 'ai_cut_only',
+                              label: 'Xuất File Cắt sạch (.ai — chỉ Boong + Khuôn bế)',
+                              disabled:
+                                loading ||
+                                !isV1StickerActive ||
+                                !v1PlanState?.supported ||
+                                !v1PlanState?.checkpoint,
+                              onClick: () => handleDownload('ai_cut_only'),
+                            },
+                            {
+                              id: 'cut_pdf',
+                              label: 'Xuất File BẾ (CutContour PDF)',
+                              disabled:
+                                loading ||
+                                (isV1StickerActive
+                                  ? !v1PlanState?.supported || !v1PlanState?.checkpoint
+                                  : sourceFiles.length === 0),
+                              onClick: () => handleDownload('cut'),
+                            },
+                            ...(isV1StickerActive
+                              ? [
+                                  {
+                                    id: 'ai_layered',
+                                    label: 'Xuất File AI phân lớp (.ai)',
+                                    disabled:
+                                      loading || !v1PlanState?.supported || !v1PlanState?.checkpoint,
+                                    onClick: () => handleDownload('ai'),
+                                  },
+                                ]
+                              : [
+                                  {
+                                    id: 'cut_svg',
+                                    label: 'Xuất File BẾ (.SVG)',
+                                    disabled: loading || sourceFiles.length === 0,
+                                    onClick: () => handleDownload('svg'),
+                                  },
+                                ]),
+                          ]
+                        : []),
+                      {
+                        id: 'raster_export',
+                        label: `Xuất ảnh PNG/JPG (${rasterFormat.toUpperCase()} · ${rasterDpi} DPI)`,
+                        disabled:
+                          loading ||
+                          rasterExporting ||
+                          (isV1StickerActive
+                            ? !v1PlanState?.supported || !v1PlanState?.checkpoint
+                            : sourceFiles.length === 0),
+                        onClick: handleExportRaster,
+                      },
+                      {
+                        id: 'save_printkit',
+                        label: 'Lưu dự án (.printkit)',
+                        disabled: loading,
+                        onClick: handleSavePrintKitProject,
+                      },
+                      {
+                        id: 'open_printkit',
+                        label: 'Mở dự án (.printkit)',
+                        disabled: loading,
+                        onClick: () => projectImportInputRef.current?.click(),
+                      },
+                    ]}
+                  />
+
+                  {inspectorTab === 'advanced' && (
+                    <>
                   {mode === 'sticker' ? (
                     <>
                       {/* Wave 1 Card 13: Bình 2 mặt (Bế rớt lật gương mặt sau) */}
@@ -5536,6 +6056,8 @@ export default function PdfEditor() {
                       <div className="text-[9.5px] text-slate-600 leading-snug">{rasterStatusNote}</div>
                     )}
                   </div>
+                    </>
+                  )}
                 </div>
                 </div>
               </aside>
@@ -5667,6 +6189,48 @@ export default function PdfEditor() {
                   icon: 'shift',
                   badge: 'PRO',
                   tip: 'Dịch chuyển nội dung trang Chẵn / Lẻ để chừa lề gáy',
+                },
+                {
+                  id: 'overlay',
+                  label: 'Đóng dấu / Watermark',
+                  icon: 'layers',
+                  badge: 'Logo',
+                  tip: 'Chèn chữ bản quyền, watermark mờ hoặc logo thương hiệu lên trang PDF',
+                },
+                {
+                  id: 'headerFooter',
+                  label: 'Đánh số trang & Header/Footer',
+                  icon: 'hash',
+                  badge: 'PDF',
+                  tip: 'Chèn số trang, tiêu đề đầu/chân trang PDF',
+                },
+                {
+                  id: 'split',
+                  label: 'Tách file PDF (Split)',
+                  icon: 'scissors',
+                  badge: 'Split',
+                  tip: 'Tách theo khoảng trang hoặc chia nhỏ file PDF',
+                },
+                {
+                  id: 'insertPages',
+                  label: 'Chèn / Gộp trang PDF',
+                  icon: 'layers',
+                  badge: 'Merge',
+                  tip: 'Chèn thêm trang từ file PDF khác vào vị trí bất kỳ',
+                },
+                {
+                  id: 'pdfOverlay',
+                  label: 'Chồng lớp PDF (Overlay)',
+                  icon: 'layers',
+                  badge: 'Stamp',
+                  tip: 'Chồng nền / mẫu biểu PDF (Background / Stamp)',
+                },
+                {
+                  id: 'flipShuffle',
+                  label: 'Đảo mặt & Lật trang',
+                  icon: 'shuffle',
+                  badge: 'Flip',
+                  tip: 'Đảo ngược thứ tự, trộn Chẵn/Lẻ, lật gương trang PDF',
                 },
               ],
             },
@@ -5933,6 +6497,8 @@ export default function PdfEditor() {
           </div>
         </div>
       )}
+
+      <PkShortcutsModal open={showShortcutsModal} onClose={() => setShowShortcutsModal(false)} />
     </div>
   );
 }
