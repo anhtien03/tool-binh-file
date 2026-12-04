@@ -1089,7 +1089,7 @@ export default function PdfCanvasPreview({
       )}
 
       {/* PREVIEW-VS-EXPORT PARITY WARNING BANNER (Phase 3) */}
-      {!inspectedPage && parityCheck && (parityCheck.status === PARITY_STATUS.MISMATCH || parityCheck.status === PARITY_STATUS.WARNING) && (
+      {!pdfLoading && !inspectedPage && parityCheck && !(parityCheck.summaryMessage || '').includes('Chưa có kế hoạch Preview V1 hợp lệ') && (parityCheck.status === PARITY_STATUS.MISMATCH || parityCheck.status === PARITY_STATUS.WARNING) && (
         <div
           className={`w-full px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold border-b shrink-0 ${
             parityCheck.status === PARITY_STATUS.MISMATCH

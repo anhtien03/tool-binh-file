@@ -1026,6 +1026,11 @@ export default function PdfEditor() {
       setV1ParityCheck(null);
       return;
     }
+    if (stickerLayout === 'nesting' || stickerLayout === 'honeycomb') {
+      setStickerLayout('optimal');
+      setError(null);
+      return;
+    }
     let cancelled = false;
     (async () => {
       try {
@@ -1128,7 +1133,7 @@ export default function PdfEditor() {
 
   // Live Preview-vs-Export Parity verification (Phase 3)
   useEffect(() => {
-    if (!isV1StickerActive || !v1PlanState) {
+    if (!isV1StickerActive || !v1PlanState || !v1PlanState.supported) {
       setV1ParityCheck(null);
       return;
     }
@@ -2294,71 +2299,67 @@ export default function PdfEditor() {
         ];
         const isStep1Active = step1Tools.some((t) => t.id === activeStudio);
         const isStep2Active = step2Tools.some((t) => t.id === activeStudio);
+        const activeStep1Tool = step1Tools.find((t) => t.id === activeStudio);
+        const activeStep2Tool = step2Tools.find((t) => t.id === activeStudio);
         return (
           <nav
             aria-label="Quy trình 2 bước Chế bản và Bình trang"
             data-testid="guided-workflow-bar"
-            className="bg-[#F8FAFC] border-b border-[#E2E8F0] px-3.5 py-1 flex items-center gap-2 overflow-x-auto shrink-0 select-none text-[11px]"
+            className="bg-[#F8FAFC] border-b border-[#E2E8F0] px-3.5 py-1 flex items-center gap-2 shrink-0 select-none text-[11px]"
           >
-            <div
-              className={`flex items-center gap-1 shrink-0 px-2 py-0.5 rounded-md border ${
+            <button
+              type="button"
+              onClick={() => {
+                setActiveStudio(isStep1Active ? activeStudio : 'bleed');
+                setShowSettingsPanel(true);
+                setCurrentSheetIndex(0);
+              }}
+              className={`flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border font-bold cursor-pointer transition-colors ${
                 isStep1Active
-                  ? 'bg-[#DDF5EC]/70 border-[#087F5B]/35 text-[#064E3B]'
-                  : 'bg-white border-[#E2E8F0] text-[#475569]'
+                  ? 'bg-[#DDF5EC]/80 border-[#087F5B]/40 text-[#064E3B]'
+                  : 'bg-white border-[#E2E8F0] text-[#475569] hover:bg-[#F1F5F9]'
               }`}
             >
-              <span className="font-extrabold whitespace-nowrap mr-1">Bước 1: Chế bản</span>
-              {step1Tools.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => {
-                    setActiveStudio(t.id);
-                    setShowSettingsPanel(true);
-                    setCurrentSheetIndex(0);
-                  }}
-                  className={`px-1.5 py-0.5 rounded text-[10.5px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
-                    activeStudio === t.id
-                      ? 'bg-[#087F5B] text-white'
-                      : 'hover:bg-[#E2E8F0]/70 text-[#334155]'
-                  }`}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
+              <span>Bước 1: Chế bản</span>
+              {activeStep1Tool && (
+                <span className="px-1.5 py-0.2 rounded bg-[#087F5B] text-white text-[10px] font-semibold">
+                  {activeStep1Tool.label}
+                </span>
+              )}
+            </button>
 
             <span className="text-[#94A3B8] font-bold shrink-0" aria-hidden="true">
               →
             </span>
 
-            <div
-              className={`flex items-center gap-1 shrink-0 px-2 py-0.5 rounded-md border ${
+            <button
+              type="button"
+              onClick={() => {
+                setActiveStudio(isStep2Active ? activeStudio : (v1StickerPayload ? 'sticker' : 'namecard'));
+                setShowSettingsPanel(true);
+                setCurrentSheetIndex(0);
+              }}
+              className={`flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border font-bold cursor-pointer transition-colors ${
                 isStep2Active
-                  ? 'bg-[#DDF5EC]/70 border-[#087F5B]/35 text-[#064E3B]'
-                  : 'bg-white border-[#E2E8F0] text-[#475569]'
+                  ? 'bg-[#DDF5EC]/80 border-[#087F5B]/40 text-[#064E3B]'
+                  : 'bg-white border-[#E2E8F0] text-[#475569] hover:bg-[#F1F5F9]'
               }`}
             >
-              <span className="font-extrabold whitespace-nowrap mr-1">Bước 2: Bình trang</span>
-              {step2Tools.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => {
-                    setActiveStudio(t.id);
-                    setShowSettingsPanel(true);
-                    setCurrentSheetIndex(0);
-                  }}
-                  className={`px-1.5 py-0.5 rounded text-[10.5px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
-                    activeStudio === t.id
-                      ? 'bg-[#087F5B] text-white'
-                      : 'hover:bg-[#E2E8F0]/70 text-[#334155]'
-                  }`}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
+              <span>Bước 2: Bình trang</span>
+              {activeStep2Tool && (
+                <span className="px-1.5 py-0.2 rounded bg-[#087F5B] text-white text-[10px] font-semibold">
+                  {activeStep2Tool.label}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setStudioSwitcherOpen(true)}
+              className="text-[10.5px] font-semibold text-[#64748B] hover:text-[#087F5B] px-2 py-0.5 rounded hover:bg-[#E2E8F0]/50 cursor-pointer transition-colors"
+            >
+              Đổi công cụ (Ctrl+K) ▾
+            </button>
 
             {projectStatusNote && (
               <span className="ml-auto text-[10.5px] font-medium text-[#087F5B] whitespace-nowrap shrink-0">
@@ -2422,6 +2423,10 @@ export default function PdfEditor() {
               }
             }}
             onOpenStickerImpose={() => {
+              if (v1StickerPayload && (stickerLayout === 'nesting' || stickerLayout === 'honeycomb')) {
+                setStickerLayout('optimal');
+              }
+              setError(null);
               setActiveStudio('sticker');
               setShowSettingsPanel(true);
               setCurrentSheetIndex(0);
