@@ -10,6 +10,8 @@
 
 import { PDFDocument, PDFName, PDFArray } from 'pdf-lib';
 import {
+  MARK_COLOR_MODES,
+  getMarkColorModeMeta,
   getMachineProfile,
   inferMachineProfileFromPontType,
   getMarkQuietZoneRectsMm,
@@ -77,6 +79,72 @@ async function extractPageStreamText(doc, page) {
 
 function rectsOverlap(a, b) {
   return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+/**
+ * Validate sheet placements against machine safe margins (including asymmetric
+ * Graphtec ARMS Type 2 gripper margins and optional corner chamfer).
+ */
+export function validateSafeMarginsMm({ sheets = [], safeMarginsMm = null, bleedOutsetMm = 0 } = {}) {
+  if (!safeMarginsMm) {
+    return { ok: true, violationCount: 0, violations: [] };
+  }
+  const top = Number(safeMarginsMm.top) || 0;
+  const bottom = Number(safeMarginsMm.bottom) || 0;
+  const left = Number(safeMarginsMm.left) || 0;
+  const right = Number(safeMarginsMm.right) || 0;
+  const chamfer = Number(safeMarginsMm.cornerChamferMm) || 0;
+  const violations = [];
+
+  for (let sIdx = 0; sIdx < sheets.length; sIdx++) {
+    const sh = sheets[sIdx];
+    const sw = Number(sh.widthMm) || 0;
+    const shH = Number(sh.heightMm) || 0;
+    for (const pl of sh.placements || []) {
+      const rm = pl.rigidMatrixMm;
+      const x = Array.isArray(rm) ? rm[4] : Number(rm?.tx) || 0;
+      const y = Array.isArray(rm) ? rm[5] : Number(rm?.ty) || 0;
+      const w = Number(pl.targetSizeMm?.w) || 0;
+      const h = Number(pl.targetSizeMm?.h) || 0;
+      const x0 = x - bleedOutsetMm;
+      const y0 = y - bleedOutsetMm;
+      const x1 = x + w + bleedOutsetMm;
+      const y1 = y + h + bleedOutsetMm;
+
+      const edges = [];
+      if (x0 < left - 1e-4) edges.push('left');
+      if (y0 < top - 1e-4) edges.push('top');
+      if (x1 > sw - right + 1e-4) edges.push('right');
+      if (y1 > shH - bottom + 1e-4) edges.push('bottom');
+
+      // Optional corner chamfer check (triangular corner keep-out inside safe box)
+      if (chamfer > 0) {
+        const innerX0 = x0 - left;
+        const innerY0 = y0 - top;
+        const innerX1 = sw - right - x1;
+        const innerY1 = shH - bottom - y1;
+        if (innerX0 + innerY0 < chamfer - 1e-4) edges.push('corner_TL');
+        if (innerX1 + innerY0 < chamfer - 1e-4) edges.push('corner_TR');
+        if (innerX0 + innerY1 < chamfer - 1e-4) edges.push('corner_BL');
+        if (innerX1 + innerY1 < chamfer - 1e-4) edges.push('corner_BR');
+      }
+
+      if (edges.length > 0) {
+        violations.push({
+          sheetIndex: sIdx,
+          jobId: pl.jobId || null,
+          edges,
+          rectMm: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 },
+        });
+      }
+    }
+  }
+
+  return {
+    ok: violations.length === 0,
+    violationCount: violations.length,
+    violations,
+  };
 }
 
 /**
@@ -213,6 +281,10 @@ export async function validateMachineCompatibility({
   machineProfileId = null,
   pontType = 'graphtec',
   requireSpotCutContour = false,
+  markColorMode = null,
+  markStrokeMm = null,
+  enforceSafeMargins = false,
+  useCompactSafeMargins = false,
 } = {}) {
   const imp = v1PlanState?.checkpoint?.batchPlan?.impositionPlan;
   const manifest = v1PlanState?.checkpoint?.batchPlan?.productionOrderManifest;
@@ -284,18 +356,53 @@ export async function validateMachineCompatibility({
         : 'Chưa chọn Machine Profile cụ thể.'
     );
   } else {
-    // 2a. Mark type check
+    // 2a. Mark type, color mode, stroke, size & inset checks
+    const resolvedMarkColorMode =
+      markColorMode ||
+      imp?.productionProfile?.markColorMode ||
+      v1PlanState?.uiParams?.markColorMode ||
+      profile.defaultMarkColorMode ||
+      MARK_COLOR_MODES.STANDARD_K100;
+    const colorModeMeta = getMarkColorModeMeta(resolvedMarkColorMode);
+    const supportedModes = profile.supportedMarkColorModes || [
+      MARK_COLOR_MODES.STANDARD_K100,
+      MARK_COLOR_MODES.HIGH_CONTRAST_RED_ON_BLACK,
+    ];
+    const colorModeOk = supportedModes.includes(resolvedMarkColorMode);
+
     const markTypeOk = profile.allowedPontTypes.includes(pontType);
     pushCheck(
       'REGMARK_TYPE',
       markTypeOk ? 'PASS' : 'FAIL',
       markTypeOk
-        ? `Kiểu boong "${pontType}" khớp chuẩn ${profile.label} (CMYK K=100%).`
+        ? `Kiểu boong "${pontType}" khớp chuẩn ${profile.label} (${colorModeMeta.label}).`
         : `Kiểu boong "${pontType}" không tương thích với ${profile.label} (yêu cầu: ${profile.allowedPontTypes.join(', ')}).`
     );
 
+    pushCheck(
+      'REGMARK_COLOR_MODE',
+      colorModeOk ? 'PASS' : 'FAIL',
+      colorModeOk
+        ? `Chế độ màu boong "${colorModeMeta.label}" tương thích ${profile.label}.`
+        : `Chế độ màu boong "${resolvedMarkColorMode}" không được hỗ trợ bởi ${profile.label}.`
+    );
+
     const markInsetMm = Number(imp?.productionProfile?.markInsetMm ?? v1PlanState?.summary?.markInsetMm ?? 10);
-    const markSizeMm = Number(imp?.productionProfile?.markSizeMm ?? v1PlanState?.summary?.markSizeMm ?? 5);
+    const markSizeMm = Number(imp?.productionProfile?.markSizeMm ?? v1PlanState?.summary?.markSizeMm ?? profile.markSizeMm ?? 5);
+    const resolvedStrokeMm = Number(
+      markStrokeMm ?? imp?.productionProfile?.markStrokeMm ?? v1PlanState?.uiParams?.markStrokeMm ?? profile.strokeMm ?? 1.0
+    );
+
+    if (profile.minStrokeMm != null && profile.maxStrokeMm != null) {
+      const strokeOk = resolvedStrokeMm >= profile.minStrokeMm && resolvedStrokeMm <= profile.maxStrokeMm;
+      pushCheck(
+        'REGMARK_STROKE',
+        strokeOk ? 'PASS' : 'WARNING',
+        strokeOk
+          ? `Độ dày nét boong ${resolvedStrokeMm} mm đạt chuẩn (${profile.minStrokeMm}–${profile.maxStrokeMm} mm).`
+          : `Độ dày nét boong ${resolvedStrokeMm} mm ngoài dải chuẩn ${profile.minStrokeMm}–${profile.maxStrokeMm} mm.`
+      );
+    }
 
     const sizeOk = markSizeMm >= profile.minMarkSizeMm && markSizeMm <= profile.maxMarkSizeMm;
     pushCheck(
@@ -372,6 +479,27 @@ export async function validateMachineCompatibility({
         ? `Vùng an toàn cảm biến quanh 4 boong (±${profile.quietZoneMm} mm) thông thoáng, 0 tem/BLEED xâm lấn.`
         : `Phát hiện ${quietZoneIntrusions} vị trí tem/BLEED xâm lấn vào vùng an toàn cảm biến (±${profile.quietZoneMm} mm) quanh boong.`
     );
+
+    // 2b-ii. Machine Safe Margins check (asymmetric gripper / roller margins, e.g. Graphtec Type 2 20/22/32 mm)
+    const activeSafeMargins =
+      useCompactSafeMargins && profile.compactSafeMarginsMm
+        ? profile.compactSafeMarginsMm
+        : profile.safeMarginsMm || null;
+    if (activeSafeMargins && (enforceSafeMargins || v1PlanState?.uiParams?.enforceSafeMargins)) {
+      const safeMarginRes = validateSafeMarginsMm({
+        sheets,
+        safeMarginsMm: activeSafeMargins,
+        bleedOutsetMm,
+      });
+      const severity = enforceSafeMargins === 'strict' ? 'FAIL' : 'WARNING';
+      pushCheck(
+        'SAFE_MARGINS',
+        safeMarginRes.ok ? 'PASS' : severity,
+        safeMarginRes.ok
+          ? `Lề an toàn kẹp giấy (${activeSafeMargins.left}/${activeSafeMargins.top}/${activeSafeMargins.right}/${activeSafeMargins.bottom} mm) đạt chuẩn ${profile.label}.`
+          : `Phát hiện ${safeMarginRes.violationCount} tem/BLEED vượt lề an toàn kẹp giấy (${activeSafeMargins.left}/${activeSafeMargins.top}/${activeSafeMargins.right}/${activeSafeMargins.bottom} mm) của ${profile.label}.`
+      );
+    }
   }
 
   // 2c. Exported CUT vector hygiene & Spot Color CutContour verification

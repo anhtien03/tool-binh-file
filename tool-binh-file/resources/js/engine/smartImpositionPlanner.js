@@ -38,6 +38,33 @@ export const IMPOSITION_STRATEGIES = Object.freeze({
   SR_PER_MODEL: 'sr_per_model',
 });
 
+export const SPARE_STRATEGIES = Object.freeze({
+  BALANCED: 'balanced',
+  PRIORITY_SKU: 'prioritySku',
+});
+
+/**
+ * Format a clear Vietnamese yield readout string for UI display.
+ * Examples:
+ *  - `Đặt 100 → In 120 (+20 nhãn dự phòng)`
+ *  - `Đặt 100 → In 100 (vừa đủ)`
+ */
+export function formatVietnameseYieldSummary({
+  requestedTotal = 0,
+  producedTotal = 0,
+  spareStickers = 0,
+} = {}) {
+  const req = Math.max(0, Math.round(Number(requestedTotal) || 0));
+  const prod = Math.max(0, Math.round(Number(producedTotal) || 0));
+  const spare = Math.max(0, Math.round(Number(spareStickers) || Math.max(0, prod - req)));
+  if (req > 0) {
+    return spare > 0
+      ? `Đặt ${req} → In ${prod} (+${spare} nhãn dự phòng)`
+      : `Đặt ${req} → In ${prod} (vừa đủ)`;
+  }
+  return `In ${prod} tem`;
+}
+
 function r2(v) {
   return Number.isFinite(v) ? Math.round(v * 100) / 100 : 0;
 }
@@ -240,6 +267,7 @@ export function computeImpositionMetrics({
   sheetHeightMm,
   blueprints = [],
   totalRequestedStickers = 0,
+  items = null,
 }) {
   const sheetAreaMm2 = Math.max(0, (Number(sheetWidthMm) || 0) * (Number(sheetHeightMm) || 0));
   let physicalSheetsNeeded = 0;
@@ -247,6 +275,7 @@ export function computeImpositionMetrics({
   let totalUsedAreaMm2 = 0;
   let minPerSheet = Infinity;
   let maxPerSheet = 0;
+  const producedById = new Map();
 
   for (const bp of blueprints) {
     const runCount = Math.max(1, Number(bp.runCount) || 1);
@@ -255,6 +284,12 @@ export function computeImpositionMetrics({
       (sum, it) => sum + (Number(it.copiesPerRun) || 0) * (Number(it.widthMm) || 0) * (Number(it.heightMm) || 0),
       0
     );
+    for (const it of bp.items) {
+      const key = String(it.id ?? it.jobId ?? '');
+      if (key) {
+        producedById.set(key, (producedById.get(key) || 0) + (Number(it.copiesPerRun) || 0) * runCount);
+      }
+    }
     physicalSheetsNeeded += runCount;
     totalProducedStickers += perSheet * runCount;
     totalUsedAreaMm2 += sheetUsedMm2 * runCount;
@@ -273,6 +308,39 @@ export function computeImpositionMetrics({
   const req = Math.max(0, Number(totalRequestedStickers) || 0);
   const overrunStickers = Math.max(0, totalProducedStickers - req);
 
+  const skuYields = Array.isArray(items) && items.length > 0
+    ? items.map((it) => {
+        const key = String(it.id ?? it.jobId ?? '');
+        const produced = producedById.get(key) || producedById.get(String(it.jobId ?? '')) || 0;
+        const requested = it.isMultiDistinct
+          ? (Number(it.contourCount) || 1) * Math.max(1, Number(it.runCount) || 1)
+          : Number.isFinite(Number(it.quantity)) && Number(it.quantity) >= 1
+          ? Math.round(Number(it.quantity))
+          : produced;
+        return {
+          id: it.id,
+          pageNum: it.pageNum,
+          jobId: it.jobId,
+          label: it.label || it.modelKey || it.id,
+          requested,
+          produced,
+          spare: Math.max(0, produced - requested),
+        };
+      })
+    : Array.from(producedById.entries()).map(([id, produced]) => ({
+        id,
+        label: id,
+        requested: produced,
+        produced,
+        spare: 0,
+      }));
+
+  const yieldReadout = formatVietnameseYieldSummary({
+    requestedTotal: req,
+    producedTotal: totalProducedStickers,
+    spareStickers: overrunStickers,
+  });
+
   return {
     stickersPerSheet: maxPerSheet,
     avgStickersPerSheet,
@@ -282,7 +350,12 @@ export function computeImpositionMetrics({
     uniqueTemplatesCount: blueprints.length,
     totalProducedStickers,
     totalRequestedStickers: req,
+    requestedTotal: req,
+    producedTotal: totalProducedStickers,
     overrunStickers,
+    spareStickers: overrunStickers,
+    skuYields,
+    yieldReadout,
     sheetAreaMm2: r2(sheetAreaMm2),
     totalSheetAreaMm2: r2(totalSheetAreaMm2),
     usedAreaMm2: r2(totalUsedAreaMm2),
@@ -308,6 +381,8 @@ function packCluster({
   forcedRotation = null,
   autoFillSheet = true,
   defaultRunCount = 1,
+  fillSpareSlots = false,
+  spareStrategy = SPARE_STRATEGIES.BALANCED,
 }) {
   const blueprints = [];
   const items = cluster.items || [];
@@ -352,7 +427,7 @@ function packCluster({
         runCount = Math.max(1, Number(it.runCount) || Number(defaultRunCount) || 1);
       } else if (Number.isFinite(Number(it.quantity)) && Number(it.quantity) >= 1) {
         const reqQty = Math.round(Number(it.quantity));
-        if (!autoFillSheet && reqQty < cap) {
+        if (!autoFillSheet && !fillSpareSlots && reqQty < cap) {
           copiesPerRun = reqQty;
           runCount = 1;
         } else {
@@ -371,6 +446,9 @@ function packCluster({
         clusterLabel: cluster.clusterLabel,
         columns: orient.columns,
         rows: orient.rows,
+        capacity: cap,
+        usedSlots: copiesPerRun,
+        emptySlots: Math.max(0, cap - copiesPerRun),
         effW: orient.effW,
         effH: orient.effH,
         rotationDeg: orient.rotationDeg,
@@ -404,6 +482,8 @@ function packCluster({
       forcedRotation,
       autoFillSheet,
       defaultRunCount,
+      fillSpareSlots,
+      spareStrategy,
     });
   }
 
@@ -475,6 +555,55 @@ function packCluster({
     }
     if (currentItems.length > 0) chunks.push(currentItems);
 
+    // Phase 1 Spare-Label Filler: fill trailing empty slots on the last sheet without adding any extra sheet
+    if (fillSpareSlots && chunks.length > 0 && remainders.length > 0) {
+      const lastChunk = chunks[chunks.length - 1];
+      const usedSlots = lastChunk.reduce((sum, c) => sum + (Number(c.copiesPerRun) || 0), 0);
+      const emptySlots = cap - usedSlots;
+      if (emptySlots > 0) {
+        const addSpareCopiesToChunk = (targetItem, delta) => {
+          if (delta <= 0) return;
+          const existing = lastChunk.find((c) => c.id === targetItem.id);
+          if (existing) {
+            existing.copiesPerRun += delta;
+            existing.spareCopiesPerRun = (existing.spareCopiesPerRun || 0) + delta;
+          } else {
+            lastChunk.push({
+              id: targetItem.id,
+              pageNum: targetItem.pageNum,
+              jobId: targetItem.jobId,
+              widthMm: targetItem.widthMm,
+              heightMm: targetItem.heightMm,
+              copiesPerRun: delta,
+              spareCopiesPerRun: delta,
+            });
+          }
+        };
+
+        if (spareStrategy === SPARE_STRATEGIES.PRIORITY_SKU) {
+          let bestEntry = remainders[0];
+          let bestQty = Number(bestEntry.qty) || Number(bestEntry.item?.quantity) || 0;
+          for (let rIdx = 1; rIdx < remainders.length; rIdx++) {
+            const candidateQty = Number(remainders[rIdx].qty) || Number(remainders[rIdx].item?.quantity) || 0;
+            if (candidateQty > bestQty) {
+              bestQty = candidateQty;
+              bestEntry = remainders[rIdx];
+            }
+          }
+          addSpareCopiesToChunk(bestEntry.item, emptySlots);
+        } else {
+          const baseAdd = Math.floor(emptySlots / remainders.length);
+          const extraAdd = emptySlots % remainders.length;
+          for (let rIdx = 0; rIdx < remainders.length; rIdx++) {
+            const delta = baseAdd + (rIdx < extraAdd ? 1 : 0);
+            if (delta > 0) {
+              addSpareCopiesToChunk(remainders[rIdx].item, delta);
+            }
+          }
+        }
+      }
+    }
+
     // Merge identical chunks into a single template with incremented runCount (keeps unique templates compact!)
     const merged = [];
     for (const ch of chunks) {
@@ -487,19 +616,27 @@ function packCluster({
       }
     }
 
-    const sheets = merged.map((m, idx) => ({
-      templateId: `TPL-${cluster.clusterId}-${prefix}-${idx + 1}`,
-      packType: 'NUP',
-      clusterId: cluster.clusterId,
-      clusterLabel: cluster.clusterLabel,
-      columns: orient.columns,
-      rows: orient.rows,
-      effW: orient.effW,
-      effH: orient.effH,
-      rotationDeg: orient.rotationDeg,
-      runCount: m.runCount,
-      items: m.items,
-    }));
+    const sheets = merged.map((m, idx) => {
+      const usedSlots = m.items.reduce((sum, c) => sum + (Number(c.copiesPerRun) || 0), 0);
+      const spareSlotsFilled = m.items.reduce((sum, c) => sum + (Number(c.spareCopiesPerRun) || 0), 0);
+      return {
+        templateId: `TPL-${cluster.clusterId}-${prefix}-${idx + 1}`,
+        packType: 'NUP',
+        clusterId: cluster.clusterId,
+        clusterLabel: cluster.clusterLabel,
+        columns: orient.columns,
+        rows: orient.rows,
+        capacity: cap,
+        usedSlots,
+        emptySlots: Math.max(0, cap - usedSlots),
+        spareSlotsFilled,
+        effW: orient.effW,
+        effH: orient.effH,
+        rotationDeg: orient.rotationDeg,
+        runCount: m.runCount,
+        items: m.items,
+      };
+    });
 
     return { feasible: true, sheets };
   };
@@ -613,6 +750,8 @@ export function generateSmartImpositionOptions({
   clusterMode = CLUSTER_MODES.NONE,
   autoFillSheet = true,
   defaultRunCount = 1,
+  fillSpareSlots = false,
+  spareStrategy = SPARE_STRATEGIES.BALANCED,
 } = {}) {
   if (!Array.isArray(items) || items.length === 0) {
     return { options: [], recommendedOptionId: null, clusters: [] };
@@ -729,6 +868,8 @@ export function generateSmartImpositionOptions({
         forcedRotation: def.forcedRotation,
         autoFillSheet,
         defaultRunCount,
+        fillSpareSlots,
+        spareStrategy,
       });
       if (!res.feasible) {
         feasible = false;
@@ -748,6 +889,7 @@ export function generateSmartImpositionOptions({
       sheetHeightMm,
       blueprints: allBlueprints,
       totalRequestedStickers,
+      items,
     });
 
     const rotSet = Array.from(new Set(allBlueprints.map((bp) => bp.rotationDeg))).sort((a, b) => a - b);
@@ -760,6 +902,7 @@ export function generateSmartImpositionOptions({
         sheetHeightMm,
         blueprints: clBps,
         totalRequestedStickers: cl.items.reduce((s, it) => s + Math.max(1, Number(it.quantity) || 1), 0),
+        items: cl.items,
       });
       return {
         clusterId: cl.clusterId,
@@ -769,6 +912,9 @@ export function generateSmartImpositionOptions({
         templateIds: clBps.map((bp) => bp.templateId),
         physicalSheets: clMetrics.physicalSheetsNeeded,
         totalStickers: clMetrics.totalProducedStickers,
+        requestedTotal: clMetrics.requestedTotal,
+        producedTotal: clMetrics.producedTotal,
+        spareStickers: clMetrics.spareStickers,
         utilizationPct: clMetrics.utilizationPct,
         wastePct: clMetrics.wastePct,
       };
@@ -780,9 +926,18 @@ export function generateSmartImpositionOptions({
       label: def.label,
       badge: def.badge,
       packStyle: def.packStyle,
+      fillSpareSlots: Boolean(fillSpareSlots),
+      spareStrategy,
       rotationDegSummary,
       rotationsUsed: rotSet,
       metrics,
+      yieldSummary: {
+        requestedTotal: metrics.requestedTotal,
+        producedTotal: metrics.producedTotal,
+        spareStickers: metrics.spareStickers,
+        readout: metrics.yieldReadout,
+        skuYields: metrics.skuYields,
+      },
       clusters: clusterSummaries,
       sheetTemplateBlueprints: allBlueprints,
       recommended: false,

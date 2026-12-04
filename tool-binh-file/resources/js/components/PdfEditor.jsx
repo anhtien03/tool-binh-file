@@ -17,7 +17,22 @@ import {
 } from '../engine/stickerTabV1Adapter';
 import { createStickerPipelineCache } from '../engine/stickerPipelineCache';
 import { releaseCheckpointKOutput } from '../engine/checkpointKUiBridge';
-import { listMachineProfiles, getMachineProfile } from '../engine/machineCompatibilityProfiles';
+import {
+  listVisibleMachineProfiles,
+  getMachineProfile,
+  MARK_COLOR_MODES,
+} from '../engine/machineCompatibilityProfiles';
+import {
+  generateStraightGridCutlines,
+  buildStraightGridCutSvg,
+} from '../engine/straightGridCutlineExtension';
+import { exportLayeredAiFiles } from '../engine/layeredAiExporter';
+import {
+  SAFE_ZONE_CORNER_STYLES,
+  GRAPHTEC_MARGIN_PRESETS,
+  computeParametricMarkLayout,
+  filterPlacementsBySafeZone,
+} from '../engine/parametricMarkGeometry';
 import {
   PAIR_VIEW_MODES,
   PARITY_STATUS,
@@ -38,7 +53,28 @@ import {
   computeSmythSewnSignatures,
   exportBookletCoverSpreadPdf,
   exportBackToBack180Pdf,
+  exportBlankCoverTemplatePdf,
 } from '../engine/bookletCoverExtension';
+import {
+  EXTENDED_BOOKLET_STYLES,
+  BROCHURE_FOLD_TYPES,
+  computeExtendedBookletPlan,
+  getDuplexFlipInstruction,
+  detectCoverFileIndices,
+} from '../engine/bookletImpositionExtension';
+import {
+  downloadPrintKitProject,
+  unpackPrintKitProject,
+} from '../engine/projectArchive';
+import {
+  downloadPresetsJson,
+  parsePresetsJsonString,
+  mergeImportedPresets,
+} from '../engine/presetPortability';
+import {
+  exportPdfBytesAsRaster,
+  RASTER_DPI_OPTIONS,
+} from '../engine/rasterSheetExporter';
 
 export default function PdfEditor() {
   // --- Top-Level Navigation ('viewer' | 'library' | 'dieline' | 'namecard' | 'sticker' | 'booklet' | 'bleed' | 'resize' | 'organizer' | 'crop' | 'trimShift') ---
@@ -130,6 +166,7 @@ export default function PdfEditor() {
   // --- Booklet Settings ---
   const [bookletStyle, setBookletStyle] = useState('saddleStitch');
   const [bookletBinding, setBookletBinding] = useState('left');
+  const [brochureFoldType, setBrochureFoldType] = useState(BROCHURE_FOLD_TYPES.TRIFOLD_C);
   const [bookletCreep, setBookletCreep] = useState(0.2);
   const [pagesPerSignature, setPagesPerSignature] = useState(8);
   const [coverPagesAtEnd, setCoverPagesAtEnd] = useState(0);
@@ -147,13 +184,18 @@ export default function PdfEditor() {
   const [stickerShape, setStickerShape] = useState('rect'); // 'rect' | 'circle' | 'oval' | 'pdfContour'
   const [cornerRadiusMm, setCornerRadiusMm] = useState(3);
   const [stickerLayout, setStickerLayout] = useState('nesting'); // 'nesting' | 'optimal' | 'honeycomb' | 'simple'
-  const [pontType, setPontType] = useState('circle5mm'); // 'circle5mm' | 'circleHollow' | 'graphtec' | 'graphtecType2' | 'none'
-  const [machineProfileId, setMachineProfileId] = useState('diecut_sheet_5mm'); // 'diecut_sheet_5mm' | 'graphtec_arms_t1' | 'graphtec_arms_t2' | 'custom'
+  const [pontType, setPontType] = useState('circle5mm'); // 'circle5mm' | 'circleHollow' | 'square' | 'graphtec' | 'graphtecType2' | 'none'
+  const [machineProfileId, setMachineProfileId] = useState('cn_circle'); // 'cn_circle' | 'cn_square' | 'sheet_l_inward' | 'graphtec_arms_t2' | 'custom'
+  const [markColorMode, setMarkColorMode] = useState(MARK_COLOR_MODES.STANDARD_K100);
+  const [safeZoneCornerStyle, setSafeZoneCornerStyle] = useState(SAFE_ZONE_CORNER_STYLES.CHAMFER_45);
+  const [graphtecMarginPreset, setGraphtecMarginPreset] = useState(GRAPHTEC_MARGIN_PRESETS.STANDARD_SAFE);
+  const [showSafeZoneOverlay, setShowSafeZoneOverlay] = useState(true);
   const [requireSpotCutContour, setRequireSpotCutContour] = useState(true);
   const [pontMarginMm, setPontMarginMm] = useState(10);
   const [pontSizeMm, setPontSizeMm] = useState(5);
   const [avoidCornerMarks, setAvoidCornerMarks] = useState(true);
   const [singleCut1Dao, setSingleCut1Dao] = useState(true);
+  const [straightGridCutlines1Dao, setStraightGridCutlines1Dao] = useState(false);
   const [splitStickerPreview, setSplitStickerPreview] = useState(false);
   // --- Phase 3: PrynX-style PRINT/CUT Pair Viewer & Overlay Inspection State ---
   const [pairViewMode, setPairViewMode] = useState(PAIR_VIEW_MODES.SIDE_BY_SIDE);
@@ -166,7 +208,17 @@ export default function PdfEditor() {
   const [allowRotationMode, setAllowRotationMode] = useState(ROTATION_MODES.ROT_90_180);
   const [smartClusterMode, setSmartClusterMode] = useState(CLUSTER_MODES.NONE);
   const [selectedImpositionOptionId, setSelectedImpositionOptionId] = useState(null);
+  const [v1FillSpareSlots, setV1FillSpareSlots] = useState(false);
   const [orderIdByPage, setOrderIdByPage] = useState({});
+  // --- Phase 1: Raster PNG/JPG Export & Preset JSON Import ---
+  const [rasterFormat, setRasterFormat] = useState('png');
+  const [rasterDpi, setRasterDpi] = useState(300);
+  const [rasterExporting, setRasterExporting] = useState(false);
+  const [rasterStatusNote, setRasterStatusNote] = useState('');
+  const [v1PresetImportNote, setV1PresetImportNote] = useState('');
+  const v1PresetImportRef = useRef(null);
+  const [projectStatusNote, setProjectStatusNote] = useState('');
+  const projectImportInputRef = useRef(null);
   const [autoCropInk, setAutoCropInk] = useState(false);
   const [pageRangeExpr, setPageRangeExpr] = useState('');
   const [stickerAutoFillSheet, setStickerAutoFillSheet] = useState(true);
@@ -552,6 +604,7 @@ export default function PdfEditor() {
       keepOriginalSize,
       bookletStyle,
       bookletBinding,
+      brochureFoldType,
       bookletCreep,
       pagesPerSignature,
       coverPagesAtEnd,
@@ -562,14 +615,17 @@ export default function PdfEditor() {
       allowRotationMode,
       smartClusterMode,
       selectedImpositionOptionId,
+      fillSpareSlots: v1FillSpareSlots,
       orderIdByPage,
       pontType,
       machineProfileId,
+      markColorMode,
       requireSpotCutContour,
       pontMarginMm,
       pontSizeMm,
       avoidCornerMarks,
       singleCut1Dao,
+      straightGridCutlines1Dao,
       stickerAutoFillSheet,
       clusterSplit,
       stickerTrimMarks,
@@ -614,6 +670,7 @@ export default function PdfEditor() {
       keepOriginalSize,
       bookletStyle,
       bookletBinding,
+      brochureFoldType,
       bookletCreep,
       pagesPerSignature,
       coverPagesAtEnd,
@@ -624,14 +681,17 @@ export default function PdfEditor() {
       allowRotationMode,
       smartClusterMode,
       selectedImpositionOptionId,
+      v1FillSpareSlots,
       orderIdByPage,
       pontType,
       machineProfileId,
+      markColorMode,
       requireSpotCutContour,
       pontMarginMm,
       pontSizeMm,
       avoidCornerMarks,
       singleCut1Dao,
+      straightGridCutlines1Dao,
       stickerAutoFillSheet,
       clusterSplit,
       stickerTrimMarks,
@@ -674,6 +734,99 @@ export default function PdfEditor() {
   );
 
   const legacyPlan = useMemo(() => computeImpositionPlan(pdfPages, legacyConfig), [pdfPages, legacyConfig]);
+
+  // Phase 2: Additive Booklet Expansion plan (brochure, wireO top, 32-page signature, zine8)
+  const usesExtendedBooklet =
+    mode === 'booklet' &&
+    (bookletStyle === EXTENDED_BOOKLET_STYLES.BROCHURE ||
+      (bookletStyle === EXTENDED_BOOKLET_STYLES.WIRE_O && bookletBinding === 'top') ||
+      (bookletStyle === EXTENDED_BOOKLET_STYLES.PERFECT_BOUND && Number(pagesPerSignature) === 32) ||
+      bookletStyle === EXTENDED_BOOKLET_STYLES.ZINE_8);
+
+  const extendedBookletPlan = useMemo(() => {
+    if (!usesExtendedBooklet || pdfPages.length === 0) return null;
+    try {
+      const sheetW =
+        legacyConfig.paperSizeKey === 'Custom'
+          ? Number(legacyConfig.customPaperWidth) || 325
+          : PAPER_SIZES[legacyConfig.paperSizeKey]?.w || 420;
+      const sheetH =
+        legacyConfig.paperSizeKey === 'Custom'
+          ? Number(legacyConfig.customPaperHeight) || 430
+          : PAPER_SIZES[legacyConfig.paperSizeKey]?.h || 297;
+      const pagesMeta = pdfPages.map((p) => ({
+        widthMm: Number(p?.trimWmm || p?.mediaWmm || 148),
+        heightMm: Number(p?.trimHmm || p?.mediaHmm || 210),
+      }));
+      return computeExtendedBookletPlan({
+        pagesMeta,
+        bookletStyle,
+        bookletBinding,
+        brochureFoldType,
+        pagesPerSignature,
+        orientation,
+        paperSize: legacyConfig.paperSizeKey,
+        customW: Number(legacyConfig.customPaperWidth) || 325,
+        customH: Number(legacyConfig.customPaperHeight) || 430,
+        sheetWidthMm: orientation === 'landscape' ? Math.max(sheetW, sheetH) : Math.min(sheetW, sheetH),
+        sheetHeightMm: orientation === 'landscape' ? Math.min(sheetW, sheetH) : Math.max(sheetW, sheetH),
+        bleedMm,
+        margins: {
+          top: marginTop,
+          bottom: marginBottom,
+          left: marginLeft,
+          right: marginRight,
+        },
+        bookletCreep,
+        coverPagesAtEnd,
+        flipBack180: bookletBackToBack180,
+      });
+    } catch {
+      return null;
+    }
+  }, [
+    usesExtendedBooklet,
+    pdfPages,
+    legacyConfig,
+    bookletStyle,
+    bookletBinding,
+    brochureFoldType,
+    pagesPerSignature,
+    orientation,
+    bleedMm,
+    marginTop,
+    marginBottom,
+    marginLeft,
+    marginRight,
+    bookletCreep,
+    coverPagesAtEnd,
+    bookletBackToBack180,
+  ]);
+
+  const duplexFlipGuide = useMemo(() => {
+    if (mode !== 'booklet') return null;
+    try {
+      return getDuplexFlipInstruction({
+        bookletStyle,
+        bookletBinding,
+        orientation,
+      });
+    } catch {
+      return null;
+    }
+  }, [mode, bookletStyle, bookletBinding, orientation]);
+
+  const detectedCoverInfo = useMemo(() => {
+    if (mode !== 'booklet' || sourceFiles.length === 0) {
+      return { coverFileIndices: [], matchedNames: [] };
+    }
+    try {
+      const filesForDetect = sourceFiles.map((s) => s?.file || s);
+      return detectCoverFileIndices(filesForDetect) || { coverFileIndices: [], matchedNames: [] };
+    } catch {
+      return { coverFileIndices: [], matchedNames: [] };
+    }
+  }, [mode, sourceFiles]);
 
   // Authoritative V1/H.2 plan for Bình Tem Bế when handed off from BleedAndContourStudio.
   // Preview and Export ALWAYS share this exact single H.2 plan (NEVER silently falls back to legacy).
@@ -740,6 +893,7 @@ export default function PdfEditor() {
           runCount: globalRun,
           runCountByPage,
           quantityByPage,
+          fillSpareSlots: v1FillSpareSlots,
           pipelineCache: v1PipelineCacheRef.current,
         });
         if (!cancelled) {
@@ -776,6 +930,7 @@ export default function PdfEditor() {
     v1BleedOverlapJustification,
     v1PageRunCounts,
     stickerQtyInput,
+    v1FillSpareSlots,
   ]);
 
   const plan = isV1StickerActive
@@ -802,6 +957,14 @@ export default function PdfEditor() {
           trimH: 0,
         },
         stats: { pagesPerSheet: 0, totalSheets: 0 },
+      }
+    : extendedBookletPlan && Array.isArray(extendedBookletPlan.sheets) && extendedBookletPlan.sheets.length > 0
+    ? {
+        ...legacyPlan,
+        ...extendedBookletPlan,
+        sheetDim: extendedBookletPlan.sheetDim || legacyPlan.sheetDim,
+        summary: extendedBookletPlan.summary || legacyPlan.summary,
+        stats: extendedBookletPlan.stats || legacyPlan.stats,
       }
     : legacyPlan;
 
@@ -838,6 +1001,98 @@ export default function PdfEditor() {
     if (mode !== 'sticker' || !plan?.sheets?.length) return [];
     return buildPairThumbnailsModel(plan, { parityReport: v1ParityCheck });
   }, [mode, plan, v1ParityCheck]);
+
+  const activeMachineProfile = useMemo(
+    () => getMachineProfile(machineProfileId),
+    [machineProfileId]
+  );
+
+  const parametricMarkLayout = useMemo(() => {
+    if (mode !== 'sticker' || pontType === 'none') return null;
+    const activeSheet = plan?.sheets?.[currentSheetIndex] || plan?.sheets?.[0];
+    const sheetW = Number(activeSheet?.widthMm ?? plan?.sheetDim?.width ?? plan?.sheetWidthMm ?? 330);
+    const sheetH = Number(activeSheet?.heightMm ?? plan?.sheetDim?.height ?? plan?.sheetHeightMm ?? 390);
+    if (!(sheetW > 0 && sheetH > 0)) return null;
+    return computeParametricMarkLayout({
+      sheetWidthMm: sheetW,
+      sheetHeightMm: sheetH,
+      profileId: machineProfileId,
+      pontType,
+      markInsetMm: pontMarginMm,
+      markSizeMm: pontSizeMm,
+      strokeMm: activeMachineProfile?.strokeMm ?? 1.0,
+      quietZoneMm: activeMachineProfile?.quietZoneMm ?? 4.0,
+      cornerStyle: safeZoneCornerStyle,
+      marginPreset: graphtecMarginPreset,
+      orientationDotsCount:
+        activeMachineProfile?.orientationDotsCount ??
+        (activeMachineProfile?.orientationDots ? 3 : undefined),
+      markColorMode,
+    });
+  }, [
+    mode,
+    pontType,
+    plan,
+    currentSheetIndex,
+    machineProfileId,
+    pontMarginMm,
+    pontSizeMm,
+    activeMachineProfile,
+    safeZoneCornerStyle,
+    graphtecMarginPreset,
+    markColorMode,
+  ]);
+
+  const parametricSafeZoneStats = useMemo(() => {
+    if (!parametricMarkLayout) return null;
+    const activeSheet = plan?.sheets?.[currentSheetIndex] || plan?.sheets?.[0];
+    const placements = activeSheet?.placements || [];
+    if (placements.length === 0) {
+      return { total: 0, safeCount: 0, clashingCount: 0 };
+    }
+    const normalizedPlacements = placements.map((p) => ({
+      ...p,
+      w: p.w ?? p.trimW ?? 0,
+      h: p.h ?? p.trimH ?? 0,
+    }));
+    const filtered = filterPlacementsBySafeZone(normalizedPlacements, parametricMarkLayout);
+    const safeList = Array.isArray(filtered?.kept) ? filtered.kept : [];
+    const clashingCount = Number.isFinite(filtered?.excludedCount)
+      ? filtered.excludedCount
+      : Array.isArray(filtered?.excluded)
+        ? filtered.excluded.length
+        : Math.max(0, placements.length - safeList.length);
+    return {
+      total: placements.length,
+      safeCount: safeList.length,
+      clashingCount,
+    };
+  }, [parametricMarkLayout, plan, currentSheetIndex]);
+
+  const straightGridSummary = useMemo(() => {
+    if (mode !== 'sticker' || !singleCut1Dao || !straightGridCutlines1Dao) return null;
+    const activeSheet = plan?.sheets?.[currentSheetIndex] || plan?.sheets?.[0];
+    const placements = activeSheet?.placements || [];
+    if (placements.length === 0) return null;
+    const uniqueX = Array.from(
+      new Set(placements.map((p) => Number(Number(p.x || 0).toFixed(2))))
+    ).sort((a, b) => a - b);
+    const uniqueY = Array.from(
+      new Set(placements.map((p) => Number(Number(p.y || 0).toFixed(2))))
+    ).sort((a, b) => a - b);
+    const first = placements[0];
+    const cellWmm = Number(first?.trimW) || Number(plan?.summary?.trimW) || 50;
+    const cellHmm = Number(first?.trimH) || Number(plan?.summary?.trimH) || 50;
+    return generateStraightGridCutlines({
+      originXmm: uniqueX[0] ?? 0,
+      originYmm: uniqueY[0] ?? 0,
+      cols: Math.max(1, uniqueX.length),
+      rows: Math.max(1, uniqueY.length),
+      cellWmm,
+      cellHmm,
+      overcutMm: 1.5,
+    });
+  }, [mode, singleCut1Dao, straightGridCutlines1Dao, plan, currentSheetIndex]);
 
   useEffect(() => {
     if (plan.sheets.length > 0 && currentSheetIndex >= plan.sheets.length) {
@@ -879,12 +1134,15 @@ export default function PdfEditor() {
         stickerLayout: stickerLayout === 'honeycomb' || stickerLayout === 'nesting' ? 'optimal' : stickerLayout,
         allowRotationMode,
         smartClusterMode,
+        fillSpareSlots: v1FillSpareSlots,
         alignment,
         pontType,
         machineProfileId,
+        markColorMode,
         pontMarginMm,
         pontSizeMm,
         requireSpotCutContour,
+        straightGridCutlines1Dao,
         stickerTrimMarks,
         showPaperGuides,
         showSlugLine,
@@ -917,13 +1175,16 @@ export default function PdfEditor() {
     if (s.stickerLayout) setStickerLayout(s.stickerLayout);
     if (s.allowRotationMode) setAllowRotationMode(s.allowRotationMode);
     if (s.smartClusterMode) setSmartClusterMode(s.smartClusterMode);
+    if (typeof s.fillSpareSlots === 'boolean') setV1FillSpareSlots(s.fillSpareSlots);
     setSelectedImpositionOptionId(null);
     if (s.alignment) setAlignment(s.alignment);
     if (s.pontType) setPontType(s.pontType);
     if (s.machineProfileId) setMachineProfileId(s.machineProfileId);
+    if (s.markColorMode) setMarkColorMode(s.markColorMode);
     if (Number.isFinite(Number(s.pontMarginMm))) setPontMarginMm(Number(s.pontMarginMm));
     if (Number.isFinite(Number(s.pontSizeMm))) setPontSizeMm(Number(s.pontSizeMm));
     if (typeof s.requireSpotCutContour === 'boolean') setRequireSpotCutContour(s.requireSpotCutContour);
+    if (typeof s.straightGridCutlines1Dao === 'boolean') setStraightGridCutlines1Dao(s.straightGridCutlines1Dao);
     if (s.stickerTrimMarks) setStickerTrimMarks(s.stickerTrimMarks);
     if (typeof s.showPaperGuides === 'boolean') setShowPaperGuides(s.showPaperGuides);
     if (typeof s.showSlugLine === 'boolean') setShowSlugLine(s.showSlugLine);
@@ -934,6 +1195,108 @@ export default function PdfEditor() {
     const next = v1Presets.filter((p) => p.name !== selectedV1PresetName);
     persistV1Presets(next);
     setSelectedV1PresetName('');
+  };
+
+  const handleExportV1PresetsJson = () => {
+    if (v1Presets.length === 0) return;
+    downloadPresetsJson(v1Presets, 'printkit-v1-presets.json', { source: 'PrintKitV1' });
+    setV1PresetImportNote(`Đã xuất ${v1Presets.length} cấu hình mẫu (.json).`);
+  };
+
+  const handleImportV1PresetsJson = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = parsePresetsJsonString(text);
+      if (!parsed.ok) {
+        setError(parsed.error || 'File JSON cấu hình mẫu không hợp lệ.');
+        return;
+      }
+      const { merged, addedCount, updatedCount } = mergeImportedPresets(v1Presets, parsed.presets, 'merge');
+      persistV1Presets(merged);
+      setError(null);
+      setV1PresetImportNote(`Đã nhập: +${addedCount} mới, ${updatedCount} cập nhật.`);
+    } catch (err) {
+      setError(err?.message || 'Không thể đọc file JSON cấu hình mẫu.');
+    }
+  };
+
+  const handleExportRaster = async () => {
+    if (isV1StickerActive && (!v1PlanState?.supported || !v1PlanState?.checkpoint)) {
+      setError(v1PlanState?.unsupportedReasons?.[0] || 'Kế hoạch bình tem V1 chưa hợp lệ — không thể xuất ảnh.');
+      return;
+    }
+    if (!isV1StickerActive && (sourceFiles.length === 0 || plan.sheets.length === 0)) {
+      setError('Vui lòng chọn ít nhất 1 file PDF trước khi xuất ảnh!');
+      return;
+    }
+
+    setRasterExporting(true);
+    setRasterStatusNote('Đang tạo PDF nguồn...');
+    setError(null);
+    try {
+      let pdfBytes = null;
+      let base = 'printkit-sheet';
+
+      if (isV1StickerActive) {
+        base = (v1StickerPayload?.sourceFileName || 'tem').replace(/\.[^.]+$/, '');
+        const bundle = await exportV1StickerBatchBundle({
+          v1PlanState,
+          baseName: base,
+          verifyEachCutPage: false,
+          includeLayeredAi: false,
+        });
+        pdfBytes = bundle.printPdfBytes;
+        if (stickerDuplexMirror) {
+          const duplexRes = await buildDuplexMirrorStickerPdf({
+            frontPdfBytes: pdfBytes,
+            mirrorAxis: stickerMirrorAxis,
+          });
+          pdfBytes = duplexRes.pdfBytes;
+        }
+      } else {
+        const rawBase = sourceFiles.length > 1 ? `GangRun_${sourceFiles.length}files` : sourceFiles[0].file.name;
+        base = rawBase.replace(/\.pdf$/i, '');
+        if (mode === 'sticker') {
+          pdfBytes = await exportStickerPdf(sourceFiles, plan, legacyConfig, 'print');
+          if (stickerDuplexMirror) {
+            const duplexRes = await buildDuplexMirrorStickerPdf({
+              frontPdfBytes: pdfBytes,
+              mirrorAxis: stickerMirrorAxis,
+            });
+            pdfBytes = duplexRes.pdfBytes;
+          }
+        } else {
+          const effectiveConfig =
+            duplexMode === 'sheetwise' ? { ...legacyConfig, duplexMode: 'workAndTurn' } : legacyConfig;
+          pdfBytes = await exportImposedPdf(sourceFiles, plan, effectiveConfig);
+          if (mode === 'booklet' && bookletBackToBack180) {
+            const rotRes = await exportBackToBack180Pdf(pdfBytes);
+            pdfBytes = rotRes.pdfBytes;
+          }
+        }
+      }
+
+      const res = await exportPdfBytesAsRaster({
+        pdfBytes,
+        format: rasterFormat,
+        dpi: rasterDpi,
+        baseName: `${base}_${rasterDpi}dpi`,
+        onProgress: ({ currentPage, totalPages }) => {
+          setRasterStatusNote(`Đang kết xuất trang ${currentPage}/${totalPages} (${rasterDpi} DPI)...`);
+        },
+      });
+      const warnSuffix = res?.warnings?.length ? ` · ⚠️ ${res.warnings[0]}` : '';
+      setRasterStatusNote(`Đã tải ${res.downloadedFileName} (${res.pageCount} trang)${warnSuffix}`);
+    } catch (err) {
+      console.error(err);
+      setError(err?.message || 'Không thể xuất ảnh PNG/JPG.');
+      setRasterStatusNote('');
+    } finally {
+      setRasterExporting(false);
+    }
   };
 
   const handleDownloadProductionReport = () => {
@@ -966,17 +1329,36 @@ export default function PdfEditor() {
         const bundle = await exportV1StickerBatchBundle({
           v1PlanState,
           baseName: base,
-          verifyEachCutPage: stickerRole === 'cut' || stickerRole === 'ai',
-          includeLayeredAi: stickerRole === 'ai',
+          verifyEachCutPage: stickerRole === 'cut' || stickerRole === 'ai' || stickerRole === 'ai_cut_only',
+          includeLayeredAi: false,
+          markColorMode,
+          straightGridCutlines: singleCut1Dao && straightGridCutlines1Dao ? straightGridSummary : null,
         });
 
-        if (stickerRole === 'ai') {
-          if (!bundle.aiFiles || bundle.aiFiles.length === 0) {
+        if (stickerRole === 'ai' || stickerRole === 'ai_cut_only') {
+          const isCutOnlyAi = stickerRole === 'ai_cut_only';
+          const aiFiles = await exportLayeredAiFiles({
+            v1PlanState,
+            printPdfBytes: isCutOnlyAi ? null : bundle.printPdfBytes,
+            pontType,
+            requireSpotCutContour,
+            spotColorName: 'CutContour',
+            baseFileName: base,
+            markColorMode,
+            markStrokeMm: activeMachineProfile?.strokeMm ?? 1.0,
+            strokeMm: activeMachineProfile?.strokeMm ?? 1.0,
+            orientationDots: Boolean(activeMachineProfile?.orientationDots),
+            orientationDotsCount: 3,
+            exportMode: isCutOnlyAi ? 'cut_only' : 'full',
+            safePolygonMm: parametricMarkLayout?.safePolygonMm || null,
+            straightGridCutlines: singleCut1Dao && straightGridCutlines1Dao ? straightGridSummary : null,
+          });
+          if (!aiFiles || aiFiles.length === 0) {
             throw new Error('Không tạo được dữ liệu file .ai phân lớp.');
           }
           const aiLinks = [];
-          for (let i = 0; i < bundle.aiFiles.length; i++) {
-            const af = bundle.aiFiles[i];
+          for (let i = 0; i < aiFiles.length; i++) {
+            const af = aiFiles[i];
             const blob = new Blob([af.bytes], { type: 'application/pdf' });
             const url = window.URL.createObjectURL(blob);
             aiLinks.push({
@@ -993,7 +1375,7 @@ export default function PdfEditor() {
             document.body.appendChild(a);
             a.click();
             a.remove();
-            if (i < bundle.aiFiles.length - 1) {
+            if (i < aiFiles.length - 1) {
               await new Promise((r) => setTimeout(r, 350));
             }
           }
@@ -1005,7 +1387,7 @@ export default function PdfEditor() {
             machineReport: bundle.machineReport || null,
             previewParitySignature: bundle.previewParitySignature || v1PlanState.previewParitySignature || null,
             previewParity: bundle.previewParity || null,
-            cutSplitCount: bundle.aiFiles.length,
+            cutSplitCount: aiFiles.length,
             aiDownloadLinks: aiLinks,
             exportKind: 'ai',
             warnings: bundle.finalCheck?.warnings || [],
@@ -1094,7 +1476,15 @@ export default function PdfEditor() {
       const baseName = sourceFiles.length > 1 ? `GangRun_${sourceFiles.length}files.pdf` : sourceFiles[0].file.name;
       if (mode === 'sticker') {
         if (stickerRole === 'svg') {
-          const svg = exportStickerCutSvg(plan, currentSheetIndex);
+          const activeSheet = plan.sheets[currentSheetIndex] || plan.sheets[0];
+          const svg =
+            singleCut1Dao && straightGridCutlines1Dao && straightGridSummary && activeSheet
+              ? buildStraightGridCutSvg({
+                  sheetWidthMm: activeSheet.widthMm || plan.sheetWidthMm || 330,
+                  sheetHeightMm: activeSheet.heightMm || plan.sheetHeightMm || 390,
+                  gridCutlines: straightGridSummary,
+                })
+              : exportStickerCutSvg(plan, currentSheetIndex);
           const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
           const url = window.URL.createObjectURL(blob);
           const a = document.createElement('a');
@@ -1236,6 +1626,262 @@ export default function PdfEditor() {
     }
   };
 
+  // Phase 2: Download Blank Cover Spine Template PDF (Bìa 4 + Gáy + Bìa 1 + 4 đường cấn)
+  const handleDownloadBlankCoverTemplate = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const trimWmm = Number(firstPage?.trimWmm || firstPage?.mediaWmm || 148);
+      const trimHmm = Number(firstPage?.trimHmm || firstPage?.mediaHmm || 210);
+      const interiorPages = Math.max(4, pdfPages.length > 4 ? pdfPages.length - 4 : 100);
+      const { spineMm } = calculateSpineThicknessMm({
+        interiorPageCount: interiorPages,
+        paperThicknessMm: bookletPaperThicknessMm,
+        glueAllowanceMm: bookletGlueMm,
+      });
+      const res = await exportBlankCoverTemplatePdf({
+        trimWmm,
+        trimHmm,
+        spineMm,
+        bleedMm: Math.max(2, Number(bleedMm) || 3),
+      });
+      const pdfBytes = res instanceof Uint8Array ? res : res?.pdfBytes;
+      if (!pdfBytes || pdfBytes.length === 0) {
+        throw new Error('Không tạo được file khung bìa có gáy.');
+      }
+      const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `KhungBia_Gay${spineMm}mm_${Math.round(trimWmm)}x${Math.round(trimHmm)}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => window.URL.revokeObjectURL(url), 5000);
+      setSuccess(true);
+    } catch (err) {
+      console.error(err);
+      setError(err?.message || 'Không thể tải khung bìa có gáy (PDF).');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Phase 2: Save / Open .printkit Project Archive (manifest + source PDFs)
+  const handleSavePrintKitProject = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const assets = [];
+      for (const entry of sourceFiles) {
+        if (!entry?.file) continue;
+        const bytes = new Uint8Array(await entry.file.arrayBuffer());
+        assets.push({
+          name: entry.file.name || 'document.pdf',
+          bytes,
+          mimeType: entry.file.type || 'application/pdf',
+        });
+      }
+      const settings = {
+        activeStudio,
+        paperSizeKey,
+        customPaperWidth,
+        customPaperHeight,
+        orientation,
+        layoutType,
+        collation,
+        flowPattern,
+        finishedSizePreset,
+        targetTrimW,
+        targetTrimH,
+        stackSplit,
+        duplexMode,
+        inkingAxis,
+        alignment,
+        cols,
+        rows,
+        gutterX,
+        gutterY,
+        bleedMm,
+        keepOriginalSize,
+        bookletStyle,
+        bookletBinding,
+        brochureFoldType,
+        bookletCreep,
+        pagesPerSignature,
+        coverPagesAtEnd,
+        bookletPaperThicknessMm,
+        bookletGlueMm,
+        bookletBackToBack180,
+        stickerUnit,
+        stickerShape,
+        cornerRadiusMm,
+        stickerLayout,
+        pontType,
+        machineProfileId,
+        markColorMode,
+        requireSpotCutContour,
+        pontMarginMm,
+        pontSizeMm,
+        avoidCornerMarks,
+        singleCut1Dao,
+        straightGridCutlines1Dao,
+        allowRotationMode,
+        smartClusterMode,
+        v1FillSpareSlots,
+        marginTop,
+        marginBottom,
+        marginLeft,
+        marginRight,
+        marginIncludesMarks,
+        markStyle,
+        markLength,
+        markOffset,
+        registrationMarks,
+        registrationColor,
+        showSlugLine,
+        showBleedOverlay,
+        showSafeArea,
+        safeInsetMm,
+        markThicknessPt,
+        autoCropInk,
+        pageRangeExpr,
+      };
+      const base = (sourceFiles[0]?.file?.name || 'printkit-project').replace(/\.pdf$/i, '');
+      downloadPrintKitProject(
+        {
+          settings,
+          pageEdits: {
+            orderIdByPage,
+          },
+          runCounts: v1PageRunCounts,
+          assets,
+          meta: {
+            savedAt: new Date().toISOString(),
+            activeStudio,
+            fileCount: assets.length,
+          },
+        },
+        `${base}.printkit`
+      );
+      setProjectStatusNote(`Đã lưu dự án ${base}.printkit`);
+      setSuccess(true);
+    } catch (err) {
+      console.error(err);
+      setError(err?.message || 'Không thể lưu dự án (.printkit).');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleOpenPrintKitProject = async (file) => {
+    if (!file) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const zipBytes = new Uint8Array(await file.arrayBuffer());
+      const unpacked = unpackPrintKitProject(zipBytes);
+      if (!unpacked?.ok) {
+        throw new Error(unpacked?.error || 'Tệp dự án .printkit không hợp lệ.');
+      }
+      const s = unpacked.manifest?.settings || {};
+      if (s.activeStudio) setActiveStudio(s.activeStudio);
+      if (s.paperSizeKey) setPaperSizeKey(s.paperSizeKey);
+      if (s.customPaperWidth != null) setCustomPaperWidth(String(s.customPaperWidth));
+      if (s.customPaperHeight != null) setCustomPaperHeight(String(s.customPaperHeight));
+      if (s.orientation) setOrientation(s.orientation);
+      if (s.layoutType) setLayoutType(s.layoutType);
+      if (s.collation) setCollation(s.collation);
+      if (s.flowPattern) setFlowPattern(s.flowPattern);
+      if (s.finishedSizePreset) setFinishedSizePreset(s.finishedSizePreset);
+      if (s.targetTrimW != null) setTargetTrimW(String(s.targetTrimW));
+      if (s.targetTrimH != null) setTargetTrimH(String(s.targetTrimH));
+      if (s.stackSplit != null) setStackSplit(Number(s.stackSplit) || 0);
+      if (s.duplexMode) setDuplexMode(s.duplexMode);
+      if (s.inkingAxis) setInkingAxis(s.inkingAxis);
+      if (s.alignment) setAlignment(s.alignment);
+      if (s.cols != null) setCols(Number(s.cols) || 4);
+      if (s.rows != null) setRows(Number(s.rows) || 5);
+      if (s.gutterX != null) setGutterX(Number(s.gutterX) || 0);
+      if (s.gutterY != null) setGutterY(Number(s.gutterY) || 0);
+      if (s.bleedMm != null) setBleedMm(Number(s.bleedMm) || 0);
+      if (typeof s.keepOriginalSize === 'boolean') setKeepOriginalSize(s.keepOriginalSize);
+      if (s.bookletStyle) setBookletStyle(s.bookletStyle);
+      if (s.bookletBinding) setBookletBinding(s.bookletBinding);
+      if (s.brochureFoldType) setBrochureFoldType(s.brochureFoldType);
+      if (s.bookletCreep != null) setBookletCreep(Number(s.bookletCreep) || 0);
+      if (s.pagesPerSignature != null) setPagesPerSignature(Number(s.pagesPerSignature) || 8);
+      if (s.coverPagesAtEnd != null) setCoverPagesAtEnd(Number(s.coverPagesAtEnd) || 0);
+      if (s.bookletPaperThicknessMm != null) setBookletPaperThicknessMm(Number(s.bookletPaperThicknessMm) || 0.1);
+      if (s.bookletGlueMm != null) setBookletGlueMm(Number(s.bookletGlueMm) || 0.6);
+      if (typeof s.bookletBackToBack180 === 'boolean') setBookletBackToBack180(s.bookletBackToBack180);
+      if (s.stickerUnit) setStickerUnit(s.stickerUnit);
+      if (s.stickerShape) setStickerShape(s.stickerShape);
+      if (s.cornerRadiusMm != null) setCornerRadiusMm(Number(s.cornerRadiusMm) || 0);
+      if (s.stickerLayout) setStickerLayout(s.stickerLayout);
+      if (s.pontType) setPontType(s.pontType);
+      if (s.machineProfileId) setMachineProfileId(s.machineProfileId);
+      if (s.markColorMode) setMarkColorMode(s.markColorMode);
+      if (typeof s.requireSpotCutContour === 'boolean') setRequireSpotCutContour(s.requireSpotCutContour);
+      if (s.pontMarginMm != null) setPontMarginMm(Number(s.pontMarginMm) || 10);
+      if (s.pontSizeMm != null) setPontSizeMm(Number(s.pontSizeMm) || 5);
+      if (typeof s.avoidCornerMarks === 'boolean') setAvoidCornerMarks(s.avoidCornerMarks);
+      if (typeof s.singleCut1Dao === 'boolean') setSingleCut1Dao(s.singleCut1Dao);
+      if (typeof s.straightGridCutlines1Dao === 'boolean') setStraightGridCutlines1Dao(s.straightGridCutlines1Dao);
+      if (s.allowRotationMode) setAllowRotationMode(s.allowRotationMode);
+      if (s.smartClusterMode) setSmartClusterMode(s.smartClusterMode);
+      if (typeof s.v1FillSpareSlots === 'boolean') setV1FillSpareSlots(s.v1FillSpareSlots);
+      if (s.marginTop != null) setMarginTop(Number(s.marginTop) || 0);
+      if (s.marginBottom != null) setMarginBottom(Number(s.marginBottom) || 0);
+      if (s.marginLeft != null) setMarginLeft(Number(s.marginLeft) || 0);
+      if (s.marginRight != null) setMarginRight(Number(s.marginRight) || 0);
+      if (typeof s.marginIncludesMarks === 'boolean') setMarginIncludesMarks(s.marginIncludesMarks);
+      if (s.markStyle) setMarkStyle(s.markStyle);
+      if (s.markLength != null) setMarkLength(Number(s.markLength) || 5);
+      if (s.markOffset != null) setMarkOffset(Number(s.markOffset) || 3);
+      if (typeof s.registrationMarks === 'boolean') setRegistrationMarks(s.registrationMarks);
+      if (typeof s.registrationColor === 'boolean') setRegistrationColor(s.registrationColor);
+      if (typeof s.showSlugLine === 'boolean') setShowSlugLine(s.showSlugLine);
+      if (typeof s.showBleedOverlay === 'boolean') setShowBleedOverlay(s.showBleedOverlay);
+      if (typeof s.showSafeArea === 'boolean') setShowSafeArea(s.showSafeArea);
+      if (s.safeInsetMm != null) setSafeInsetMm(Number(s.safeInsetMm) || 3);
+      if (s.markThicknessPt != null) setMarkThicknessPt(Number(s.markThicknessPt) || 0.25);
+      if (typeof s.autoCropInk === 'boolean') setAutoCropInk(s.autoCropInk);
+      if (typeof s.pageRangeExpr === 'string') setPageRangeExpr(s.pageRangeExpr);
+
+      if (unpacked.manifest?.runCounts && typeof unpacked.manifest.runCounts === 'object') {
+        setV1PageRunCounts(unpacked.manifest.runCounts);
+      }
+      if (unpacked.manifest?.pageEdits?.orderIdByPage && typeof unpacked.manifest.pageEdits.orderIdByPage === 'object') {
+        setOrderIdByPage(unpacked.manifest.pageEdits.orderIdByPage);
+      }
+
+      const restoredAssets = Array.isArray(unpacked.assets) ? unpacked.assets : [];
+      if (restoredAssets.length > 0) {
+        const rehydrated = restoredAssets.map((asset, idx) => {
+          const restoredFile = new File(
+            [asset.bytes],
+            asset.name || `restored-${idx + 1}.pdf`,
+            { type: asset.mimeType || 'application/pdf' }
+          );
+          return {
+            id: `pk-proj-${Date.now()}-${idx}`,
+            file: restoredFile,
+          };
+        });
+        setSourceFiles(rehydrated);
+      }
+      setCurrentSheetIndex(0);
+      setProjectStatusNote(`Đã mở dự án ${file.name} (${restoredAssets.length} tệp)`);
+      setSuccess(true);
+    } catch (err) {
+      console.error(err);
+      setError(err?.message || 'Không thể mở dự án (.printkit).');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const firstPage = pdfPages[0];
 
   return (
@@ -1329,6 +1975,38 @@ export default function PdfEditor() {
             />
           </label>
 
+          <button
+            type="button"
+            onClick={handleSavePrintKitProject}
+            disabled={loading}
+            title="Lưu toàn bộ thông số & file nguồn thành gói dự án .printkit"
+            className="h-8 px-2.5 rounded-md bg-white hover:bg-[#F3F5F7] border border-[#CBD5E1] text-xs font-semibold text-[#17212F] cursor-pointer flex items-center gap-1.5 transition-colors disabled:opacity-50"
+          >
+            <PkIcon name="download" className="w-3.5 h-3.5 text-[#087F5B]" />
+            <span className="hidden xl:inline whitespace-nowrap">Lưu dự án (.printkit)</span>
+          </button>
+
+          <label
+            title="Mở lại gói dự án .printkit đã lưu (khôi phục thông số & file nguồn)"
+            className="h-8 px-2.5 rounded-md bg-white hover:bg-[#F3F5F7] border border-[#CBD5E1] text-xs font-semibold text-[#17212F] cursor-pointer flex items-center gap-1.5 transition-colors"
+          >
+            <PkIcon name="folder" className="w-3.5 h-3.5 text-[#0284C7]" />
+            <span className="hidden xl:inline whitespace-nowrap">Mở dự án (.printkit)</span>
+            <input
+              ref={projectImportInputRef}
+              type="file"
+              accept=".printkit,application/zip"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) {
+                  handleOpenPrintKitProject(f);
+                  e.target.value = '';
+                }
+              }}
+            />
+          </label>
+
           {(activeStudio === 'viewer' ||
             activeStudio === 'namecard' ||
             activeStudio === 'sticker' ||
@@ -1402,6 +2080,103 @@ export default function PdfEditor() {
           )}
         </div>
       </header>
+
+      {/* NON-BREAKING 2-STEP GUIDED WORKFLOW HEADER: Bước 1: Chế bản → Bước 2: Bình trang */}
+      {!isFocusMode && (() => {
+        const step1Tools = [
+          { id: 'bleed', label: 'Bù xén & Bế' },
+          { id: 'organizer', label: 'Xáo trang' },
+          { id: 'resize', label: 'Co giãn' },
+          { id: 'crop', label: 'Cắt khổ' },
+          { id: 'trimShift', label: 'Trim & Shift' },
+          { id: 'numbering', label: 'Số nhảy' },
+          { id: 'vdp', label: 'Trộn VDP' },
+          { id: 'preflight', label: 'Preflight' },
+        ];
+        const step2Tools = [
+          { id: 'namecard', label: 'Bình Lưới / Card' },
+          { id: 'sticker', label: 'Bình Tem Bế' },
+          { id: 'booklet', label: 'Bình Sách & Tờ gấp' },
+          { id: 'dieline', label: 'Khuôn Bế' },
+          { id: 'library', label: 'Thư viện ECMA' },
+          { id: 'quote', label: 'Báo giá' },
+        ];
+        const isStep1Active = step1Tools.some((t) => t.id === activeStudio);
+        const isStep2Active = step2Tools.some((t) => t.id === activeStudio);
+        return (
+          <nav
+            aria-label="Quy trình 2 bước Chế bản và Bình trang"
+            data-testid="guided-workflow-bar"
+            className="bg-[#F8FAFC] border-b border-[#E2E8F0] px-3.5 py-1 flex items-center gap-2 overflow-x-auto shrink-0 select-none text-[11px]"
+          >
+            <div
+              className={`flex items-center gap-1 shrink-0 px-2 py-0.5 rounded-md border ${
+                isStep1Active
+                  ? 'bg-[#DDF5EC]/70 border-[#087F5B]/35 text-[#064E3B]'
+                  : 'bg-white border-[#E2E8F0] text-[#475569]'
+              }`}
+            >
+              <span className="font-extrabold whitespace-nowrap mr-1">Bước 1: Chế bản</span>
+              {step1Tools.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveStudio(t.id);
+                    setShowSettingsPanel(true);
+                    setCurrentSheetIndex(0);
+                  }}
+                  className={`px-1.5 py-0.5 rounded text-[10.5px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                    activeStudio === t.id
+                      ? 'bg-[#087F5B] text-white'
+                      : 'hover:bg-[#E2E8F0]/70 text-[#334155]'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            <span className="text-[#94A3B8] font-bold shrink-0" aria-hidden="true">
+              →
+            </span>
+
+            <div
+              className={`flex items-center gap-1 shrink-0 px-2 py-0.5 rounded-md border ${
+                isStep2Active
+                  ? 'bg-[#DDF5EC]/70 border-[#087F5B]/35 text-[#064E3B]'
+                  : 'bg-white border-[#E2E8F0] text-[#475569]'
+              }`}
+            >
+              <span className="font-extrabold whitespace-nowrap mr-1">Bước 2: Bình trang</span>
+              {step2Tools.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveStudio(t.id);
+                    setShowSettingsPanel(true);
+                    setCurrentSheetIndex(0);
+                  }}
+                  className={`px-1.5 py-0.5 rounded text-[10.5px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                    activeStudio === t.id
+                      ? 'bg-[#087F5B] text-white'
+                      : 'hover:bg-[#E2E8F0]/70 text-[#334155]'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            {projectStatusNote && (
+              <span className="ml-auto text-[10.5px] font-medium text-[#087F5B] whitespace-nowrap shrink-0">
+                {projectStatusNote}
+              </span>
+            )}
+          </nav>
+        );
+      })()}
 
       {/* EDGE-TO-EDGE 4-ZONE DESKTOP SHELL: [LEFT PAGES] | [CENTER WORKSPACE] | [RIGHT SETTINGS] | [FAR-RIGHT TOOLS] */}
       <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden bg-[#F3F5F7]">
@@ -2348,6 +3123,8 @@ export default function PdfEditor() {
                         }))
                       : null
                   }
+                  parametricMarkLayout={mode === 'sticker' ? parametricMarkLayout : null}
+                  showSafeZoneOverlay={mode === 'sticker' && showSafeZoneOverlay}
                 />
               </div>
               {showBook3D && mode === 'booklet' && (
@@ -3053,6 +3830,16 @@ export default function PdfEditor() {
                       </select>
                     </div>
 
+                    <label className="flex items-center gap-2 rounded-lg border border-emerald-200/80 bg-emerald-50/60 px-2.5 py-1.5 text-[11px] font-semibold text-[#064E3B] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={v1FillSpareSlots}
+                        onChange={(e) => setV1FillSpareSlots(e.target.checked)}
+                        className="accent-[#087F5B]"
+                      />
+                      <span>Lấp chỗ trống bằng nhãn dự phòng (không tốn thêm tờ)</span>
+                    </label>
+
                     {Array.isArray(v1PlanState?.smartOptions) && v1PlanState.smartOptions.length > 0 && (
                       <div className="bg-slate-50 border border-slate-200 rounded-xl p-2 flex flex-col gap-1.5">
                         <div className="flex items-center justify-between text-[10px] font-extrabold text-slate-700">
@@ -3098,6 +3885,11 @@ export default function PdfEditor() {
                                     <strong className="text-amber-700">{opt.metrics.wastePct}%</strong>
                                   </span>
                                 </div>
+                                {(opt.yieldSummary?.readout || opt.metrics?.yieldReadout) && (
+                                  <div className="text-[9.5px] font-semibold text-emerald-800 bg-emerald-50/70 rounded px-1.5 py-0.5 border border-emerald-100">
+                                    {opt.yieldSummary?.readout || opt.metrics?.yieldReadout}
+                                  </div>
+                                )}
                               </button>
                             );
                           })}
@@ -3377,30 +4169,54 @@ export default function PdfEditor() {
                       </button>
                       {openStickerSubSection === 'pont' && (
                         <div className="flex flex-col gap-2 pt-1 border-t border-slate-100">
-                          {isV1StickerActive && (
-                            <div className="grid grid-cols-[95px_1fr] items-center gap-2">
-                              <label className="text-[10px] font-bold text-slate-500">CHUẨN MÁY BẾ</label>
-                              <select
-                                value={machineProfileId}
-                                onChange={(e) => {
-                                  const nextId = e.target.value;
-                                  setMachineProfileId(nextId);
-                                  const prof = getMachineProfile(nextId);
-                                  if (prof) {
-                                    setPontType(prof.pontType);
-                                    setPontSizeMm(prof.markSizeMm);
-                                    setPontMarginMm(prof.defaultMarkInsetMm);
-                                  }
-                                }}
-                                className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-semibold"
-                              >
-                                {listMachineProfiles().map((mp) => (
-                                  <option key={mp.id} value={mp.id}>
-                                    {mp.label}
-                                  </option>
-                                ))}
-                                <option value="custom">Tùy chỉnh thủ công</option>
-                              </select>
+                          <div className="grid grid-cols-[95px_1fr] items-center gap-2">
+                            <label className="text-[10px] font-bold text-slate-500">CHUẨN MÁY BẾ</label>
+                            <select
+                              value={activeMachineProfile?.id || (machineProfileId === 'custom' ? 'custom' : 'cn_circle')}
+                              onChange={(e) => {
+                                const nextId = e.target.value;
+                                setMachineProfileId(nextId);
+                                const prof = getMachineProfile(nextId);
+                                if (prof) {
+                                  setPontType(prof.pontType);
+                                  setPontSizeMm(prof.markSizeMm);
+                                  setPontMarginMm(Math.max(prof.minMarkInsetMm ?? 7, prof.defaultMarkInsetMm ?? 10));
+                                }
+                              }}
+                              className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-semibold"
+                            >
+                              {listVisibleMachineProfiles().map((mp) => (
+                                <option key={mp.id} value={mp.id}>
+                                  {mp.label}
+                                </option>
+                              ))}
+                              <option value="custom">Tùy chỉnh</option>
+                            </select>
+                          </div>
+                          {activeMachineProfile && (
+                            <div
+                              data-testid="machine-profile-info-badge"
+                              className="rounded-lg bg-slate-50 border border-slate-200 px-2 py-1.5 text-[10px] text-slate-600 flex flex-col gap-0.5"
+                            >
+                              <div>
+                                <span className="font-bold text-slate-700">Nét boong:</span>{' '}
+                                <span className="font-mono font-semibold">{activeMachineProfile.strokeMm ?? 1}mm</span>
+                                {' · '}
+                                <span className="font-bold text-slate-700">Lề đặt tối thiểu:</span>{' '}
+                                <span className="font-mono font-semibold">{activeMachineProfile.minMarkInsetMm ?? 7}mm</span>
+                                {' (mặc định '}
+                                <span className="font-mono">{activeMachineProfile.defaultMarkInsetMm ?? 10}mm</span>)
+                              </div>
+                              {activeMachineProfile.safeMarginsMm && (
+                                <div>
+                                  <span className="font-bold text-slate-700">Vùng an toàn:</span>{' '}
+                                  {activeMachineProfile.safeMarginsMm.left === activeMachineProfile.safeMarginsMm.right
+                                    ? `Trái/Phải ${activeMachineProfile.safeMarginsMm.left}mm`
+                                    : `Trái ${activeMachineProfile.safeMarginsMm.left}mm · Phải ${activeMachineProfile.safeMarginsMm.right}mm`}
+                                  {` · Trên ${activeMachineProfile.safeMarginsMm.top}mm · Dưới ${activeMachineProfile.safeMarginsMm.bottom}mm`}
+                                  {activeMachineProfile.safeMarginsMm.cornerChamferMm > 0 ? ' (vát góc 45°)' : ''}
+                                </div>
+                              )}
                             </div>
                           )}
                           <div className="grid grid-cols-[95px_1fr] items-center gap-2">
@@ -3411,9 +4227,11 @@ export default function PdfEditor() {
                                 const nextPont = e.target.value;
                                 setPontType(nextPont);
                                 if (nextPont === 'circle5mm' || nextPont === 'circleHollow') {
-                                  setMachineProfileId('diecut_sheet_5mm');
+                                  setMachineProfileId('cn_circle');
+                                } else if (nextPont === 'square') {
+                                  setMachineProfileId('cn_square');
                                 } else if (nextPont === 'graphtec') {
-                                  setMachineProfileId('graphtec_arms_t1');
+                                  setMachineProfileId('sheet_l_inward');
                                 } else if (nextPont === 'graphtecType2') {
                                   setMachineProfileId('graphtec_arms_t2');
                                 } else {
@@ -3422,10 +4240,11 @@ export default function PdfEditor() {
                               }}
                               className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-semibold"
                             >
-                              <option value="circle5mm">Boong 5mm (Tròn đặc)</option>
-                              <option value="circleHollow">Boong Tròn rỗng</option>
-                              <option value="graphtec">Graphtec Type 1 (Ôm trong ┌ ┐ └ ┘)</option>
-                              <option value="graphtecType2">Graphtec Type 2 (Lật ngược ┘ └ ┐ ┌)</option>
+                              <option value="circle5mm">Boong tròn đặc ● (5mm)</option>
+                              <option value="circleHollow">Boong tròn rỗng ○</option>
+                              <option value="square">Boong vuông ■</option>
+                              <option value="graphtec">Boong góc L ôm trong (┌ ┐ └ ┘)</option>
+                              <option value="graphtecType2">Boong góc L ngược (┘ └ ┐ ┌)</option>
                               <option value="none">Không dùng boong</option>
                             </select>
                             {(pontType === 'graphtec' || pontType === 'graphtecType2') && (
@@ -3434,13 +4253,26 @@ export default function PdfEditor() {
                                 onClick={() => {
                                   const nextPont = pontType === 'graphtec' ? 'graphtecType2' : 'graphtec';
                                   setPontType(nextPont);
-                                  setMachineProfileId(nextPont === 'graphtecType2' ? 'graphtec_arms_t2' : 'graphtec_arms_t1');
+                                  setMachineProfileId(nextPont === 'graphtecType2' ? 'graphtec_arms_t2' : 'sheet_l_inward');
                                 }}
                                 className="mt-1 px-2 py-1 rounded-lg bg-slate-100 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 text-[10px] font-bold text-slate-700 hover:text-emerald-800 cursor-pointer transition-colors"
                               >
                                 ⇄ Lật hướng boong ({pontType === 'graphtec' ? 'sang Type 2: ┘ └ ┐ ┌' : 'sang Type 1: ┌ ┐ └ ┘'})
                               </button>
                             )}
+                          </div>
+                          <div className="flex flex-col gap-1">
+                            <label className="text-[10px] font-bold text-slate-500">Màu boong theo chất liệu decal</label>
+                            <select
+                              value={markColorMode}
+                              onChange={(e) => setMarkColorMode(e.target.value)}
+                              className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-semibold"
+                            >
+                              <option value={MARK_COLOR_MODES.STANDARD_K100}>Tiêu chuẩn (Đen K100)</option>
+                              <option value={MARK_COLOR_MODES.HIGH_CONTRAST_RED_ON_BLACK}>
+                                Tương phản cao (Nền đen – Boong đỏ — decal 7 màu / xi / Kraft)
+                              </option>
+                            </select>
                           </div>
                           {isV1StickerActive && (
                             <label className="flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer">
@@ -3453,23 +4285,108 @@ export default function PdfEditor() {
                               Xuất Spot Color <span className="font-mono font-bold text-rose-700">CutContour</span> trên đường bế
                             </label>
                           )}
+                          {machineProfileId === 'graphtec_arms_t2' && (
+                            <div className="flex flex-col gap-1">
+                              <label className="text-[10px] font-bold text-slate-500">Mức lề Graphtec</label>
+                              <select
+                                value={graphtecMarginPreset}
+                                onChange={(e) => setGraphtecMarginPreset(e.target.value)}
+                                className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-semibold"
+                              >
+                                <option value={GRAPHTEC_MARGIN_PRESETS.STANDARD_SAFE}>
+                                  Tiêu chuẩn (20/22/32 mm)
+                                </option>
+                                <option value={GRAPHTEC_MARGIN_PRESETS.COMPACT_ECONOMY}>
+                                  Gọn tiết kiệm giấy (15/15/25 mm)
+                                </option>
+                              </select>
+                            </div>
+                          )}
+                          <div className="flex flex-col gap-1">
+                            <label className="text-[10px] font-bold text-slate-500">
+                              Kiểu vùng an toàn (Vung In)
+                            </label>
+                            <select
+                              value={safeZoneCornerStyle}
+                              onChange={(e) => setSafeZoneCornerStyle(e.target.value)}
+                              className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-semibold"
+                            >
+                              <option value={SAFE_ZONE_CORNER_STYLES.CHAMFER_45}>
+                                Vát chéo 45° (Khuôn demi)
+                              </option>
+                              <option value={SAFE_ZONE_CORNER_STYLES.NOTCH_90}>
+                                Khoét bậc 90° (Khuôn bế)
+                              </option>
+                              <option value={SAFE_ZONE_CORNER_STYLES.RECT}>Chữ nhật</option>
+                            </select>
+                            <label className="flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer mt-0.5">
+                              <input
+                                type="checkbox"
+                                className="accent-[#ec008c]"
+                                checked={showSafeZoneOverlay}
+                                onChange={(e) => setShowSafeZoneOverlay(e.target.checked)}
+                              />
+                              Hiển thị khung Vung In (tự ẩn khi xuất)
+                            </label>
+                          </div>
+                          {parametricMarkLayout && (
+                            <div
+                              data-testid="parametric-mark-summary-badge"
+                              className="rounded-lg bg-pink-50/70 border border-pink-200 px-2 py-1.5 text-[10px] text-slate-700 flex flex-col gap-0.5"
+                            >
+                              <div>
+                                <span className="font-bold text-pink-900">Tham số boong động:</span>{' '}
+                                <span className="font-mono">
+                                  L/R {parametricMarkLayout.marginsMm?.left ?? parametricMarkLayout.safeMarginsMm?.left ?? 10}mm
+                                  {' · '}T {parametricMarkLayout.marginsMm?.top ?? parametricMarkLayout.safeMarginsMm?.top ?? 10}mm
+                                  {' · '}B {parametricMarkLayout.marginsMm?.bottom ?? parametricMarkLayout.safeMarginsMm?.bottom ?? 10}mm
+                                </span>
+                              </div>
+                              <div>
+                                <span className="font-mono">
+                                  Nét {parametricMarkLayout.strokeMm ?? 1} mm · Quiet zone ≥ {parametricMarkLayout.quietZoneMm ?? 4} mm
+                                </span>
+                                {parametricSafeZoneStats && parametricSafeZoneStats.total > 0 && (
+                                  <span
+                                    className={
+                                      parametricSafeZoneStats.clashingCount > 0
+                                        ? ' ml-1.5 font-bold text-rose-700'
+                                        : ' ml-1.5 font-semibold text-emerald-700'
+                                    }
+                                  >
+                                    {parametricSafeZoneStats.clashingCount > 0
+                                      ? `· ⚠️ ${parametricSafeZoneStats.clashingCount} tem chạm góc boong`
+                                      : '· ✓ 0 tem chạm góc boong'}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          )}
                           <div className="grid grid-cols-2 gap-2">
                             <div className="flex flex-col gap-0.5">
                               <label className="text-[10px] text-slate-500">Lề đặt boong (mm)</label>
                               <input
                                 type="number"
-                                min="5"
+                                min={Math.max(7, activeMachineProfile?.minMarkInsetMm ?? 7)}
                                 value={pontMarginMm}
-                                onChange={(e) => setPontMarginMm(Math.max(5, parseFloat(e.target.value) || 10))}
+                                onChange={(e) =>
+                                  setPontMarginMm(
+                                    Math.max(
+                                      7,
+                                      activeMachineProfile?.minMarkInsetMm ?? 7,
+                                      parseFloat(e.target.value) || 10
+                                    )
+                                  )
+                                }
                                 className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono"
                               />
                             </div>
                             <div className="flex flex-col gap-0.5">
-                              <label className="text-[10px] text-slate-500">Đường kính (mm)</label>
+                              <label className="text-[10px] text-slate-500">Kích thước boong (mm)</label>
                               <input
                                 type="number"
                                 min="3"
-                                max="10"
+                                max="15"
                                 value={pontSizeMm}
                                 onChange={(e) => setPontSizeMm(Math.max(3, parseFloat(e.target.value) || 5))}
                                 className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono"
@@ -3560,15 +4477,41 @@ export default function PdfEditor() {
                             Tách xem song song Bài In + Khuôn Bế
                           </label>
                           {stickerShape === 'rect' && (
-                            <label className="flex items-center gap-2 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                className="accent-[#146C53]"
-                                checked={singleCut1Dao}
-                                onChange={(e) => setSingleCut1Dao(e.target.checked)}
-                              />
-                              Cắt 1 dao (Gộp nét trùng khi Gap = 0)
-                            </label>
+                            <>
+                              <label className="flex items-center gap-2 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  className="accent-[#146C53]"
+                                  checked={singleCut1Dao}
+                                  onChange={(e) => setSingleCut1Dao(e.target.checked)}
+                                />
+                                Cắt 1 dao (Gộp nét trùng khi Gap = 0)
+                              </label>
+                              {singleCut1Dao && (
+                                <div className="flex flex-col gap-1 pl-4 border-l-2 border-emerald-200">
+                                  <label className="flex items-center gap-2 cursor-pointer text-[11px] font-medium text-slate-700">
+                                    <input
+                                      type="checkbox"
+                                      className="accent-[#146C53]"
+                                      checked={straightGridCutlines1Dao}
+                                      onChange={(e) => setStraightGridCutlines1Dao(e.target.checked)}
+                                    />
+                                    Kẻ lưới đường thẳng liên tục (1 dao — decal vỡ / tem vuông)
+                                  </label>
+                                  {straightGridCutlines1Dao && straightGridSummary && (
+                                    <div
+                                      data-testid="straight-grid-1dao-summary"
+                                      className="text-[10px] font-mono bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-md px-2 py-1"
+                                    >
+                                      Lưới 1 dao: {straightGridSummary.segmentCount} đường thẳng liên tục (
+                                      {straightGridSummary.verticalLines.length} dọc +{' '}
+                                      {straightGridSummary.horizontalLines.length} ngang) · Giảm{' '}
+                                      {straightGridSummary.savedDoubleCutEdges} nét cắt đúp
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </>
                           )}
                         </div>
                       )}
@@ -3673,6 +4616,35 @@ export default function PdfEditor() {
                             Lưu mẫu
                           </button>
                         </div>
+                        <div className="flex items-center gap-1 pt-1 border-t border-slate-100">
+                          <input
+                            ref={v1PresetImportRef}
+                            type="file"
+                            accept=".json,application/json"
+                            onChange={handleImportV1PresetsJson}
+                            className="hidden"
+                          />
+                          <button
+                            type="button"
+                            disabled={v1Presets.length === 0}
+                            onClick={handleExportV1PresetsJson}
+                            title="Xuất tất cả cấu hình mẫu ra file .json"
+                            className="flex-1 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-[10px] font-bold cursor-pointer disabled:opacity-40"
+                          >
+                            ⬇️ Xuất .json
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => v1PresetImportRef.current?.click()}
+                            title="Nhập cấu hình mẫu từ file .json"
+                            className="flex-1 py-1 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-[#064E3B] text-[10px] font-bold cursor-pointer"
+                          >
+                            ⬆️ Nhập .json
+                          </button>
+                        </div>
+                        {v1PresetImportNote && (
+                          <div className="text-[9.5px] font-semibold text-emerald-700">{v1PresetImportNote}</div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -3877,27 +4849,101 @@ export default function PdfEditor() {
                     🧊 Xem Sách 3D
                   </button>
                 </div>
+                {detectedCoverInfo.coverFileIndices.length > 0 && (
+                  <div
+                    data-testid="booklet-cover-detect-badge"
+                    className="flex items-start gap-1.5 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 text-[11px] text-amber-900"
+                  >
+                    <span className="font-bold shrink-0">Bìa tự nhận diện:</span>
+                    <span className="leading-snug">
+                      {detectedCoverInfo.matchedNames?.length
+                        ? detectedCoverInfo.matchedNames.join(', ')
+                        : detectedCoverInfo.coverFileIndices
+                            .map((i) => sourceFiles[i]?.file?.name || `File #${i + 1}`)
+                            .join(', ')}{' '}
+                      <span className="text-amber-700">(giữ nguyên thứ tự trang)</span>
+                    </span>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-2 gap-2">
                   <select
                     value={bookletStyle}
-                    onChange={(e) => setBookletStyle(e.target.value)}
+                    onChange={(e) => {
+                      const nextStyle = e.target.value;
+                      setBookletStyle(nextStyle);
+                      if (nextStyle === EXTENDED_BOOKLET_STYLES.WIRE_O && bookletBinding === 'right') {
+                        setBookletBinding('left');
+                      } else if (nextStyle !== EXTENDED_BOOKLET_STYLES.WIRE_O && bookletBinding === 'top') {
+                        setBookletBinding('left');
+                      }
+                    }}
                     className="bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs font-semibold text-slate-800"
                   >
-                    <option value="saddleStitch">Bấm kim giữa</option>
-                    <option value="perfectBound">Đóng keo gáy</option>
-                    <option value="wireO">Gáy xoắn (Wire-O)</option>
-                    <option value="zine8">Zine 8 trang</option>
+                    <option value={EXTENDED_BOOKLET_STYLES.SADDLE_STITCH}>Bấm kim giữa</option>
+                    <option value={EXTENDED_BOOKLET_STYLES.PERFECT_BOUND}>Đóng keo gáy</option>
+                    <option value={EXTENDED_BOOKLET_STYLES.WIRE_O}>Gáy xoắn (Wire-O)</option>
+                    <option value={EXTENDED_BOOKLET_STYLES.BROCHURE}>Tờ gấp (Brochure)</option>
+                    <option value={EXTENDED_BOOKLET_STYLES.ZINE_8}>Zine 8 trang</option>
                   </select>
                   <select
                     value={bookletBinding}
                     onChange={(e) => setBookletBinding(e.target.value)}
-                    disabled={bookletStyle === 'wireO' || bookletStyle === 'zine8'}
+                    disabled={bookletStyle === EXTENDED_BOOKLET_STYLES.ZINE_8 || bookletStyle === EXTENDED_BOOKLET_STYLES.BROCHURE}
                     className="bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs disabled:bg-slate-50 disabled:text-slate-400"
                   >
-                    <option value="left">Mở Trái</option>
-                    <option value="right">Mở Phải</option>
+                    {bookletStyle === EXTENDED_BOOKLET_STYLES.WIRE_O ? (
+                      <>
+                        <option value="left">Gáy trái</option>
+                        <option value="top">Gáy trên (Lịch)</option>
+                      </>
+                    ) : (
+                      <>
+                        <option value="left">Mở Trái</option>
+                        <option value="right">Mở Phải</option>
+                      </>
+                    )}
                   </select>
                 </div>
+
+                {bookletStyle === EXTENDED_BOOKLET_STYLES.BROCHURE && (
+                  <div className="flex flex-col gap-1.5 bg-[#F8FAFC] p-2.5 rounded-lg border border-[#E2E8F0]">
+                    <label className="text-[11px] font-semibold text-[#17212F]">Kiểu gấp tờ gấp (Brochure):</label>
+                    <select
+                      value={brochureFoldType}
+                      onChange={(e) => setBrochureFoldType(e.target.value)}
+                      className="bg-white border border-[#CBD5E1] rounded-md px-2 py-1.5 text-xs font-semibold text-[#17212F]"
+                    >
+                      <option value={BROCHURE_FOLD_TYPES.BIFOLD}>Gấp 2</option>
+                      <option value={BROCHURE_FOLD_TYPES.TRIFOLD_C}>Gấp 3 kiểu C</option>
+                      <option value={BROCHURE_FOLD_TYPES.TRIFOLD_Z}>Gấp 3 kiểu Z</option>
+                      <option value={BROCHURE_FOLD_TYPES.GATEFOLD}>Gấp cửa sổ / Gatefold</option>
+                    </select>
+                    {(brochureFoldType === BROCHURE_FOLD_TYPES.TRIFOLD_C ||
+                      brochureFoldType === BROCHURE_FOLD_TYPES.GATEFOLD) && (
+                      <div className="text-[10px] text-[#064E3B] bg-[#DDF5EC]/60 border border-[#087F5B]/25 rounded px-2 py-1">
+                        Tự động bù -2mm cánh gấp trong để gấp không bị cấn giấy.
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {duplexFlipGuide && (
+                  <div
+                    data-testid="duplex-flip-instruction"
+                    className="flex flex-col gap-0.5 bg-[#EFF6FF] border border-[#BFDBFE] rounded-lg px-2.5 py-2 text-[11px] text-[#1E3A8A]"
+                  >
+                    <div className="font-bold flex items-center gap-1.5">
+                      <span>{duplexFlipGuide.icon === 'flipLong' ? '↕' : duplexFlipGuide.icon === 'simplex' ? '📄' : '↔'}</span>
+                      <span>Hướng dẫn lật giấy in 2 mặt: {duplexFlipGuide.titleVi}</span>
+                    </div>
+                    {duplexFlipGuide.detailVi && (
+                      <div className="text-[10.5px] text-[#1E40AF]/90 leading-snug">
+                        {duplexFlipGuide.detailVi}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {bookletStyle === 'perfectBound' && (() => {
                   const sigInfo = computeSmythSewnSignatures(Math.max(4, pdfPages.length), pagesPerSignature);
@@ -3962,6 +5008,15 @@ export default function PdfEditor() {
                       >
                         <PkIcon name="book" className="w-3.5 h-3.5 text-[#087F5B]" />
                         <span>Xuất riêng Spread Bìa (4 đường cấn)</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={handleDownloadBlankCoverTemplate}
+                        className="w-full py-1.5 px-2.5 rounded-md bg-[#F8FAFC] hover:bg-[#E2E8F0]/70 border border-[#CBD5E1] text-[#17212F] text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 transition-colors"
+                      >
+                        <PkIcon name="download" className="w-3.5 h-3.5 text-[#087F5B]" />
+                        <span>Tải khung bìa có gáy (PDF)</span>
                       </button>
                     </div>
                   );
@@ -4152,6 +5207,11 @@ export default function PdfEditor() {
                             <strong>{v1PlanState.summary.physicalSheets}</strong> tờ ({v1PlanState.summary.totalSheets}{' '}
                             khuôn) · Xoay <strong>{v1PlanState.summary.rotationDeg}°</strong>
                           </div>
+                          {(v1PlanState.yieldSummary?.readout || v1PlanState.summary?.yieldReadout) && (
+                            <div className="font-bold text-[#064E3B] bg-white/90 rounded-lg border border-emerald-200 px-2 py-1 text-[10px]">
+                              {v1PlanState.yieldSummary?.readout || v1PlanState.summary?.yieldReadout}
+                            </div>
+                          )}
                           {v1PlanState.wasteMetrics && (
                             <div className="grid grid-cols-2 gap-1 bg-white/80 rounded-lg border border-emerald-200/80 px-2 py-1 font-mono text-[9.5px]">
                               <span>
@@ -4288,6 +5348,21 @@ export default function PdfEditor() {
                             <PkIcon name="layers" className="w-3.5 h-3.5 shrink-0" />
                             <span className="truncate">Xuất File AI phân lớp (.ai)</span>
                           </button>
+                          <button
+                            type="button"
+                            data-testid="export-ai-cut-only-btn"
+                            onClick={() => handleDownload('ai_cut_only')}
+                            disabled={loading || !v1PlanState?.supported || !v1PlanState?.checkpoint}
+                            title="Xuất file .ai chỉ gồm lớp Boong định vị + Khuôn bế (0 artwork, 0 khung Vung In)"
+                            className={`w-full h-9 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                              loading || !v1PlanState?.supported || !v1PlanState?.checkpoint
+                                ? 'bg-[#E2E8F0] text-[#94A3B8] cursor-not-allowed'
+                                : 'bg-[#7C3AED] hover:bg-[#6D28D9] text-white shadow-xs'
+                            }`}
+                          >
+                            <PkIcon name="scissors" className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">Xuất File Cắt sạch (.ai — chỉ Boong + Khuôn bế)</span>
+                          </button>
                           {Array.isArray(v1LastExport?.aiDownloadLinks) && v1LastExport.aiDownloadLinks.length > 0 && (
                             <div className="rounded-lg border border-indigo-200 bg-indigo-50/70 p-2 flex flex-col gap-1.5 text-[10px]">
                               <div className="font-bold text-indigo-900">
@@ -4417,6 +5492,50 @@ export default function PdfEditor() {
                       <span>{loading ? 'Đang xuất Vector PDF...' : 'Xuất PDF Bình Bài (CMYK)'}</span>
                     </button>
                   )}
+
+                  {/* Phase 1: Raster PNG/JPG Export (150 / 300 / 600 DPI) */}
+                  <div className="rounded-lg border border-slate-200 bg-slate-50/90 p-2 flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between text-[10px] font-extrabold text-slate-700">
+                      <span>🖼️ Xuất ảnh PNG/JPG</span>
+                      <span className="font-mono text-slate-500">{rasterDpi} DPI</span>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <select
+                        value={rasterFormat}
+                        onChange={(e) => setRasterFormat(e.target.value)}
+                        className="bg-white border border-slate-200 rounded px-1.5 py-1 text-[10.5px] font-bold text-slate-800"
+                      >
+                        <option value="png">PNG</option>
+                        <option value="jpg">JPG</option>
+                      </select>
+                      <select
+                        value={rasterDpi}
+                        onChange={(e) => setRasterDpi(Number(e.target.value))}
+                        className="bg-white border border-slate-200 rounded px-1.5 py-1 text-[10.5px] font-mono font-bold text-slate-800"
+                      >
+                        {RASTER_DPI_OPTIONS.map((dpiOpt) => (
+                          <option key={dpiOpt} value={dpiOpt}>
+                            {dpiOpt} DPI
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={handleExportRaster}
+                        disabled={
+                          loading ||
+                          rasterExporting ||
+                          (isV1StickerActive ? !v1PlanState?.supported || !v1PlanState?.checkpoint : sourceFiles.length === 0)
+                        }
+                        className="flex-1 py-1 px-2 rounded bg-slate-800 hover:bg-slate-900 text-white text-[10.5px] font-bold cursor-pointer disabled:opacity-40 truncate"
+                      >
+                        {rasterExporting ? 'Đang xuất...' : `Xuất ${rasterFormat.toUpperCase()}`}
+                      </button>
+                    </div>
+                    {rasterStatusNote && (
+                      <div className="text-[9.5px] text-slate-600 leading-snug">{rasterStatusNote}</div>
+                    )}
+                  </div>
                 </div>
                 </div>
               </aside>

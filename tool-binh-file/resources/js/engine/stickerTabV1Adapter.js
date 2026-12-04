@@ -43,8 +43,10 @@ import {
 import {
   ROTATION_MODES,
   CLUSTER_MODES,
+  SPARE_STRATEGIES,
   generateSmartImpositionOptions,
   computeImpositionMetrics,
+  formatVietnameseYieldSummary,
 } from './smartImpositionPlanner.js';
 
 const EXTRA_V1_PAPER_SIZES = {
@@ -272,6 +274,10 @@ export function buildPreviewPlanFromH2Batch(
     showSlugLine = true,
     stickerTrimMarks = 'none',
     showPaperGuides = false,
+    requestedTotal = null,
+    spareStickers = 0,
+    marginsMm = null,
+    fillSpareSlots = false,
   } = {}
 ) {
   const imp = batchPlan.impositionPlan;
@@ -463,6 +469,137 @@ export function buildPreviewPlanFromH2Batch(
     : 0;
   const utilizationPct = sheetW * sheetH > 0 ? Math.min(100, Math.round((usedArea / (sheetW * sheetH)) * 1000) / 10) : 0;
 
+  const resolvedRequested =
+    Number.isFinite(Number(requestedTotal)) && Number(requestedTotal) > 0
+      ? Math.round(Number(requestedTotal))
+      : totalProducedStickers;
+  const resolvedSpare = Math.max(
+    0,
+    Number.isFinite(Number(spareStickers)) ? Math.round(Number(spareStickers)) : totalProducedStickers - resolvedRequested
+  );
+
+  // Restore print-shop Job Checks (Phase 1)
+  const jobChecks = [];
+
+  // 1. Mixed SKU size variance (>20% in N-Up on any sheet)
+  let maxSizeVariancePct = 0;
+  let mixedVarianceSheetNum = null;
+  for (const sh of sheets) {
+    if (!sh.placements || sh.placements.length < 2) continue;
+    let minW = Infinity;
+    let maxW = 0;
+    let minH = Infinity;
+    let maxH = 0;
+    for (const pl of sh.placements) {
+      const w = Number(pl.trimW) || 0;
+      const h = Number(pl.trimH) || 0;
+      if (w > 0) {
+        if (w < minW) minW = w;
+        if (w > maxW) maxW = w;
+      }
+      if (h > 0) {
+        if (h < minH) minH = h;
+        if (h > maxH) maxH = h;
+      }
+    }
+    const varW = minW > 0 && Number.isFinite(minW) ? ((maxW - minW) / minW) * 100 : 0;
+    const varH = minH > 0 && Number.isFinite(minH) ? ((maxH - minH) / minH) * 100 : 0;
+    const varMax = Math.max(varW, varH);
+    if (varMax > maxSizeVariancePct) {
+      maxSizeVariancePct = varMax;
+      mixedVarianceSheetNum = sh.sheetNumber;
+    }
+  }
+  if (maxSizeVariancePct > 20) {
+    jobChecks.push({
+      id: 'mixed_sku_size_variance',
+      level: 'warn',
+      title: `Chênh lệch kích thước mẫu trong N-Up (${Math.round(maxSizeVariancePct)}%)`,
+      detail: `Tờ #${mixedVarianceSheetNum} ghép các mẫu lệch kích thước >20%, gây hao giấy. Nên bật "Chia cụm theo Mẫu" hoặc chọn phương án S&R.`,
+    });
+  }
+
+  // 2. Low bleed (<1mm) check across jobs
+  let minBleedMm = Infinity;
+  for (const j of jobs || []) {
+    const b = Number(j?.bleedConfig?.bleedOffsetMm ?? 0);
+    if (Number.isFinite(b) && b < minBleedMm) minBleedMm = b;
+  }
+  if (Number.isFinite(minBleedMm) && minBleedMm < 1) {
+    jobChecks.push({
+      id: 'low_bleed',
+      level: 'warn',
+      title: `Tràn lề (Bleed) thấp (${minBleedMm.toFixed(1)}mm < 1mm)`,
+      detail: 'Nên đặt tràn viền tối thiểu 1.0–2.0mm tại bước Tràn viền & Đường bế để tránh lộ viền trắng khi bế.',
+    });
+  }
+
+  // 3. High spare overrun warning (or spare-label summary)
+  if (resolvedRequested > 0 && resolvedSpare > 0) {
+    const overrunPct = Math.round((resolvedSpare / resolvedRequested) * 100);
+    if (overrunPct >= 25 || (resolvedSpare >= 20 && overrunPct >= 15)) {
+      jobChecks.push({
+        id: 'high_spare_overrun',
+        level: 'warn',
+        title: `Nhãn dự phòng / dư cao (+${resolvedSpare} tem, +${overrunPct}%)`,
+        detail: `${formatVietnameseYieldSummary({ requestedTotal: resolvedRequested, producedTotal: totalProducedStickers, spareStickers: resolvedSpare })}. Kiểm tra lại số lượng đặt hoặc phương án ghép N-Up.`,
+      });
+    } else if (fillSpareSlots) {
+      jobChecks.push({
+        id: 'spare_labels_filled',
+        level: 'ok',
+        title: `Đã lấp chỗ trống (+${resolvedSpare} nhãn dự phòng)`,
+        detail: formatVietnameseYieldSummary({
+          requestedTotal: resolvedRequested,
+          producedTotal: totalProducedStickers,
+          spareStickers: resolvedSpare,
+        }),
+      });
+    }
+  }
+
+  // 4. Tight sheet margin / edge clearance warning
+  let minEdgeClearanceMm = Infinity;
+  for (const sh of sheets) {
+    for (const pl of sh.placements || []) {
+      const cL = Number(pl.x) || 0;
+      const cT = Number(pl.y) || 0;
+      const cR = sh.widthMm - (cL + (Number(pl.trimW) || 0));
+      const cB = sh.heightMm - (cT + (Number(pl.trimH) || 0));
+      const m = Math.min(cL, cT, cR, cB);
+      if (m < minEdgeClearanceMm) minEdgeClearanceMm = m;
+    }
+  }
+  const hasMarks = Boolean(imp.productionProfile?.includeMarksInCut && pontType !== 'none');
+  const minConfiguredMargin = marginsMm
+    ? Math.min(
+        Number(marginsMm.top) || 0,
+        Number(marginsMm.right) || 0,
+        Number(marginsMm.bottom) || 0,
+        Number(marginsMm.left) || 0
+      )
+    : null;
+  if (
+    (Number.isFinite(minEdgeClearanceMm) && minEdgeClearanceMm < 5) ||
+    (hasMarks && minConfiguredMargin !== null && minConfiguredMargin < 10)
+  ) {
+    jobChecks.push({
+      id: 'tight_sheet_margin',
+      level: 'warn',
+      title: 'Lề tờ in sát mép / sát vùng boong bế',
+      detail: `Khoảng cách tối thiểu tới mép giấy là ${Number.isFinite(minEdgeClearanceMm) ? minEdgeClearanceMm.toFixed(1) : '0.0'}mm. Nên giữ lề ≥10mm khi có boong để máy bế đọc ổn định.`,
+    });
+  }
+
+  if (jobChecks.length === 0 && totalPlacements > 0) {
+    jobChecks.push({
+      id: 'v1_preflight_ok',
+      level: 'ok',
+      title: 'Đạt chuẩn sản xuất PrintKit V1',
+      detail: `${totalPhysicalSheets} tờ in · ${totalProducedStickers} tem · Hiệu suất ${utilizationPct}%.`,
+    });
+  }
+
   return {
     mode: 'sticker',
     isV1Authoritative: true,
@@ -472,7 +609,7 @@ export function buildPreviewPlanFromH2Batch(
     sheets,
     totalSheets: imp.sheets.length,
     totalPlacements,
-    jobChecks: [],
+    jobChecks,
     summary: {
       itemsPerSheet,
       primaryCount: itemsPerSheet,
@@ -480,7 +617,10 @@ export function buildPreviewPlanFromH2Batch(
       utilizationPct,
       ratioSheetsNeeded: totalPhysicalSheets,
       totalPlacedItems: totalProducedStickers,
-      totalNeededItems: totalProducedStickers,
+      totalNeededItems: resolvedRequested,
+      requestedQuantity: resolvedRequested,
+      producedQuantity: totalProducedStickers,
+      spareQuantity: resolvedSpare,
       physicalSheets: totalPhysicalSheets,
       trimW,
       trimH,
@@ -682,6 +822,8 @@ export async function buildV1StickerTabPlan({
   runCount = 1,
   runCountByPage = null,
   quantityByPage = null,
+  fillSpareSlots = undefined,
+  spareStrategy = undefined,
   resourceStore = null,
   pipelineCache = null,
 } = {}) {
@@ -757,6 +899,8 @@ export async function buildV1StickerTabPlan({
     (stickerLayout === 'simple' ? ROTATION_MODES.NONE : ROTATION_MODES.ROT_90_180);
   const smartClusterMode = config.smartClusterMode || CLUSTER_MODES.NONE;
   const selectedImpositionOptionId = config.selectedImpositionOptionId || null;
+  const resolvedFillSpareSlots = Boolean(fillSpareSlots ?? config?.fillSpareSlots ?? false);
+  const resolvedSpareStrategy = spareStrategy || config?.spareStrategy || SPARE_STRATEGIES.BALANCED;
   const orderIdByPage = config.orderIdByPage || null;
   const stickerTrimMarks = config.stickerTrimMarks || 'none';
   const showPaperGuides = Boolean(config.showPaperGuides);
@@ -784,6 +928,7 @@ export async function buildV1StickerTabPlan({
     `rotm=${allowRotationMode}`,
     `scm=${smartClusterMode}`,
     `opt=${selectedImpositionOptionId || ''}`,
+    `fsp=${resolvedFillSpareSlots ? 1 : 0}:${resolvedSpareStrategy}`,
     `tm=${stickerTrimMarks}`,
     `pg=${showPaperGuides ? 1 : 0}`,
     `slug=${showSlugLine ? 1 : 0}`,
@@ -925,6 +1070,8 @@ export async function buildV1StickerTabPlan({
     clusterMode: smartClusterMode,
     autoFillSheet,
     defaultRunCount: safeRunCount,
+    fillSpareSlots: resolvedFillSpareSlots,
+    spareStrategy: resolvedSpareStrategy,
   });
 
   const activeSmartOption =
@@ -1077,6 +1224,42 @@ export async function buildV1StickerTabPlan({
     }
     if (currentChunk.length > 0) chunks.push(currentChunk);
 
+    // Phase 1 Spare-Label Filler for sequential multi-SKU N-Up path (no extra sheet added)
+    if (resolvedFillSpareSlots && chunks.length > 0 && skuRequests.length > 0) {
+      const lastChunk = chunks[chunks.length - 1];
+      const usedSlots = lastChunk.reduce((sum, c) => sum + (Number(c.copiesPerRun) || 0), 0);
+      const emptySlots = cap - usedSlots;
+      if (emptySlots > 0) {
+        const addSpareToChunk = (jobId, delta) => {
+          if (delta <= 0) return;
+          const existing = lastChunk.find((c) => c.jobId === jobId);
+          if (existing) {
+            existing.copiesPerRun += delta;
+          } else {
+            lastChunk.push({ jobId, copiesPerRun: delta });
+          }
+          totalPlacedByJobId.set(jobId, (totalPlacedByJobId.get(jobId) || 0) + delta);
+        };
+
+        if (resolvedSpareStrategy === SPARE_STRATEGIES.PRIORITY_SKU) {
+          let bestReq = skuRequests[0];
+          for (let i = 1; i < skuRequests.length; i++) {
+            if (skuRequests[i].qty > bestReq.qty) bestReq = skuRequests[i];
+          }
+          addSpareToChunk(bestReq.entry.pageJobs[0].jobId, emptySlots);
+        } else {
+          const baseAdd = Math.floor(emptySlots / skuRequests.length);
+          const extraAdd = emptySlots % skuRequests.length;
+          for (let i = 0; i < skuRequests.length; i++) {
+            const delta = baseAdd + (i < extraAdd ? 1 : 0);
+            if (delta > 0) {
+              addSpareToChunk(skuRequests[i].entry.pageJobs[0].jobId, delta);
+            }
+          }
+        }
+      }
+    }
+
     for (const entry of pageEntries) {
       const baseJob = entry.pageJobs[0];
       const totalQty = totalPlacedByJobId.get(baseJob.jobId) || 1;
@@ -1176,7 +1359,7 @@ export async function buildV1StickerTabPlan({
         const cap = columns * rows;
         if (Number.isFinite(Number(rawPageQty)) && Number(rawPageQty) >= 1) {
           const reqQty = Math.round(Number(rawPageQty));
-          if (!autoFillSheet && reqQty < cap) {
+          if (!autoFillSheet && !resolvedFillSpareSlots && reqQty < cap) {
             placedPerSheet = reqQty;
             tplRunCount = 1;
           } else {
@@ -1247,6 +1430,38 @@ export async function buildV1StickerTabPlan({
     allowWarnings: true,
   });
 
+  // Compute exact Phase 4 waste & utilization metrics on the active authoritative BatchPlan
+  const activeBlueprintsForMetrics = checkpoint.batchPlan.impositionPlan.sheets.map((sh) => {
+    const rc = Math.max(1, Number(checkpoint.batchPlan.productionOrderManifest?.runCountsByTemplateId?.[sh.templateId]) || 1);
+    const byJob = new Map();
+    for (const pl of sh.placements) {
+      const cur = byJob.get(pl.jobId) || {
+        id: pl.jobId,
+        jobId: pl.jobId,
+        widthMm: pl.targetSizeMm?.w || 0,
+        heightMm: pl.targetSizeMm?.h || 0,
+        copiesPerRun: 0,
+      };
+      cur.copiesPerRun += 1;
+      byJob.set(pl.jobId, cur);
+    }
+    return { runCount: rc, items: Array.from(byJob.values()) };
+  });
+  const totalRequestedForMetrics = smartPlannerItems.reduce((sum, it) => {
+    if (it.isMultiDistinct) return sum + (it.contourCount || 1) * Math.max(1, it.runCount || 1);
+    if (Number.isFinite(Number(it.quantity)) && Number(it.quantity) >= 1) {
+      return sum + Math.round(Number(it.quantity));
+    }
+    return sum;
+  }, 0);
+  const wasteMetrics = computeImpositionMetrics({
+    sheetWidthMm,
+    sheetHeightMm,
+    blueprints: activeBlueprintsForMetrics,
+    totalRequestedStickers: totalRequestedForMetrics,
+    items: smartPlannerItems,
+  });
+
   const previewPlan = buildPreviewPlanFromH2Batch(checkpoint.batchPlan, allJobs, {
     pontType,
     machineProfileId,
@@ -1256,6 +1471,10 @@ export async function buildV1StickerTabPlan({
     showSlugLine,
     stickerTrimMarks,
     showPaperGuides,
+    requestedTotal: wasteMetrics.requestedTotal,
+    spareStickers: wasteMetrics.spareStickers,
+    marginsMm,
+    fillSpareSlots: resolvedFillSpareSlots,
   });
 
   // Attach cluster metadata onto preview sheets so Pair Thumbnails & Overlay Inspector display cluster tags
@@ -1268,33 +1487,6 @@ export async function buildV1StickerTabPlan({
       previewPlan.sheets[sIdx].packType = cm.packType;
     }
   }
-
-  // Compute exact Phase 4 waste & utilization metrics on the active authoritative BatchPlan
-  const activeBlueprintsForMetrics = checkpoint.batchPlan.impositionPlan.sheets.map((sh) => {
-    const rc = Math.max(1, Number(checkpoint.batchPlan.productionOrderManifest?.runCountsByTemplateId?.[sh.templateId]) || 1);
-    const byJob = new Map();
-    for (const pl of sh.placements) {
-      const cur = byJob.get(pl.jobId) || {
-        id: pl.jobId,
-        widthMm: pl.targetSizeMm?.w || 0,
-        heightMm: pl.targetSizeMm?.h || 0,
-        copiesPerRun: 0,
-      };
-      cur.copiesPerRun += 1;
-      byJob.set(pl.jobId, cur);
-    }
-    return { runCount: rc, items: Array.from(byJob.values()) };
-  });
-  const totalRequestedForMetrics = smartPlannerItems.reduce((sum, it) => {
-    if (it.isMultiDistinct) return sum + (it.contourCount || 1) * Math.max(1, it.runCount || 1);
-    return sum + Math.max(1, it.quantity || 1);
-  }, 0);
-  const wasteMetrics = computeImpositionMetrics({
-    sheetWidthMm,
-    sheetHeightMm,
-    blueprints: activeBlueprintsForMetrics,
-    totalRequestedStickers: totalRequestedForMetrics,
-  });
 
   const tLayoutEnd = typeof performance !== 'undefined' ? performance.now() : Date.now();
   cache.recordLayoutDurationMs(tLayoutEnd - tLayoutStart);
@@ -1340,10 +1532,22 @@ export async function buildV1StickerTabPlan({
     stickerLayout,
     allowRotationMode,
     smartClusterMode,
+    fillSpareSlots: resolvedFillSpareSlots,
+    spareStrategy: resolvedSpareStrategy,
     selectedOptionId: resolvedSelectedOptionId,
     smartOptions: smartPlanResult.options,
     clusters: activeSmartOption?.clusters || smartPlanResult.clusters || [],
     wasteMetrics,
+    yieldSummary: {
+      requestedQuantity: wasteMetrics.requestedTotal,
+      producedQuantity: wasteMetrics.producedTotal,
+      spareQuantity: wasteMetrics.spareStickers,
+      requestedTotal: wasteMetrics.requestedTotal,
+      producedTotal: wasteMetrics.producedTotal,
+      spareStickers: wasteMetrics.spareStickers,
+      readout: wasteMetrics.yieldReadout,
+      skuYields: wasteMetrics.skuYields,
+    },
     overlayBySheet,
     previewParitySignature: null,
     stickerTrimMarks,
@@ -1366,6 +1570,12 @@ export async function buildV1StickerTabPlan({
       totalSheets: previewPlan.totalSheets,
       physicalSheets: totalPhysicalSheets,
       totalStickers: totalProducedStickers,
+      requestedQuantity: wasteMetrics.requestedTotal,
+      producedQuantity: wasteMetrics.producedTotal,
+      spareQuantity: wasteMetrics.spareStickers,
+      yieldReadout: wasteMetrics.yieldReadout,
+      fillSpareSlots: resolvedFillSpareSlots,
+      spareStrategy: resolvedSpareStrategy,
       utilizationPct: wasteMetrics.utilizationPct,
       wastePct: wasteMetrics.wastePct,
       wasteAreaCm2: wasteMetrics.wasteAreaCm2,

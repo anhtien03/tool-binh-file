@@ -1,19 +1,34 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
+import { PDFDocument, degrees, rgb } from 'pdf-lib';
 import { MM_TO_PT, PAPER_SIZES } from '../engine/impositionEngine';
-import { encodeBarcode1D, encodeQrMatrix, parseTabularData } from '../engine/vdpEngine';
+import {
+  DEFAULT_PDF_FONT_KEY,
+  PDF_FONT_CATALOG,
+  buildPdfFontFaceCss,
+  embedVietnameseFont,
+  getPdfFontMeta,
+  normalizeVietnamesePdfText,
+} from '../engine/pdfFontRegistry';
+import {
+  QR_QUIET_ZONE_MODULES,
+  encodeBarcode1D,
+  encodeQrMatrix,
+  parseExcelFile,
+  parseTabularData,
+  renderVdpTemplate,
+} from '../engine/vdpEngine';
 import { useDragPan } from '../hooks/useDragPan';
 import { PkIcon } from './PrintKitUI';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 const SAMPLE_CSV = `MaThe,HoTen,ChucVu,LinkQR
-PK-001,Nguyen Van An,Truong phong In,https://printkit.vn/id/PK-001
-PK-002,Tran Thi Binh,Thiet ke Che ban,https://printkit.vn/id/PK-002
-PK-003,Le Hoang Minh,Ky thuat may be,https://printkit.vn/id/PK-003
-PK-004,Pham Quoc Cuong,Dieu hanh san xuat,https://printkit.vn/id/PK-004`;
+PK-001,Nguyễn Văn Ấn,Trưởng phòng Chế bản,https://printkit.vn/id/PK-001
+PK-002,Trần Thị Bình,Thiết kế Đồ họa,https://printkit.vn/id/PK-002
+PK-003,Lê Hoàng Minh,Kỹ thuật Máy bế,https://printkit.vn/id/PK-003
+PK-004,Phạm Quốc Cường,Điều hành Sản xuất,https://printkit.vn/id/PK-004`;
 
 function hexToPdfRgb(hex) {
   const clean = String(hex || '#dc2626').replace('#', '');
@@ -21,15 +36,6 @@ function hexToPdfRgb(hex) {
   const g = parseInt(clean.slice(2, 4) || '26', 16) / 255;
   const b = parseInt(clean.slice(4, 6) || '26', 16) / 255;
   return rgb(r, g, b);
-}
-
-// Strip Vietnamese accents for StandardFonts.Helvetica safety in pdf-lib
-function toAsciiSafe(str) {
-  return String(str || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/đ/g, 'd')
-    .replace(/Đ/g, 'D');
 }
 
 export default function PrepressToolsStudio({
@@ -60,6 +66,7 @@ export default function PrepressToolsStudio({
   const [numSuffix, setNumSuffix] = useState('');
   const [numStep, setNumStep] = useState(1);
   const [numFontPt, setNumFontPt] = useState(14);
+  const [numFontKey, setNumFontKey] = useState(DEFAULT_PDF_FONT_KEY);
   const [numColor, setNumColor] = useState('#dc2626');
   const [numRotate, setNumRotate] = useState(0);
   const [numXmm, setNumXmm] = useState(15);
@@ -74,11 +81,16 @@ export default function PrepressToolsStudio({
 
   // 2. VDP state
   const [vdpRawText, setVdpRawText] = useState(SAMPLE_CSV);
+  const [vdpImportedData, setVdpImportedData] = useState(null); // { fileName, headers, rows } | null
   const [vdpPreviewRow, setVdpPreviewRow] = useState(0);
+  const [vdpFontKey, setVdpFontKey] = useState(DEFAULT_PDF_FONT_KEY);
+  const [vdpCutAndStack, setVdpCutAndStack] = useState(false);
+  const [vdpSheetKey, setVdpSheetKey] = useState('D330x480');
+  const [vdpGutterMm, setVdpGutterMm] = useState(2);
   const [vdpFields, setVdpFields] = useState([
-    { id: 'f1', type: 'text', col: 'HoTen', xMm: 18, yMm: 22, fontSizePt: 13, color: '#17212F', qrSizeMm: 18 },
-    { id: 'f2', type: 'text', col: 'MaThe', xMm: 18, yMm: 30, fontSizePt: 10, color: '#087F5B', qrSizeMm: 18 },
-    { id: 'f3', type: 'qr', col: 'LinkQR', xMm: 62, yMm: 14, fontSizePt: 11, color: '#17212F', qrSizeMm: 18 },
+    { id: 'f1', type: 'text', col: 'HoTen', template: '', xMm: 18, yMm: 22, fontSizePt: 13, color: '#17212F', qrSizeMm: 18 },
+    { id: 'f2', type: 'text', col: 'MaThe', template: '', xMm: 18, yMm: 30, fontSizePt: 10, color: '#087F5B', qrSizeMm: 18 },
+    { id: 'f3', type: 'qr', col: 'LinkQR', template: '', xMm: 62, yMm: 14, fontSizePt: 11, color: '#17212F', qrSizeMm: 18 },
   ]);
   const [activeVdpFieldId, setActiveVdpFieldId] = useState('f1');
 
@@ -100,7 +112,65 @@ export default function PrepressToolsStudio({
 
   const canvasPreviewRef = useRef(null);
 
-  const parsedVdp = useMemo(() => parseTabularData(vdpRawText), [vdpRawText]);
+  const parsedVdp = useMemo(
+    () => (vdpImportedData ? { headers: vdpImportedData.headers, rows: vdpImportedData.rows } : parseTabularData(vdpRawText)),
+    [vdpImportedData, vdpRawText]
+  );
+  const numFontMeta = useMemo(() => getPdfFontMeta(numFontKey), [numFontKey]);
+  const vdpFontMeta = useMemo(() => getPdfFontMeta(vdpFontKey), [vdpFontKey]);
+
+  const resolveVdpFieldValue = (field, row, rowIndex) => {
+    const tpl = String(field.template || '').trim();
+    if (tpl) {
+      return renderVdpTemplate(tpl, row, rowIndex, { start: 1, step: 1, pad: 0 });
+    }
+    return field.col ? renderVdpTemplate(`{{${field.col}}}`, row, rowIndex, { start: 1, step: 1, pad: 0 }) : '';
+  };
+
+  const handleVdpDataFileUpload = async (file) => {
+    if (!file) return;
+    setError(null);
+    try {
+      const isExcel =
+        /\.xlsx$/i.test(file.name) ||
+        file.type === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+      if (isExcel) {
+        const parsed = await parseExcelFile(file);
+        if (parsed.headers.length === 0) {
+          setError('File Excel không có dữ liệu hợp lệ ở sheet đầu tiên.');
+          return;
+        }
+        setVdpImportedData({ fileName: file.name, ...parsed });
+        setVdpPreviewRow(0);
+        setVdpFields((prev) =>
+          prev.map((f, idx) =>
+            parsed.headers.includes(f.col)
+              ? f
+              : { ...f, col: parsed.headers[Math.min(idx, parsed.headers.length - 1)] || '' }
+          )
+        );
+      } else {
+        setVdpImportedData(null);
+        setVdpRawText(await file.text());
+        setVdpPreviewRow(0);
+      }
+    } catch (e) {
+      console.error(e);
+      setError('Không thể đọc file dữ liệu VDP (.xlsx / .csv).');
+    }
+  };
+
+  // Inject @font-face declarations for bundled Vietnamese TTF fonts so live preview matches exported PDF (WYSIWYG)
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const styleId = 'printkit-pdf-fonts-css';
+    if (!document.getElementById(styleId)) {
+      const styleEl = document.createElement('style');
+      styleEl.id = styleId;
+      styleEl.textContent = buildPdfFontFaceCss();
+      document.head.appendChild(styleEl);
+    }
+  }, []);
 
   const handleUpload = async (file, notifyParent = true) => {
     if (!file) return;
@@ -313,7 +383,7 @@ export default function PrepressToolsStudio({
     }
 
     if (showText && font) {
-      const label = toAsciiSafe(bc.text);
+      const label = normalizeVietnamesePdfText(bc.text);
       const txtW = font.widthOfTextAtSize(label, textHpt);
       pg.drawText(label, {
         x: xPt + Math.max(qzPt, (wPt - txtW) / 2),
@@ -333,7 +403,7 @@ export default function PrepressToolsStudio({
     try {
       const srcDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
       const outDoc = await PDFDocument.create();
-      const font = await outDoc.embedFont(StandardFonts.HelveticaBold);
+      const font = await embedVietnameseFont(outDoc, numFontKey);
       const step = Math.max(1, parseInt(numStep, 10) || 1);
       const start = parseInt(numStart, 10) || 1;
       const end = Math.max(start, parseInt(numEnd, 10) || start);
@@ -378,7 +448,7 @@ export default function PrepressToolsStudio({
               const py = oyTop - (r + 1) * sh - r * gapPt;
               sheetPage.drawPage(embedded0, { x: px, y: py, width: sw, height: sh });
 
-              const txt = toAsciiSafe(formatNumberStr(numbers[itemIdx]));
+              const txt = normalizeVietnamesePdfText(formatNumberStr(numbers[itemIdx]));
               if (numBarcodeSymbology !== 'none') {
                 drawBarcodeOnPdfPage(
                   sheetPage,
@@ -411,7 +481,7 @@ export default function PrepressToolsStudio({
         for (let i = 0; i < numbers.length; i++) {
           const pg = outDoc.addPage([sw, sh]);
           pg.drawPage(embedded0, { x: 0, y: 0, width: sw, height: sh });
-          const txt = toAsciiSafe(formatNumberStr(numbers[i]));
+          const txt = normalizeVietnamesePdfText(formatNumberStr(numbers[i]));
           if (numBarcodeSymbology !== 'none') {
             drawBarcodeOnPdfPage(
               pg,
@@ -464,56 +534,64 @@ export default function PrepressToolsStudio({
     }
   };
 
-  // Export VDP PDF (each CSV row = 1 customized PDF page with text + crisp vector QR)
+  // Helper to draw crisp vector QR Code with ISO 4-module quiet zone onto a pdf-lib page
+  const drawQrOnPdfPage = (pg, val, xPt, yTopPt, qrSizeMm, colorHex) => {
+    const mat = encodeQrMatrix(val);
+    const n = mat.length;
+    const qz = QR_QUIET_ZONE_MODULES;
+    const totalMods = n + qz * 2;
+    const qrPt = Math.max(6, Number(qrSizeMm) || 16) * MM_TO_PT;
+    const cell = qrPt / totalMods;
+    // ISO/IEC 18004 4-module white quiet-zone backing
+    pg.drawRectangle({
+      x: xPt,
+      y: yTopPt - qrPt,
+      width: qrPt,
+      height: qrPt,
+      color: rgb(1, 1, 1),
+    });
+    const qrColor = hexToPdfRgb(colorHex || '#17212F');
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) {
+        if (mat[r][c] === 1) {
+          pg.drawRectangle({
+            x: xPt + (c + qz) * cell,
+            y: yTopPt - (r + qz + 1) * cell,
+            width: cell + 0.05,
+            height: cell + 0.05,
+            color: qrColor,
+          });
+        }
+      }
+    }
+  };
+
+  // Export VDP PDF (Sequential pages OR Cut & Stack imposed sheets, chunked every 25 rows)
   const handleExportVdp = async (sendToImpose = false) => {
     if (!pdfBytes || parsedVdp.rows.length === 0) return;
+    const rowsToProcess = parsedVdp.rows.slice(0, 2000);
+    const totalRows = rowsToProcess.length;
+    const CHUNK_SIZE = 25;
+
     setLoading(true);
-    setProgressText(`Đang trộn ${parsedVdp.rows.length} dòng dữ liệu...`);
+    setProgressText(`Đang trộn 0/${totalRows} dòng dữ liệu...`);
     try {
       const srcDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
       const outDoc = await PDFDocument.create();
-      const font = await outDoc.embedFont(StandardFonts.HelveticaBold);
+      const font = await embedVietnameseFont(outDoc, vdpFontKey);
       const [srcPage0] = srcDoc.getPages();
       const { width: sw, height: sh } = srcPage0.getSize();
       const embedded0 = await outDoc.embedPage(srcPage0);
 
-      for (const row of parsedVdp.rows.slice(0, 2000)) {
-        const pg = outDoc.addPage([sw, sh]);
-        pg.drawPage(embedded0, { x: 0, y: 0, width: sw, height: sh });
-
+      const drawVdpRowFields = (pg, row, rowIndex, originX, originY) => {
         for (const f of vdpFields) {
-          const val = String(row[f.col] ?? '');
+          const val = resolveVdpFieldValue(f, row, rowIndex);
           if (!val) continue;
-          const xPt = f.xMm * MM_TO_PT;
-          const yTopPt = sh - f.yMm * MM_TO_PT;
+          const xPt = originX + f.xMm * MM_TO_PT;
+          const yTopPt = originY + sh - f.yMm * MM_TO_PT;
 
           if (f.type === 'qr') {
-            const mat = encodeQrMatrix(val);
-            const n = mat.length;
-            const qrPt = Math.max(6, Number(f.qrSizeMm) || 16) * MM_TO_PT;
-            const cell = qrPt / n;
-            // White quiet-zone backing
-            pg.drawRectangle({
-              x: xPt - cell,
-              y: yTopPt - qrPt - cell,
-              width: qrPt + cell * 2,
-              height: qrPt + cell * 2,
-              color: rgb(1, 1, 1),
-            });
-            const qrColor = hexToPdfRgb(f.color || '#17212F');
-            for (let r = 0; r < n; r++) {
-              for (let c = 0; c < n; c++) {
-                if (mat[r][c] === 1) {
-                  pg.drawRectangle({
-                    x: xPt + c * cell,
-                    y: yTopPt - (r + 1) * cell,
-                    width: cell + 0.05,
-                    height: cell + 0.05,
-                    color: qrColor,
-                  });
-                }
-              }
-            }
+            drawQrOnPdfPage(pg, val, xPt, yTopPt, f.qrSizeMm, f.color);
           } else if (f.type === 'barcode') {
             drawBarcodeOnPdfPage(
               pg,
@@ -528,7 +606,7 @@ export default function PrepressToolsStudio({
               font
             );
           } else {
-            pg.drawText(toAsciiSafe(val), {
+            pg.drawText(normalizeVietnamesePdfText(val), {
               x: xPt,
               y: yTopPt,
               size: Math.max(5, Number(f.fontSizePt) || 11),
@@ -537,11 +615,65 @@ export default function PrepressToolsStudio({
             });
           }
         }
+      };
+
+      if (vdpCutAndStack && !sendToImpose) {
+        // Cut & Stack imposition onto selected press sheet
+        const sheetInfo = PAPER_SIZES[vdpSheetKey] || PAPER_SIZES.D330x480;
+        const sheetWpt = sheetInfo.width * MM_TO_PT;
+        const sheetHpt = sheetInfo.height * MM_TO_PT;
+        const marginPt = 8 * MM_TO_PT;
+        const gapPt = Math.max(0, Number(vdpGutterMm) || 0) * MM_TO_PT;
+        const cols = Math.max(1, Math.floor((sheetWpt - 2 * marginPt + gapPt) / (sw + gapPt)));
+        const rows = Math.max(1, Math.floor((sheetHpt - 2 * marginPt + gapPt) / (sh + gapPt)));
+        const perSheet = cols * rows;
+        const numSheets = Math.ceil(totalRows / perSheet);
+
+        const blockW = cols * sw + (cols - 1) * gapPt;
+        const blockH = rows * sh + (rows - 1) * gapPt;
+        const ox = (sheetWpt - blockW) / 2;
+        const oyTop = (sheetHpt + blockH) / 2;
+
+        let processedCount = 0;
+        for (let s = 0; s < numSheets; s++) {
+          const sheetPage = outDoc.addPage([sheetWpt, sheetHpt]);
+          for (let r = 0; r < rows; r++) {
+            for (let c = 0; c < cols; c++) {
+              const slotIdx = r * cols + c;
+              // Cut & Stack index: slot k on sheet s gets index (slotIdx * numSheets + s)
+              const itemIdx = slotIdx * numSheets + s;
+              if (itemIdx >= totalRows) continue;
+
+              const px = ox + c * (sw + gapPt);
+              const py = oyTop - (r + 1) * sh - r * gapPt;
+              sheetPage.drawPage(embedded0, { x: px, y: py, width: sw, height: sh });
+              drawVdpRowFields(sheetPage, rowsToProcess[itemIdx], itemIdx, px, py);
+
+              processedCount++;
+              if (processedCount % CHUNK_SIZE === 0) {
+                setProgressText(`Đang trộn Cut & Stack... (${processedCount}/${totalRows} dòng)`);
+                await new Promise((resolve) => setTimeout(resolve, 0));
+              }
+            }
+          }
+        }
+      } else {
+        for (let i = 0; i < totalRows; i++) {
+          const pg = outDoc.addPage([sw, sh]);
+          pg.drawPage(embedded0, { x: 0, y: 0, width: sw, height: sh });
+          drawVdpRowFields(pg, rowsToProcess[i], i, 0, 0);
+
+          if ((i + 1) % CHUNK_SIZE === 0 && i + 1 < totalRows) {
+            setProgressText(`Đang trộn VDP... (${i + 1}/${totalRows} dòng)`);
+            await new Promise((resolve) => setTimeout(resolve, 0));
+          }
+        }
       }
 
+      setProgressText('Đang đóng gói file PDF...');
       const outBytes = await outDoc.save();
       const base = (sourceFile?.name || 'VDP').replace(/\.pdf$/i, '');
-      const outName = `VDP_${base}.pdf`;
+      const outName = `${vdpCutAndStack && !sendToImpose ? 'CutStack_VDP_' : 'VDP_'}${base}.pdf`;
       if (sendToImpose && onSendToImpose) {
         onSendToImpose(new File([outBytes], outName, { type: 'application/pdf' }));
       } else {
@@ -817,7 +949,8 @@ export default function PrepressToolsStudio({
               const scale = (440 / Math.max(pageInfo.widthMm, pageInfo.heightMm)) * zoom;
               const wPx = Math.round(pageInfo.widthMm * scale);
               const hPx = Math.round(pageInfo.heightMm * scale);
-              const previewRow = parsedVdp.rows[Math.min(vdpPreviewRow, Math.max(0, parsedVdp.rows.length - 1))] || {};
+              const safePreviewIdx = Math.min(vdpPreviewRow, Math.max(0, parsedVdp.rows.length - 1));
+              const previewRow = parsedVdp.rows[safePreviewIdx] || {};
 
               return (
                 <div
@@ -847,7 +980,15 @@ export default function PrepressToolsStudio({
                               ))}
                             </svg>
                             {numBarShowText && (
-                              <span className="font-mono font-bold leading-none truncate max-w-full" style={{ fontSize: `${txtH}px`, color: numColor || '#000000' }}>
+                              <span
+                                className="leading-none truncate max-w-full"
+                                style={{
+                                  fontSize: `${txtH}px`,
+                                  color: numColor || '#000000',
+                                  fontFamily: numFontMeta.cssFamily,
+                                  fontWeight: numFontMeta.weight,
+                                }}
+                              >
                                 {bc.text}
                               </span>
                             )}
@@ -856,12 +997,14 @@ export default function PrepressToolsStudio({
                       })()
                     ) : (
                       <div
-                        className="absolute font-mono font-bold whitespace-nowrap pointer-events-none border border-dashed border-[#087F5B] bg-white/75 px-1"
+                        className="absolute whitespace-nowrap pointer-events-none border border-dashed border-[#087F5B] bg-white/75 px-1"
                         style={{
                           left: `${numXmm * scale}px`,
                           top: `${numYmm * scale}px`,
                           fontSize: `${Math.max(8, (numFontPt / MM_TO_PT) * scale)}px`,
                           color: numColor,
+                          fontFamily: numFontMeta.cssFamily,
+                          fontWeight: numFontMeta.weight,
                           transform: `translateY(-85%) rotate(${-numRotate}deg)`,
                           transformOrigin: 'left bottom',
                         }}
@@ -872,7 +1015,8 @@ export default function PrepressToolsStudio({
 
                   {activeTool === 'vdp' &&
                     vdpFields.map((f) => {
-                      const val = String(previewRow[f.col] ?? `[${f.col}]`);
+                      const renderedVal = resolveVdpFieldValue(f, previewRow, safePreviewIdx);
+                      const val = renderedVal || (f.template ? f.template : `[${f.col}]`);
                       const isSel = f.id === activeVdpFieldId;
                       if (f.type === 'barcode') {
                         const bc = encodeBarcode1D(val, f.barcodeSymbology || 'code128');
@@ -899,7 +1043,15 @@ export default function PrepressToolsStudio({
                               ))}
                             </svg>
                             {showTxt && (
-                              <span className="font-mono font-bold leading-none truncate max-w-full" style={{ fontSize: `${txtH}px`, color: f.color || '#000000' }}>
+                              <span
+                                className="leading-none truncate max-w-full"
+                                style={{
+                                  fontSize: `${txtH}px`,
+                                  color: f.color || '#000000',
+                                  fontFamily: vdpFontMeta.cssFamily,
+                                  fontWeight: vdpFontMeta.weight,
+                                }}
+                              >
                                 {bc.text}
                               </span>
                             )}
@@ -909,7 +1061,8 @@ export default function PrepressToolsStudio({
                       if (f.type === 'qr') {
                         const mat = encodeQrMatrix(val);
                         const qrPx = Math.max(18, f.qrSizeMm * scale);
-                        const cell = qrPx / mat.length;
+                        const qz = QR_QUIET_ZONE_MODULES;
+                        const totalMods = mat.length + qz * 2;
                         return (
                           <div
                             key={f.id}
@@ -917,13 +1070,23 @@ export default function PrepressToolsStudio({
                               e.stopPropagation();
                               setActiveVdpFieldId(f.id);
                             }}
-                            className={`absolute bg-white p-0.5 cursor-pointer ${isSel ? 'ring-2 ring-[#087F5B]' : 'ring-1 ring-slate-300'}`}
+                            className={`absolute bg-white cursor-pointer ${isSel ? 'ring-2 ring-[#087F5B]' : 'ring-1 ring-slate-300'}`}
                             style={{ left: `${f.xMm * scale}px`, top: `${f.yMm * scale}px`, width: qrPx, height: qrPx }}
                           >
-                            <svg width={qrPx - 4} height={qrPx - 4} viewBox={`0 0 ${mat.length} ${mat.length}`}>
+                            <svg width="100%" height="100%" viewBox={`0 0 ${totalMods} ${totalMods}`}>
+                              <rect x={0} y={0} width={totalMods} height={totalMods} fill="#ffffff" />
                               {mat.map((row, r) =>
                                 row.map((v, c) =>
-                                  v === 1 ? <rect key={`${r}-${c}`} x={c} y={r} width={1} height={1} fill={f.color || '#17212F'} /> : null
+                                  v === 1 ? (
+                                    <rect
+                                      key={`${r}-${c}`}
+                                      x={c + qz}
+                                      y={r + qz}
+                                      width={1}
+                                      height={1}
+                                      fill={f.color || '#17212F'}
+                                    />
+                                  ) : null
                                 )
                               )}
                             </svg>
@@ -937,7 +1100,7 @@ export default function PrepressToolsStudio({
                             e.stopPropagation();
                             setActiveVdpFieldId(f.id);
                           }}
-                          className={`absolute font-sans font-bold whitespace-nowrap px-1 cursor-pointer ${
+                          className={`absolute whitespace-nowrap px-1 cursor-pointer ${
                             isSel ? 'ring-2 ring-[#087F5B] bg-[#DDF5EC]/60' : 'border border-dashed border-slate-400 bg-white/70'
                           }`}
                           style={{
@@ -945,6 +1108,8 @@ export default function PrepressToolsStudio({
                             top: `${f.yMm * scale}px`,
                             fontSize: `${Math.max(8, (f.fontSizePt / MM_TO_PT) * scale)}px`,
                             color: f.color || '#17212F',
+                            fontFamily: vdpFontMeta.cssFamily,
+                            fontWeight: vdpFontMeta.weight,
                             transform: 'translateY(-85%)',
                           }}
                         >
@@ -1051,6 +1216,20 @@ export default function PrepressToolsStudio({
                   </select>
                 </div>
               </div>
+              <div className="col-span-2">
+                <label className="text-[10px] text-[#64748B]">Font chữ tiếng Việt (UTF-8)</label>
+                <select
+                  value={numFontKey}
+                  onChange={(e) => setNumFontKey(e.target.value)}
+                  className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 text-xs bg-white"
+                >
+                  {PDF_FONT_CATALOG.map((item) => (
+                    <option key={item.key} value={item.key}>
+                      {item.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
 
             <div className="flex flex-col gap-1.5 p-2.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-xs">
@@ -1122,26 +1301,45 @@ export default function PrepressToolsStudio({
           <>
             <div className="flex flex-col gap-1">
               <div className="flex items-center justify-between">
-                <label className="text-[11px] font-bold text-[#17212F]">Dữ liệu CSV / Dán từ Excel ({parsedVdp.rows.length} dòng)</label>
+                <label className="text-[11px] font-bold text-[#17212F]">Dữ liệu Excel / CSV ({parsedVdp.rows.length} dòng)</label>
                 <label className="text-[11px] font-semibold text-[#087F5B] hover:underline cursor-pointer">
-                  + Nạp file .CSV
+                  + Nạp .XLSX / .CSV
                   <input
                     type="file"
-                    accept=".csv,.txt"
+                    accept=".xlsx,.csv,.txt"
                     className="hidden"
                     onChange={async (e) => {
                       const f = e.target.files?.[0];
-                      if (f) setVdpRawText(await f.text());
+                      e.target.value = '';
+                      if (f) await handleVdpDataFileUpload(f);
                     }}
                   />
                 </label>
               </div>
-              <textarea
-                rows={4}
-                value={vdpRawText}
-                onChange={(e) => setVdpRawText(e.target.value)}
-                className="w-full border border-[#E2E8F0] rounded-md p-2 text-[11px] font-mono bg-[#F8FAFC]"
-              />
+              {vdpImportedData ? (
+                <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-md bg-[#DDF5EC] border border-[#087F5B]/30 text-[11px]">
+                  <div className="min-w-0">
+                    <div className="font-bold text-[#064E3B] truncate">{vdpImportedData.fileName}</div>
+                    <div className="text-[10px] text-[#064E3B]/80">
+                      {vdpImportedData.rows.length} dòng · {vdpImportedData.headers.length} cột
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setVdpImportedData(null)}
+                    className="px-2 py-1 rounded bg-white border border-[#087F5B]/30 text-[#064E3B] text-[10px] font-semibold cursor-pointer shrink-0"
+                  >
+                    Nhập tay
+                  </button>
+                </div>
+              ) : (
+                <textarea
+                  rows={4}
+                  value={vdpRawText}
+                  onChange={(e) => setVdpRawText(e.target.value)}
+                  className="w-full border border-[#E2E8F0] rounded-md p-2 text-[11px] font-mono bg-[#F8FAFC]"
+                />
+              )}
             </div>
 
             {parsedVdp.rows.length > 0 && (
@@ -1155,13 +1353,28 @@ export default function PrepressToolsStudio({
               </div>
             )}
 
+            <div className="flex flex-col gap-1">
+              <label className="text-[10px] text-[#64748B] font-semibold">Font chữ tiếng Việt (UTF-8)</label>
+              <select
+                value={vdpFontKey}
+                onChange={(e) => setVdpFontKey(e.target.value)}
+                className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 text-xs bg-white"
+              >
+                {PDF_FONT_CATALOG.map((item) => (
+                  <option key={item.key} value={item.key}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             <div className="flex items-center justify-between pt-1">
               <span className="text-xs font-bold text-[#17212F]">Các trường đặt lên mẫu</span>
               <div className="flex gap-1">
                 <button
                   onClick={() => {
                     const id = `f-${Date.now()}`;
-                    setVdpFields((p) => [...p, { id, type: 'text', col: parsedVdp.headers[0] || '', xMm: 20, yMm: 20, fontSizePt: 11, color: '#17212F', qrSizeMm: 16 }]);
+                    setVdpFields((p) => [...p, { id, type: 'text', col: parsedVdp.headers[0] || '', template: '', xMm: 20, yMm: 20, fontSizePt: 11, color: '#17212F', qrSizeMm: 16 }]);
                     setActiveVdpFieldId(id);
                   }}
                   className="px-2 py-1 rounded bg-[#DDF5EC] text-[#064E3B] text-[10px] font-bold cursor-pointer"
@@ -1171,7 +1384,7 @@ export default function PrepressToolsStudio({
                 <button
                   onClick={() => {
                     const id = `qr-${Date.now()}`;
-                    setVdpFields((p) => [...p, { id, type: 'qr', col: parsedVdp.headers[parsedVdp.headers.length - 1] || '', xMm: 50, yMm: 15, fontSizePt: 11, color: '#17212F', qrSizeMm: 16 }]);
+                    setVdpFields((p) => [...p, { id, type: 'qr', col: parsedVdp.headers[parsedVdp.headers.length - 1] || '', template: '', xMm: 50, yMm: 15, fontSizePt: 11, color: '#17212F', qrSizeMm: 16 }]);
                     setActiveVdpFieldId(id);
                   }}
                   className="px-2 py-1 rounded bg-[#F3F5F7] border border-[#E2E8F0] text-[#17212F] text-[10px] font-bold cursor-pointer"
@@ -1187,6 +1400,7 @@ export default function PrepressToolsStudio({
                         id,
                         type: 'barcode',
                         col: parsedVdp.headers[0] || '',
+                        template: '',
                         xMm: 15,
                         yMm: 36,
                         barcodeSymbology: 'code128',
@@ -1252,6 +1466,16 @@ export default function PrepressToolsStudio({
                             <input type="number" min="5" value={f.fontSizePt} onChange={(e) => setVdpFields((p) => p.map((x) => (x.id === f.id ? { ...x, fontSizePt: parseFloat(e.target.value) || 10 } : x)))} className="border border-[#E2E8F0] rounded px-1.5 py-0.5 bg-white" title="Cỡ chữ pt" />
                           )}
                         </div>
+                        <div className="flex flex-col gap-0.5">
+                          <label className="text-[10px] text-[#64748B]">Mẫu ghép (tuỳ chọn, để trống = cột đã chọn)</label>
+                          <input
+                            type="text"
+                            value={f.template || ''}
+                            onChange={(e) => setVdpFields((p) => p.map((x) => (x.id === f.id ? { ...x, template: e.target.value } : x)))}
+                            placeholder={`VD: {{stt}} - {{${f.col || 'HoTen'}}}`}
+                            className="w-full border border-[#E2E8F0] rounded px-1.5 py-1 text-[11px] font-mono bg-white"
+                          />
+                        </div>
                         {f.type === 'barcode' && (
                           <div className="flex flex-col gap-1.5 pt-1 border-t border-slate-200/70">
                             <div className="grid grid-cols-2 gap-1.5 text-[11px]">
@@ -1290,12 +1514,36 @@ export default function PrepressToolsStudio({
               })}
             </div>
 
+            <label className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-[#F3F5F7] border border-[#E2E8F0] text-xs cursor-pointer">
+              <span className="font-semibold text-[#17212F]">Xếp theo chồng (Cut &amp; Stack)</span>
+              <input type="checkbox" checked={vdpCutAndStack} onChange={(e) => setVdpCutAndStack(e.target.checked)} />
+            </label>
+
+            {vdpCutAndStack && (
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <select value={vdpSheetKey} onChange={(e) => setVdpSheetKey(e.target.value)} className="border border-[#E2E8F0] rounded-md px-2 py-1.5 text-xs">
+                  <option value="D330x480">330 × 480 mm</option>
+                  <option value="SRA3">SRA3 (320 × 450)</option>
+                  <option value="A3">A3 (297 × 420)</option>
+                </select>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.5"
+                  value={vdpGutterMm}
+                  onChange={(e) => setVdpGutterMm(parseFloat(e.target.value) || 0)}
+                  placeholder="Hở (mm)"
+                  className="border border-[#E2E8F0] rounded-md px-2 py-1.5 font-mono text-xs"
+                />
+              </div>
+            )}
+
             <div className="mt-auto pt-3 border-t border-[#E2E8F0] flex flex-col gap-2">
               <button onClick={() => handleExportVdp(true)} disabled={loading || !pdfBytes || parsedVdp.rows.length === 0} className="w-full py-2.5 rounded-lg bg-[#087F5B] hover:bg-[#064E3B] text-white text-xs font-semibold cursor-pointer disabled:opacity-40">
                 Trộn &amp; Đưa sang Bình Bài
               </button>
               <button onClick={() => handleExportVdp(false)} disabled={loading || !pdfBytes || parsedVdp.rows.length === 0} className="w-full py-2 rounded-lg bg-[#17212F] hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-40">
-                Xuất PDF VDP ({parsedVdp.rows.length} trang)
+                Xuất PDF VDP {vdpCutAndStack ? '(Cut & Stack)' : `(${parsedVdp.rows.length} trang)`}
               </button>
             </div>
           </>

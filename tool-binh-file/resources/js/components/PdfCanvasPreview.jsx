@@ -44,6 +44,8 @@ export default function PdfCanvasPreview({
   onZoomChange,
   v1ArtworkInfo = null,
   v1ArtworkPages = null,
+  parametricMarkLayout = null,
+  showSafeZoneOverlay = false,
 }) {
   const effectiveViewMode =
     pairViewMode || (splitStickerPreview ? PAIR_VIEW_MODES.SIDE_BY_SIDE : PAIR_VIEW_MODES.SINGLE);
@@ -715,6 +717,53 @@ export default function PdfCanvasPreview({
         ctx.restore();
       }
 
+      // Draw Parametric Safe-Zone (`Vung In`) outline (preview-only magenta #ec008c, auto-hidden on export)
+      if (
+        showSafeZoneOverlay &&
+        parametricMarkLayout &&
+        Array.isArray(parametricMarkLayout.safePolygonMm) &&
+        parametricMarkLayout.safePolygonMm.length >= 3
+      ) {
+        ctx.save();
+        ctx.strokeStyle = '#ec008c';
+        ctx.lineWidth = 1.1;
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        parametricMarkLayout.safePolygonMm.forEach((pt, idx) => {
+          const px = (Array.isArray(pt) ? pt[0] : pt.x) * scale;
+          const py = (Array.isArray(pt) ? pt[1] : pt.y) * scale;
+          if (idx === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        });
+        ctx.closePath();
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Draw High-Contrast Black Backing Pads behind corner marks when markColorMode === 'high_contrast_red_on_black'
+      const isHighContrastRedOnBlack =
+        parametricMarkLayout?.markColorMode === 'high_contrast_red_on_black';
+      if (
+        isHighContrastRedOnBlack &&
+        Array.isArray(parametricMarkLayout.backingPads) &&
+        parametricMarkLayout.backingPads.length > 0
+      ) {
+        ctx.save();
+        ctx.fillStyle = '#000000';
+        for (const pad of parametricMarkLayout.backingPads) {
+          const padW = pad.wMm ?? pad.w ?? pad.width ?? pad.size ?? 0;
+          const padH = pad.hMm ?? pad.h ?? pad.height ?? pad.size ?? 0;
+          const padX = pad.xMm ?? pad.x ?? (Number.isFinite(pad.cx) ? pad.cx - padW / 2 : 0);
+          const padY = pad.yMm ?? pad.y ?? (Number.isFinite(pad.cy) ? pad.cy - padH / 2 : 0);
+          if (padW > 0 && padH > 0) {
+            ctx.fillRect(padX * scale, padY * scale, padW * scale, padH * scale);
+          }
+        }
+        ctx.restore();
+      }
+
+      const pontMarkColor = isHighContrastRedOnBlack ? '#ef4444' : '#0f172a';
+
       // Always draw 4 Pont Marks on both Print and Cut sheets
       for (const pm of activeSheet.pontMarks || []) {
         const cx = pm.cx * scale;
@@ -722,16 +771,19 @@ export default function PdfCanvasPreview({
         const r = (pm.size / 2) * scale;
         ctx.save();
         if (pm.type === 'circle5mm') {
-          ctx.fillStyle = '#0f172a';
+          ctx.fillStyle = pontMarkColor;
           ctx.beginPath();
           ctx.arc(cx, cy, r, 0, Math.PI * 2);
           ctx.fill();
         } else if (pm.type === 'circleHollow') {
-          ctx.strokeStyle = '#0f172a';
+          ctx.strokeStyle = pontMarkColor;
           ctx.lineWidth = 1.4;
           ctx.beginPath();
           ctx.arc(cx, cy, r, 0, Math.PI * 2);
           ctx.stroke();
+        } else if (pm.type === 'square') {
+          ctx.fillStyle = pontMarkColor;
+          ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
         } else if (pm.type === 'graphtec' || pm.type === 'graphtecType2') {
           const isType2 = pm.type === 'graphtecType2';
           const rawArmMm = Math.max(5, (pm.size || 5) * 1.8);
@@ -740,8 +792,8 @@ export default function PdfCanvasPreview({
           const arm = armMm * scale;
           const sx = (pm.corner.includes('L') ? 1 : -1) * (isType2 ? -1 : 1);
           const sy = (pm.corner.includes('T') ? 1 : -1) * (isType2 ? -1 : 1);
-          ctx.strokeStyle = '#0f172a';
-          ctx.lineWidth = Math.max(1.5, 0.6 * scale);
+          ctx.strokeStyle = pontMarkColor;
+          ctx.lineWidth = Math.max(1.5, (parametricMarkLayout?.strokeMm || 0.6) * scale);
           ctx.lineJoin = 'miter';
           ctx.lineCap = 'square';
           ctx.beginPath();
@@ -749,6 +801,26 @@ export default function PdfCanvasPreview({
           ctx.lineTo(cx, cy);
           ctx.lineTo(cx, cy + sy * arm);
           ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // Draw 3 horizontal orientation dots (...┘) when provided by parametricMarkLayout
+      if (
+        parametricMarkLayout &&
+        Array.isArray(parametricMarkLayout.orientationDots) &&
+        parametricMarkLayout.orientationDots.length > 0
+      ) {
+        ctx.save();
+        ctx.fillStyle = pontMarkColor;
+        for (const dot of parametricMarkLayout.orientationDots) {
+          const dx = (dot.cxMm ?? dot.cx ?? dot.x ?? 0) * scale;
+          const dy = (dot.cyMm ?? dot.cy ?? dot.y ?? 0) * scale;
+          const drMm = dot.radiusMm ?? dot.r ?? (dot.diameterMm ? dot.diameterMm / 2 : 0.75);
+          const dr = Math.max(1.2, drMm * scale);
+          ctx.beginPath();
+          ctx.arc(dx, dy, dr, 0, Math.PI * 2);
+          ctx.fill();
         }
         ctx.restore();
       }
@@ -922,6 +994,8 @@ export default function PdfCanvasPreview({
     canvasHeight,
     v1ArtworkInfo,
     v1ArtworkPages,
+    parametricMarkLayout,
+    showSafeZoneOverlay,
   ]);
 
   // 3. Direct Mouse Wheel Zoom — attached ONLY to active scroll panes (avoids parent+child double-fire in side-by-side mode)

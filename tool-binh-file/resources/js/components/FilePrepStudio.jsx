@@ -3,7 +3,22 @@ import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { PDFDocument, degrees, rgb } from 'pdf-lib';
 import { MM_TO_PT } from '../engine/impositionEngine';
+import {
+  DEFAULT_PDF_FONT_KEY,
+  PDF_FONT_CATALOG,
+  embedVietnameseFont,
+  normalizeVietnamesePdfText,
+} from '../engine/pdfFontRegistry';
 import { PkIcon } from './PrintKitUI';
+
+function hexToPdfRgb(hex) {
+  const clean = String(hex || '#DC2626').replace('#', '').trim();
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean.padEnd(6, '0').slice(0, 6);
+  const r = parseInt(full.slice(0, 2), 16) || 0;
+  const g = parseInt(full.slice(2, 4), 16) || 0;
+  const b = parseInt(full.slice(4, 6), 16) || 0;
+  return rgb(r / 255, g / 255, b / 255);
+}
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -70,6 +85,23 @@ export default function FilePrepStudio({
   const [shiftScalePct, setShiftScalePct] = useState(100);
   const [trimFinalWmm, setTrimFinalWmm] = useState(0); // 0 = keep current page size
   const [trimFinalHmm, setTrimFinalHmm] = useState(0);
+
+  // 5. Watermark / Text & Logo Overlay state ('overlay')
+  const [overlayText, setOverlayText] = useState('BẢN DUYỆT MẪU — KHÔNG IN');
+  const [overlayFontKey, setOverlayFontKey] = useState(DEFAULT_PDF_FONT_KEY);
+  const [overlayFontSize, setOverlayFontSize] = useState(36);
+  const [overlayOpacity, setOverlayOpacity] = useState(0.25);
+  const [overlayAngle, setOverlayAngle] = useState(-35);
+  const [overlayColor, setOverlayColor] = useState('#DC2626');
+  const [overlayLayout, setOverlayLayout] = useState('center'); // 'center' | 'tile' | 'header' | 'footer'
+  const [overlayScope, setOverlayScope] = useState('all'); // 'all' | 'current' | 'odd' | 'even'
+  const [overlayLogoBytes, setOverlayLogoBytes] = useState(null);
+  const [overlayLogoType, setOverlayLogoType] = useState(null); // 'png' | 'jpg'
+  const [overlayLogoPreviewUrl, setOverlayLogoPreviewUrl] = useState(null);
+  const [overlayLogoName, setOverlayLogoName] = useState('');
+  const [overlayLogoPosition, setOverlayLogoPosition] = useState('top-right'); // 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'center'
+  const [overlayLogoWidthMm, setOverlayLogoWidthMm] = useState(28);
+  const [overlayLogoOpacity, setOverlayLogoOpacity] = useState(0.85);
 
   const viewportRef = useRef(null);
 
@@ -329,6 +361,127 @@ export default function FilePrepStudio({
         const dy = (outHpt - drawH) / 2 + syPt;
         newPage.drawPage(embedded, { x: dx, y: dy, width: drawW, height: drawH });
       }
+    } else if (activeTool === 'overlay') {
+      const srcPages = srcDoc.getPages();
+      const safeText = normalizeVietnamesePdfText(overlayText).trim();
+      const font = safeText ? await embedVietnameseFont(outDoc, overlayFontKey) : null;
+      const textColor = hexToPdfRgb(overlayColor);
+      const fontSizePt = Math.max(6, Math.min(200, Number(overlayFontSize) || 36));
+      const textOpacity = Math.max(0.05, Math.min(1, Number(overlayOpacity) || 0.25));
+      const angleDeg = Number(overlayAngle) || 0;
+
+      let embeddedLogo = null;
+      if (overlayLogoBytes && overlayLogoType) {
+        embeddedLogo =
+          overlayLogoType === 'png'
+            ? await outDoc.embedPng(overlayLogoBytes)
+            : await outDoc.embedJpg(overlayLogoBytes);
+      }
+
+      for (let i = 0; i < srcPages.length; i++) {
+        const [copied] = await outDoc.copyPages(srcDoc, [i]);
+        const applyHere =
+          overlayScope === 'all' ||
+          (overlayScope === 'current' && i === activePageIdx) ||
+          (overlayScope === 'odd' && (i + 1) % 2 === 1) ||
+          (overlayScope === 'even' && (i + 1) % 2 === 0);
+
+        if (applyHere) {
+          const { width: pw, height: ph } = copied.getSize();
+
+          if (font && safeText) {
+            const textW = font.widthOfTextAtSize(safeText, fontSizePt);
+            const rad = (angleDeg * Math.PI) / 180;
+            const drawCenteredAt = (cx, cy, rotDeg) => {
+              const r = (rotDeg * Math.PI) / 180;
+              const dx = (textW / 2) * Math.cos(r) - (fontSizePt / 3) * Math.sin(r);
+              const dy = (textW / 2) * Math.sin(r) + (fontSizePt / 3) * Math.cos(r);
+              copied.drawText(safeText, {
+                x: cx - dx,
+                y: cy - dy,
+                size: fontSizePt,
+                font,
+                color: textColor,
+                opacity: textOpacity,
+                rotate: degrees(rotDeg),
+              });
+            };
+
+            if (overlayLayout === 'tile') {
+              const cols = 3;
+              const rows = 3;
+              for (let rIdx = 0; rIdx < rows; rIdx++) {
+                for (let cIdx = 0; cIdx < cols; cIdx++) {
+                  const cx = ((cIdx + 0.5) / cols) * pw;
+                  const cy = ((rIdx + 0.5) / rows) * ph;
+                  drawCenteredAt(cx, cy, angleDeg);
+                }
+              }
+            } else if (overlayLayout === 'header') {
+              copied.drawText(safeText, {
+                x: Math.max(12, (pw - textW) / 2),
+                y: ph - Math.max(18, fontSizePt + 10),
+                size: fontSizePt,
+                font,
+                color: textColor,
+                opacity: textOpacity,
+              });
+            } else if (overlayLayout === 'footer') {
+              copied.drawText(safeText, {
+                x: Math.max(12, (pw - textW) / 2),
+                y: Math.max(12, 10),
+                size: fontSizePt,
+                font,
+                color: textColor,
+                opacity: textOpacity,
+              });
+            } else {
+              // center diagonal
+              const dx = (textW / 2) * Math.cos(rad) - (fontSizePt / 3) * Math.sin(rad);
+              const dy = (textW / 2) * Math.sin(rad) + (fontSizePt / 3) * Math.cos(rad);
+              copied.drawText(safeText, {
+                x: pw / 2 - dx,
+                y: ph / 2 - dy,
+                size: fontSizePt,
+                font,
+                color: textColor,
+                opacity: textOpacity,
+                rotate: degrees(angleDeg),
+              });
+            }
+          }
+
+          if (embeddedLogo) {
+            const logoWpt = Math.max(6, Number(overlayLogoWidthMm) || 28) * MM_TO_PT;
+            const aspect = embeddedLogo.height / Math.max(1, embeddedLogo.width);
+            const logoHpt = logoWpt * aspect;
+            const padPt = 10 * MM_TO_PT;
+            let lx = pw - logoWpt - padPt;
+            let ly = ph - logoHpt - padPt;
+            if (overlayLogoPosition === 'top-left') {
+              lx = padPt;
+              ly = ph - logoHpt - padPt;
+            } else if (overlayLogoPosition === 'bottom-left') {
+              lx = padPt;
+              ly = padPt;
+            } else if (overlayLogoPosition === 'bottom-right') {
+              lx = pw - logoWpt - padPt;
+              ly = padPt;
+            } else if (overlayLogoPosition === 'center') {
+              lx = (pw - logoWpt) / 2;
+              ly = (ph - logoHpt) / 2;
+            }
+            copied.drawImage(embeddedLogo, {
+              x: lx,
+              y: ly,
+              width: logoWpt,
+              height: logoHpt,
+              opacity: Math.max(0.05, Math.min(1, Number(overlayLogoOpacity) || 0.85)),
+            });
+          }
+        }
+        outDoc.addPage(copied);
+      }
     }
 
     return await outDoc.save();
@@ -348,6 +501,8 @@ export default function FilePrepStudio({
           ? `Resize_${targetWmm}x${targetHmm}mm`
           : activeTool === 'crop'
           ? 'Crop'
+          : activeTool === 'overlay'
+          ? 'Watermark'
           : 'TrimShift';
       const outName = `${prefix}_${base}.pdf`;
       const f = new File([outBytes], outName, { type: 'application/pdf' });
@@ -427,6 +582,8 @@ export default function FilePrepStudio({
                 ? 'CO GIÃN TRANG (RESIZE PDF)'
                 : activeTool === 'crop'
                 ? 'CẮT KHỔ TRANG (CROP PDF)'
+                : activeTool === 'overlay'
+                ? 'WATERMARK / CHỮ & LOGO'
                 : 'TRIM & SHIFT (DỊCH LỀ CHẴN / LẺ)'}
             </span>
             {curPage && (
@@ -724,6 +881,102 @@ export default function FilePrepStudio({
                 );
               }
 
+              if (activeTool === 'overlay') {
+                const wPx = Math.round(curPage.widthMm * basePxPerMm);
+                const hPx = Math.round(curPage.heightMm * basePxPerMm);
+                const ptToPx = (basePxPerMm / MM_TO_PT);
+                const previewFontPx = Math.max(8, (Number(overlayFontSize) || 36) * ptToPx);
+                const logoWpx = Math.max(12, (Number(overlayLogoWidthMm) || 28) * basePxPerMm);
+                const padPx = 10 * basePxPerMm;
+                const logoPosStyle =
+                  overlayLogoPosition === 'top-left'
+                    ? { top: padPx, left: padPx }
+                    : overlayLogoPosition === 'bottom-left'
+                    ? { bottom: padPx, left: padPx }
+                    : overlayLogoPosition === 'bottom-right'
+                    ? { bottom: padPx, right: padPx }
+                    : overlayLogoPosition === 'center'
+                    ? { top: '50%', left: '50%', transform: 'translate(-50%, -50%)' }
+                    : { top: padPx, right: padPx };
+
+                return (
+                  <div
+                    className="m-auto relative bg-white shadow-xl overflow-hidden border border-slate-400 shrink-0"
+                    style={{ width: wPx, height: hPx }}
+                  >
+                    <img src={curPage.dataUrl} alt="Overlay preview" className="w-full h-full block" />
+                    {overlayText.trim() && overlayLayout === 'center' && (
+                      <div
+                        className="absolute inset-0 flex items-center justify-center pointer-events-none select-none"
+                        style={{ opacity: overlayOpacity }}
+                      >
+                        <span
+                          className="font-bold whitespace-nowrap"
+                          style={{
+                            color: overlayColor,
+                            fontSize: `${previewFontPx}px`,
+                            transform: `rotate(${-overlayAngle}deg)`,
+                          }}
+                        >
+                          {overlayText}
+                        </span>
+                      </div>
+                    )}
+                    {overlayText.trim() && overlayLayout === 'tile' && (
+                      <div
+                        className="absolute inset-0 grid grid-cols-3 grid-rows-3 pointer-events-none select-none"
+                        style={{ opacity: overlayOpacity }}
+                      >
+                        {Array.from({ length: 9 }).map((_, idx) => (
+                          <div key={idx} className="flex items-center justify-center overflow-hidden">
+                            <span
+                              className="font-bold whitespace-nowrap"
+                              style={{
+                                color: overlayColor,
+                                fontSize: `${previewFontPx * 0.75}px`,
+                                transform: `rotate(${-overlayAngle}deg)`,
+                              }}
+                            >
+                              {overlayText}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {overlayText.trim() && (overlayLayout === 'header' || overlayLayout === 'footer') && (
+                      <div
+                        className={`absolute inset-x-0 flex justify-center pointer-events-none select-none ${
+                          overlayLayout === 'header' ? 'top-3' : 'bottom-3'
+                        }`}
+                        style={{ opacity: overlayOpacity }}
+                      >
+                        <span
+                          className="font-bold whitespace-nowrap"
+                          style={{ color: overlayColor, fontSize: `${previewFontPx}px` }}
+                        >
+                          {overlayText}
+                        </span>
+                      </div>
+                    )}
+                    {overlayLogoPreviewUrl && (
+                      <img
+                        src={overlayLogoPreviewUrl}
+                        alt="Logo overlay"
+                        className="absolute pointer-events-none select-none"
+                        style={{
+                          ...logoPosStyle,
+                          width: logoWpx,
+                          opacity: overlayLogoOpacity,
+                        }}
+                      />
+                    )}
+                    <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-slate-900/80 text-white text-[11px] font-mono">
+                      Watermark · {Math.round(overlayOpacity * 100)}% · {overlayAngle}°
+                    </div>
+                  </div>
+                );
+              }
+
               // Trim & Shift preview
               const isOdd = (activePageIdx + 1) % 2 === 1;
               const sxMm = isOdd ? Number(oddShiftX) || 0 : Number(evenShiftX) || 0;
@@ -777,6 +1030,8 @@ export default function FilePrepStudio({
                 ? 'CO GIÃN TRANG (RESIZE)'
                 : activeTool === 'crop'
                 ? 'CẮT KHỔ TRANG (CROP)'
+                : activeTool === 'overlay'
+                ? 'WATERMARK / CHỮ & LOGO'
                 : 'TRIM & SHIFT (DỊCH LỀ)'}
             </div>
             <div className="text-[10px] text-[#64748B] mt-0.5">
@@ -786,6 +1041,8 @@ export default function FilePrepStudio({
                 ? 'Đổi khổ trang PDF hàng loạt & tự động thêm Bleed'
                 : activeTool === 'crop'
                 ? 'Cắt bỏ lề thừa / bon cắt cũ theo 4 cạnh hoặc vùng mực'
+                : activeTool === 'overlay'
+                ? 'Đóng dấu chữ tiếng Việt UTF-8 hoặc chèn Logo lên trang PDF'
                 : 'Dịch chuyển nội dung trang Chẵn / Lẻ để chừa gáy đóng sách'}
             </div>
           </div>
@@ -1196,6 +1453,190 @@ export default function FilePrepStudio({
                   className="w-full bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs font-mono"
                 />
               </div>
+            </div>
+          </div>
+        )}
+
+        {activeTool === 'overlay' && (
+          <div className="flex flex-col gap-2.5">
+            <span className="text-xs font-bold text-slate-800">1. Chữ đóng dấu (Watermark UTF-8)</span>
+            <input
+              type="text"
+              value={overlayText}
+              onChange={(e) => setOverlayText(e.target.value)}
+              placeholder="Nhập chữ đóng dấu (hỗ trợ tiếng Việt)..."
+              className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-800"
+            />
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="text-[10px] text-slate-500">Font tiếng Việt</label>
+                <select
+                  value={overlayFontKey}
+                  onChange={(e) => setOverlayFontKey(e.target.value)}
+                  className="w-full bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs"
+                >
+                  {PDF_FONT_CATALOG.map((f) => (
+                    <option key={f.key} value={f.key}>
+                      {f.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="text-[10px] text-slate-500">Bố cục đóng dấu</label>
+                <select
+                  value={overlayLayout}
+                  onChange={(e) => setOverlayLayout(e.target.value)}
+                  className="w-full bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs"
+                >
+                  <option value="center">Chéo giữa trang</option>
+                  <option value="tile">Lặp lưới 3×3</option>
+                  <option value="header">Tiêu đề trên (Header)</option>
+                  <option value="footer">Chân trang (Footer)</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label className="text-[10px] text-slate-500">Cỡ chữ (pt)</label>
+                <input
+                  type="number"
+                  min="6"
+                  max="200"
+                  value={overlayFontSize}
+                  onChange={(e) => setOverlayFontSize(Math.max(6, parseFloat(e.target.value) || 12))}
+                  className="w-full bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] text-slate-500">Góc xoay (°)</label>
+                <input
+                  type="number"
+                  min="-90"
+                  max="90"
+                  value={overlayAngle}
+                  onChange={(e) => setOverlayAngle(parseFloat(e.target.value) || 0)}
+                  className="w-full bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] text-slate-500">Độ mờ ({Math.round(overlayOpacity * 100)}%)</label>
+                <input
+                  type="range"
+                  min="0.05"
+                  max="1"
+                  step="0.05"
+                  value={overlayOpacity}
+                  onChange={(e) => setOverlayOpacity(parseFloat(e.target.value) || 0.25)}
+                  className="w-full accent-[#146C53] mt-2"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-600">Màu chữ:</span>
+              <div className="flex items-center gap-1.5">
+                {['#DC2626', '#475569', '#0F172A', '#087F5B', '#2563EB'].map((hex) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    onClick={() => setOverlayColor(hex)}
+                    className={`w-5 h-5 rounded-full border cursor-pointer ${
+                      overlayColor === hex ? 'ring-2 ring-offset-1 ring-[#146C53] border-white' : 'border-slate-300'
+                    }`}
+                    style={{ backgroundColor: hex }}
+                  />
+                ))}
+                <input
+                  type="color"
+                  value={overlayColor}
+                  onChange={(e) => setOverlayColor(e.target.value)}
+                  className="w-6 h-6 p-0 border-0 bg-transparent cursor-pointer"
+                />
+              </div>
+            </div>
+
+            <span className="text-xs font-bold text-slate-800 pt-1">2. Chèn Logo (PNG / JPG — Tùy chọn)</span>
+            <label className="w-full cursor-pointer rounded-lg border border-dashed border-slate-300 hover:border-[#146C53] bg-slate-50 px-2.5 py-2 text-center text-[11px] font-semibold text-slate-700">
+              {overlayLogoName ? `🖼️ ${overlayLogoName}` : '+ Chọn ảnh Logo (PNG / JPG)'}
+              <input
+                type="file"
+                accept="image/png,image/jpeg,.png,.jpg,.jpeg"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  const buf = new Uint8Array(await file.arrayBuffer());
+                  const isPng = file.type === 'image/png' || /\.png$/i.test(file.name);
+                  setOverlayLogoBytes(buf);
+                  setOverlayLogoType(isPng ? 'png' : 'jpg');
+                  setOverlayLogoName(file.name);
+                  if (overlayLogoPreviewUrl) URL.revokeObjectURL(overlayLogoPreviewUrl);
+                  setOverlayLogoPreviewUrl(URL.createObjectURL(file));
+                }}
+              />
+            </label>
+
+            {overlayLogoBytes && (
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[10px] text-slate-500">Vị trí Logo</label>
+                  <select
+                    value={overlayLogoPosition}
+                    onChange={(e) => setOverlayLogoPosition(e.target.value)}
+                    className="w-full bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs"
+                  >
+                    <option value="top-right">Góc trên Phải</option>
+                    <option value="top-left">Góc trên Trái</option>
+                    <option value="bottom-right">Góc dưới Phải</option>
+                    <option value="bottom-left">Góc dưới Trái</option>
+                    <option value="center">Chính giữa</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[10px] text-slate-500">Rộng Logo (mm)</label>
+                  <input
+                    type="number"
+                    min="6"
+                    max="200"
+                    value={overlayLogoWidthMm}
+                    onChange={(e) => setOverlayLogoWidthMm(Math.max(6, parseFloat(e.target.value) || 28))}
+                    className="w-full bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs font-mono"
+                  />
+                </div>
+                <div className="col-span-2 flex items-center justify-between gap-2">
+                  <span className="text-[10px] text-slate-500">Độ rõ Logo ({Math.round(overlayLogoOpacity * 100)}%)</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOverlayLogoBytes(null);
+                      setOverlayLogoType(null);
+                      setOverlayLogoName('');
+                      if (overlayLogoPreviewUrl) URL.revokeObjectURL(overlayLogoPreviewUrl);
+                      setOverlayLogoPreviewUrl(null);
+                    }}
+                    className="text-[11px] text-rose-600 hover:underline cursor-pointer"
+                  >
+                    Xóa Logo
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center justify-between text-xs pt-1">
+              <span className="text-slate-600">Phạm vi trang:</span>
+              <select
+                value={overlayScope}
+                onChange={(e) => setOverlayScope(e.target.value)}
+                className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-semibold"
+              >
+                <option value="all">Tất cả các trang</option>
+                <option value="odd">Chỉ trang Lẻ (1, 3, 5...)</option>
+                <option value="even">Chỉ trang Chẵn (2, 4, 6...)</option>
+                <option value="current">Chỉ trang đang xem (#{activePageIdx + 1})</option>
+              </select>
             </div>
           </div>
         )}

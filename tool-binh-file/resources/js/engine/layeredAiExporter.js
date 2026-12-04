@@ -12,7 +12,7 @@
 
 import { PDFDocument, PDFName, PDFString, PDFArray, PDFDict, PDFRawStream, PDFNumber } from 'pdf-lib';
 import { transformContourByRigidMatrixMm } from './cutVectorExporter.js';
-import { LAYER_ROLES } from './machineCompatibilityProfiles.js';
+import { LAYER_ROLES, MARK_COLOR_MODES } from './machineCompatibilityProfiles.js';
 
 const MM_TO_PT = 72 / 25.4;
 
@@ -52,10 +52,11 @@ export function ensureSpotCutContourColorSpace(doc, page, spotName = 'CutContour
   return 'CS_CutContour';
 }
 
-function registerOcgLayers(doc, page, layerNames) {
+function registerOcgLayers(doc, page, layerNames, offLayerNames = []) {
   const ctx = doc.context;
   const ocgRefs = [];
   const tagByName = {};
+  const offSet = new Set(offLayerNames || []);
 
   const res = page.node.Resources();
   let props = res.lookup(PDFName.of('Properties'));
@@ -67,12 +68,20 @@ function registerOcgLayers(doc, page, layerNames) {
   for (let i = 0; i < layerNames.length; i++) {
     const name = layerNames[i];
     const tag = `OC_${i}`;
-    const ocgDict = ctx.obj({
+    const isOff = offSet.has(name);
+    const ocgDictObj = {
       Type: PDFName.of('OCG'),
       Name: PDFString.of(name),
-    });
+    };
+    if (isOff) {
+      ocgDictObj.Usage = ctx.obj({
+        Print: ctx.obj({ PrintState: PDFName.of('OFF') }),
+        View: ctx.obj({ ViewState: PDFName.of('OFF') }),
+      });
+    }
+    const ocgDict = ctx.obj(ocgDictObj);
     const ocgRef = ctx.register(ocgDict);
-    ocgRefs.push(ocgRef);
+    ocgRefs.push({ name, ref: ocgRef, isOff });
     props.set(PDFName.of(tag), ocgRef);
     tagByName[name] = tag;
   }
@@ -80,18 +89,27 @@ function registerOcgLayers(doc, page, layerNames) {
   const ocgsArr = PDFArray.withContext(ctx);
   const orderArr = PDFArray.withContext(ctx);
   const onArr = PDFArray.withContext(ctx);
-  for (const ref of ocgRefs) {
-    ocgsArr.push(ref);
-    orderArr.push(ref);
-    onArr.push(ref);
+  const offArr = PDFArray.withContext(ctx);
+  for (const item of ocgRefs) {
+    ocgsArr.push(item.ref);
+    orderArr.push(item.ref);
+    if (item.isOff) {
+      offArr.push(item.ref);
+    } else {
+      onArr.push(item.ref);
+    }
   }
 
-  const defaultConfig = ctx.obj({
+  const defaultConfigObj = {
     Name: PDFString.of('Default'),
     BaseState: PDFName.of('ON'),
     ON: onArr,
     Order: orderArr,
-  });
+  };
+  if (offArr.size() > 0) {
+    defaultConfigObj.OFF = offArr;
+  }
+  const defaultConfig = ctx.obj(defaultConfigObj);
 
   const ocProps = ctx.obj({
     OCGs: ocgsArr,
@@ -133,7 +151,17 @@ function buildCirclePathOps(cxPt, cyPt, rPt) {
   ].join('\n');
 }
 
-function buildRegMarksStreamOps({ sheetWidthMm, sheetHeightMm, markInsetMm, markSizeMm, pontType }) {
+function buildRegMarksStreamOps({
+  sheetWidthMm,
+  sheetHeightMm,
+  markInsetMm,
+  markSizeMm,
+  pontType,
+  strokeMm = 1.0,
+  orientationDots = false,
+  orientationDotsCount = null,
+  markColorMode = MARK_COLOR_MODES.STANDARD_K100,
+}) {
   if (!pontType || pontType === 'none') return '';
   const corners = [
     { cx: markInsetMm, cy: markInsetMm, corner: 'TL' },
@@ -141,10 +169,30 @@ function buildRegMarksStreamOps({ sheetWidthMm, sheetHeightMm, markInsetMm, mark
     { cx: markInsetMm, cy: sheetHeightMm - markInsetMm, corner: 'BL' },
     { cx: sheetWidthMm - markInsetMm, cy: sheetHeightMm - markInsetMm, corner: 'BR' },
   ];
-  const ops = ['q', '0 0 0 1 k', '0 0 0 1 K'];
+  const isHighContrast = markColorMode === MARK_COLOR_MODES.HIGH_CONTRAST_RED_ON_BLACK;
+  const padMarginPt = 2.0 * MM_TO_PT;
+  const ops = ['q'];
+
+  const setMarkColor = () => {
+    if (isHighContrast) {
+      ops.push('0 1 1 0 k', '0 1 1 0 K');
+    } else {
+      ops.push('0 0 0 1 k', '0 0 0 1 K');
+    }
+  };
 
   if (pontType === 'circle5mm' || pontType === 'circleHollow') {
     const rPt = (markSizeMm / 2) * MM_TO_PT;
+    if (isHighContrast) {
+      ops.push('0 0 0 1 k');
+      const padHalfPt = rPt + padMarginPt;
+      for (const c of corners) {
+        const cxPt = c.cx * MM_TO_PT;
+        const cyPt = (sheetHeightMm - c.cy) * MM_TO_PT;
+        ops.push(`${fmt(cxPt - padHalfPt)} ${fmt(cyPt - padHalfPt)} ${fmt(padHalfPt * 2)} ${fmt(padHalfPt * 2)} re`, 'f');
+      }
+    }
+    setMarkColor();
     if (pontType === 'circleHollow') ops.push(`${fmt(0.45 * MM_TO_PT)} w`);
     for (const c of corners) {
       const cxPt = c.cx * MM_TO_PT;
@@ -152,12 +200,48 @@ function buildRegMarksStreamOps({ sheetWidthMm, sheetHeightMm, markInsetMm, mark
       ops.push(buildCirclePathOps(cxPt, cyPt, rPt));
       ops.push(pontType === 'circleHollow' ? 'S' : 'f');
     }
+  } else if (pontType === 'square') {
+    const sizePt = markSizeMm * MM_TO_PT;
+    const halfPt = sizePt / 2;
+    if (isHighContrast) {
+      ops.push('0 0 0 1 k');
+      const padHalfPt = halfPt + padMarginPt;
+      for (const c of corners) {
+        const cxPt = c.cx * MM_TO_PT;
+        const cyPt = (sheetHeightMm - c.cy) * MM_TO_PT;
+        ops.push(`${fmt(cxPt - padHalfPt)} ${fmt(cyPt - padHalfPt)} ${fmt(padHalfPt * 2)} ${fmt(padHalfPt * 2)} re`, 'f');
+      }
+    }
+    setMarkColor();
+    for (const c of corners) {
+      const cxPt = c.cx * MM_TO_PT;
+      const cyPt = (sheetHeightMm - c.cy) * MM_TO_PT;
+      ops.push(`${fmt(cxPt - halfPt)} ${fmt(cyPt - halfPt)} ${fmt(sizePt)} ${fmt(sizePt)} re`, 'f');
+    }
   } else if (pontType === 'graphtec' || pontType === 'graphtecType2') {
     const isType2 = pontType === 'graphtecType2';
-    const rawArmMm = Math.max(5, markSizeMm * 1.8);
+    const rawArmMm = Math.max(5, Math.min(20, markSizeMm >= 8 ? markSizeMm : markSizeMm * 1.8));
     const effArmMm = isType2 ? Math.min(rawArmMm, Math.max(3, markInsetMm - 1.2)) : rawArmMm;
     const armPt = effArmMm * MM_TO_PT;
-    const strokePt = 0.6 * MM_TO_PT;
+    const resolvedStrokeMm = Number(strokeMm) > 0 ? Number(strokeMm) : 1.0;
+    const strokePt = resolvedStrokeMm * MM_TO_PT;
+
+    if (isHighContrast) {
+      ops.push('0 0 0 1 k');
+      for (const c of corners) {
+        const cxPt = c.cx * MM_TO_PT;
+        const cyPt = (sheetHeightMm - c.cy) * MM_TO_PT;
+        const sx = (c.corner.includes('L') ? 1 : -1) * (isType2 ? -1 : 1);
+        const syPdf = (c.corner.includes('T') ? -1 : 1) * (isType2 ? -1 : 1);
+        const xMin = Math.min(cxPt, cxPt + sx * armPt) - padMarginPt;
+        const xMax = Math.max(cxPt, cxPt + sx * armPt) + padMarginPt;
+        const yMin = Math.min(cyPt, cyPt + syPdf * armPt) - padMarginPt;
+        const yMax = Math.max(cyPt, cyPt + syPdf * armPt) + padMarginPt;
+        ops.push(`${fmt(xMin)} ${fmt(yMin)} ${fmt(xMax - xMin)} ${fmt(yMax - yMin)} re`, 'f');
+      }
+    }
+
+    setMarkColor();
     ops.push(`${fmt(strokePt)} w`, '0 j', '2 J');
     for (const c of corners) {
       const cxPt = c.cx * MM_TO_PT;
@@ -170,6 +254,23 @@ function buildRegMarksStreamOps({ sheetWidthMm, sheetHeightMm, markInsetMm, mark
         `${fmt(cxPt)} ${fmt(cyPt + syPdf * armPt)} l`,
         'S'
       );
+
+      // Optional horizontal orientation dots next to bottom-right L-mark (...┘)
+      const resolvedDotCount =
+        orientationDotsCount != null
+          ? Math.max(0, Math.floor(Number(orientationDotsCount) || 0))
+          : typeof orientationDots === 'number'
+            ? Math.max(0, Math.floor(orientationDots))
+            : orientationDots
+              ? 2
+              : 0;
+      if (resolvedDotCount > 0 && !isType2 && c.corner === 'BR') {
+        const dotRPt = Math.max(0.6, resolvedStrokeMm * 0.75) * MM_TO_PT;
+        for (let d = 0; d < resolvedDotCount; d++) {
+          const dotX = cxPt - (effArmMm + 2.2 * (d + 1)) * MM_TO_PT;
+          ops.push(buildCirclePathOps(dotX, cyPt, dotRPt), 'f');
+        }
+      }
     }
   }
   ops.push('Q');
@@ -211,6 +312,14 @@ export async function exportLayeredAiFiles({
   spotColorName = 'CutContour',
   includeBleedOutline = false,
   baseFileName = 'tem',
+  markStrokeMm = 1.0,
+  orientationDots = false,
+  orientationDotsCount = null,
+  markColorMode = MARK_COLOR_MODES.STANDARD_K100,
+  straightGridCutlines = null,
+  safePolygonMm = null,
+  includeVungInLayer = false,
+  exportMode = 'full',
 } = {}) {
   const imp = v1PlanState?.checkpoint?.batchPlan?.impositionPlan;
   const jobs = v1PlanState?.jobs || [];
@@ -218,9 +327,34 @@ export async function exportLayeredAiFiles({
     throw new Error('Không có kế hoạch V1/H.2 hợp lệ để xuất file AI phân lớp.');
   }
 
+  const resolvedExportMode =
+    exportMode === 'print_only' || exportMode === 'cut_only' ? exportMode : 'full';
+  const includeDesign = resolvedExportMode === 'full' || resolvedExportMode === 'print_only';
+  const includeCutLine = resolvedExportMode === 'full' || resolvedExportMode === 'cut_only';
+  const includeCrease = resolvedExportMode === 'full';
+  const includeBleed = resolvedExportMode === 'full' && Boolean(includeBleedOutline);
+  const hasVungIn =
+    resolvedExportMode === 'full' &&
+    Boolean(includeVungInLayer) &&
+    Array.isArray(safePolygonMm) &&
+    safePolygonMm.length >= 3;
+
+  const resolvedOrientationDotsCount =
+    orientationDotsCount != null
+      ? Math.max(0, Math.floor(Number(orientationDotsCount) || 0))
+      : imp.productionProfile?.orientationDotsCount != null
+        ? Math.max(0, Math.floor(Number(imp.productionProfile.orientationDotsCount) || 0))
+        : v1PlanState?.uiParams?.orientationDotsCount != null
+          ? Math.max(0, Math.floor(Number(v1PlanState.uiParams.orientationDotsCount) || 0))
+          : typeof orientationDots === 'number'
+            ? Math.max(0, Math.floor(orientationDots))
+            : orientationDots
+              ? 2
+              : 0;
+
   const jobMap = new Map(jobs.map((j) => [j.jobId, j]));
   const safeBase = (baseFileName || 'tem').replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_\-. ]+/g, '_');
-  const printSrcDoc = printPdfBytes ? await PDFDocument.load(printPdfBytes) : null;
+  const printSrcDoc = includeDesign && printPdfBytes ? await PDFDocument.load(printPdfBytes) : null;
   const markInsetMm = Number(imp.productionProfile?.markInsetMm ?? v1PlanState?.summary?.markInsetMm ?? 10);
   const markSizeMm = Number(imp.productionProfile?.markSizeMm ?? v1PlanState?.summary?.markSizeMm ?? 5);
 
@@ -235,25 +369,22 @@ export async function exportLayeredAiFiles({
     const page = aiDoc.addPage([wPt, hPt]);
     page.setCropBox(0, 0, wPt, hPt);
 
-    const layerNames = includeBleedOutline
-      ? [
-          LAYER_ROLES.REGMARK,
-          LAYER_ROLES.CUTLINE,
-          LAYER_ROLES.CREASE,
-          LAYER_ROLES.BLEED,
-          LAYER_ROLES.DESIGN,
-        ]
-      : [
-          LAYER_ROLES.REGMARK,
-          LAYER_ROLES.CUTLINE,
-          LAYER_ROLES.CREASE,
-          LAYER_ROLES.DESIGN,
-        ];
-    const tagByName = registerOcgLayers(aiDoc, page, layerNames);
-    const spotCsTag = requireSpotCutContour ? ensureSpotCutContourColorSpace(aiDoc, page, spotColorName) : null;
+    const layerNames = [LAYER_ROLES.REGMARK];
+    if (includeCutLine) layerNames.push(LAYER_ROLES.CUTLINE);
+    if (includeCrease) layerNames.push(LAYER_ROLES.CREASE);
+    if (includeBleed) layerNames.push(LAYER_ROLES.BLEED);
+    if (includeDesign) layerNames.push(LAYER_ROLES.DESIGN);
+    if (hasVungIn) layerNames.push('Vung In');
+
+    const offLayerNames = hasVungIn ? ['Vung In'] : [];
+    const tagByName = registerOcgLayers(aiDoc, page, layerNames, offLayerNames);
+    const spotCsTag =
+      includeCutLine && requireSpotCutContour
+        ? ensureSpotCutContourColorSpace(aiDoc, page, spotColorName)
+        : null;
 
     // 1. Design Layer (bottom-most artwork from PRINT.pdf embedded at 0,0 -> 0.000mm registration)
-    if (printSrcDoc && sIdx < printSrcDoc.getPageCount()) {
+    if (includeDesign && printSrcDoc && sIdx < printSrcDoc.getPageCount()) {
       const [embeddedPrint] = await aiDoc.embedPages([printSrcDoc.getPage(sIdx)]);
       const xObjName = 'XObj_DesignPage';
       const res = page.node.Resources();
@@ -274,7 +405,7 @@ export async function exportLayeredAiFiles({
     }
 
     // 2. Optional Bleed Outline Layer (OFF by default so cutter software never mistakes it for a cut path)
-    if (includeBleedOutline) {
+    if (includeBleed) {
       const bleedOps = [
         `/OC /${tagByName[LAYER_ROLES.BLEED]} BDC`,
         'q',
@@ -295,42 +426,94 @@ export async function exportLayeredAiFiles({
     }
 
     // 3. Crease Layer (clean empty layer ready for creasing tools if needed)
-    const creaseOps = [
-      `/OC /${tagByName[LAYER_ROLES.CREASE]} BDC`,
-      'q',
-      '0 0.5 1 0 K',
-      '0.5 w',
-      'Q',
-      'EMC',
-    ].join('\n');
-    appendRawContentStream(aiDoc, page, creaseOps);
-
-    // 4. CutLine Layer (exact original Bézier CUT, stroke-only, 0 fill, Spot Color CutContour)
-    const cutOps = [
-      `/OC /${tagByName[LAYER_ROLES.CUTLINE]} BDC`,
-      'q',
-      spotCsTag ? `/${spotCsTag} CS\n1 SCN` : '0 1 0 0 K',
-      '0.25 w',
-      '[] 0 d',
-    ];
-    for (const pl of sheet.placements || []) {
-      const job = jobMap.get(pl.jobId);
-      const cGeo = job?.productionGeometry?.cutTargetMm;
-      if (!cGeo) continue;
-      const cWorld = transformContourByRigidMatrixMm(cGeo, pl.rigidMatrixMm);
-      const pathStr = contourToPdfPathOps(cWorld?.beziersMm, sheet.heightMm);
-      if (pathStr) cutOps.push(pathStr, 'S');
+    if (includeCrease) {
+      const creaseOps = [
+        `/OC /${tagByName[LAYER_ROLES.CREASE]} BDC`,
+        'q',
+        '0 0.5 1 0 K',
+        '0.5 w',
+        'Q',
+        'EMC',
+      ].join('\n');
+      appendRawContentStream(aiDoc, page, creaseOps);
     }
-    cutOps.push('Q', 'EMC');
-    appendRawContentStream(aiDoc, page, cutOps.join('\n'));
 
-    // 5. RegMark Layer (top-most 4 corner marks, CMYK K=100%)
+    // 4. CutLine Layer (exact original Bézier CUT or 1-dao straight grid cutlines, stroke-only, 0 fill, Spot Color CutContour)
+    if (includeCutLine) {
+      const cutOps = [
+        `/OC /${tagByName[LAYER_ROLES.CUTLINE]} BDC`,
+        'q',
+        spotCsTag ? `/${spotCsTag} CS\n1 SCN` : '0 1 0 0 K',
+        '0.25 w',
+        '[] 0 d',
+      ];
+      const sheetGridSource =
+        sheet.straightGridCutlines ||
+        (Array.isArray(straightGridCutlines) && straightGridCutlines[sIdx]?.allLines
+          ? straightGridCutlines[sIdx]
+          : straightGridCutlines);
+      const gridLines = Array.isArray(sheetGridSource)
+        ? sheetGridSource
+        : Array.isArray(sheetGridSource?.allLines)
+          ? sheetGridSource.allLines
+          : null;
+
+      if (gridLines && gridLines.length > 0) {
+        for (const ln of gridLines) {
+          cutOps.push(
+            `${fmt(ln.x1 * MM_TO_PT)} ${fmt((sheet.heightMm - ln.y1) * MM_TO_PT)} m`,
+            `${fmt(ln.x2 * MM_TO_PT)} ${fmt((sheet.heightMm - ln.y2) * MM_TO_PT)} l`,
+            'S'
+          );
+        }
+      } else {
+        for (const pl of sheet.placements || []) {
+          const job = jobMap.get(pl.jobId);
+          const cGeo = job?.productionGeometry?.cutTargetMm;
+          if (!cGeo) continue;
+          const cWorld = transformContourByRigidMatrixMm(cGeo, pl.rigidMatrixMm);
+          const pathStr = contourToPdfPathOps(cWorld?.beziersMm, sheet.heightMm);
+          if (pathStr) cutOps.push(pathStr, 'S');
+        }
+      }
+      cutOps.push('Q', 'EMC');
+      appendRawContentStream(aiDoc, page, cutOps.join('\n'));
+    }
+
+    // 4.5. Optional non-printing Vung In safe-zone guide layer (OFF by default in /D)
+    if (hasVungIn) {
+      const polyOps = [
+        `/OC /${tagByName['Vung In']} BDC`,
+        'q',
+        '0 1 0 0 K',
+        '0.35 w',
+        '[3 2] 0 d',
+      ];
+      for (let i = 0; i < safePolygonMm.length; i++) {
+        const [px, py] = safePolygonMm[i];
+        const op = i === 0 ? 'm' : 'l';
+        polyOps.push(`${fmt(px * MM_TO_PT)} ${fmt((sheet.heightMm - py) * MM_TO_PT)} ${op}`);
+      }
+      polyOps.push('h', 'S', 'Q', 'EMC');
+      appendRawContentStream(aiDoc, page, polyOps.join('\n'));
+    }
+
+    // 5. RegMark Layer (top-most 4 corner marks, Standard K100 or High-Contrast Red-on-Black)
+    const resolvedColorMode =
+      markColorMode ||
+      imp.productionProfile?.markColorMode ||
+      v1PlanState?.uiParams?.markColorMode ||
+      MARK_COLOR_MODES.STANDARD_K100;
     const markBody = buildRegMarksStreamOps({
       sheetWidthMm: sheet.widthMm,
       sheetHeightMm: sheet.heightMm,
       markInsetMm,
       markSizeMm,
       pontType,
+      strokeMm: markStrokeMm,
+      orientationDots,
+      orientationDotsCount: resolvedOrientationDotsCount,
+      markColorMode: resolvedColorMode,
     });
     const regOps = [
       `/OC /${tagByName[LAYER_ROLES.REGMARK]} BDC`,
@@ -339,13 +522,23 @@ export async function exportLayeredAiFiles({
     ].join('\n');
     appendRawContentStream(aiDoc, page, regOps);
 
+    const modePrefix =
+      resolvedExportMode === 'cut_only'
+        ? 'PrintKitV1_CutOnly'
+        : resolvedExportMode === 'print_only'
+          ? 'PrintKitV1_PrintOnly'
+          : 'PrintKitV1_KhuonBe';
+
     const bytes = await aiDoc.save({ useObjectStreams: false });
     aiFiles.push({
       pageNumber: sIdx + 1,
-      fileName: `PrintKitV1_KhuonBe_${safeBase}_TRANG_${sIdx + 1}.ai`,
+      fileName: `${modePrefix}_${safeBase}_TRANG_${sIdx + 1}.ai`,
       bytes,
       layers: layerNames,
+      exportMode: resolvedExportMode,
       hasSpotCutContour: Boolean(spotCsTag),
+      hasVungInLayer: hasVungIn,
+      orientationDotsCount: resolvedOrientationDotsCount,
       placementCount: (sheet.placements || []).length,
     });
   }
