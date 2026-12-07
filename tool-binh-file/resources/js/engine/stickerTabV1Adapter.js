@@ -721,11 +721,49 @@ function serializeNumMap(obj) {
     .join(',');
 }
 
-function chooseGridOrientation({ cellW, cellH, safeW, safeH, cutGapXMm, cutGapYMm, stickerLayout, allowRotationMode = ROTATION_MODES.ROT_90_180 }) {
+function chooseGridOrientation({ cellW, cellH, safeW, safeH, cutGapXMm, cutGapYMm, stickerLayout, allowRotationMode = ROTATION_MODES.ROT_90_180, forcedRotationDeg = null }) {
   const fits0 = cellW <= safeW + 1e-6 && cellH <= safeH + 1e-6;
   const cols0 = fits0 ? Math.max(1, Math.floor((safeW + cutGapXMm + 1e-6) / Math.max(0.1, cellW + cutGapXMm))) : 0;
   const rows0 = fits0 ? Math.max(1, Math.floor((safeH + cutGapYMm + 1e-6) / Math.max(0.1, cellH + cutGapYMm))) : 0;
   const cap0 = cols0 * rows0;
+
+  if (forcedRotationDeg === 90) {
+    const fits90 = cellH <= safeW + 1e-6 && cellW <= safeH + 1e-6;
+    const cols90 = fits90 ? Math.max(1, Math.floor((safeW + cutGapXMm + 1e-6) / Math.max(0.1, cellH + cutGapXMm))) : 0;
+    const rows90 = fits90 ? Math.max(1, Math.floor((safeH + cutGapYMm + 1e-6) / Math.max(0.1, cellW + cutGapYMm))) : 0;
+    const cap90 = cols90 * rows90;
+    if (fits90) {
+      return {
+        rotationDeg: 90,
+        maxFitCols: Math.max(1, cols90),
+        maxFitRows: Math.max(1, rows90),
+        effW: cellH,
+        effH: cellW,
+        cap: cap90,
+        fits: true,
+      };
+    }
+  } else if (forcedRotationDeg === 180) {
+    return {
+      rotationDeg: 180,
+      maxFitCols: Math.max(1, cols0),
+      maxFitRows: Math.max(1, rows0),
+      effW: cellW,
+      effH: cellH,
+      cap: cap0,
+      fits: fits0,
+    };
+  } else if (forcedRotationDeg === 0) {
+    return {
+      rotationDeg: 0,
+      maxFitCols: Math.max(1, cols0),
+      maxFitRows: Math.max(1, rows0),
+      effW: cellW,
+      effH: cellH,
+      cap: cap0,
+      fits: fits0,
+    };
+  }
 
   const allowRot90 =
     allowRotationMode === ROTATION_MODES.ROT_90 ||
@@ -1089,6 +1127,14 @@ export async function buildV1StickerTabPlan({
       smartClusterMode !== CLUSTER_MODES.NONE ||
       allowRotationMode === ROTATION_MODES.ROT_180);
 
+  const forcedOptRot =
+    selectedImpositionOptionId &&
+    activeSmartOption &&
+    Array.isArray(activeSmartOption.rotationsUsed) &&
+    activeSmartOption.rotationsUsed.length === 1
+      ? activeSmartOption.rotationsUsed[0]
+      : null;
+
   const canPackMultiSkuNup =
     !useSmartBlueprintPath &&
     collation === 'sequential' &&
@@ -1165,6 +1211,7 @@ export async function buildV1StickerTabPlan({
       cutGapYMm,
       stickerLayout,
       allowRotationMode,
+      forcedRotationDeg: forcedOptRot,
     });
     if (!orient.fits || orient.cap < 1) {
       return {
@@ -1304,6 +1351,7 @@ export async function buildV1StickerTabPlan({
         cutGapYMm,
         stickerLayout,
         allowRotationMode,
+        forcedRotationDeg: forcedOptRot,
       });
 
       const maxFitCols = orient.maxFitCols;
@@ -1507,6 +1555,8 @@ export async function buildV1StickerTabPlan({
     : null;
   const resolvedSelectedOptionId = useSmartBlueprintPath
     ? activeSmartOption?.optionId || null
+    : selectedImpositionOptionId && activeSmartOption && activeSmartOption.optionId === selectedImpositionOptionId
+    ? activeSmartOption.optionId
     : matchedOptionWhenNotSmartPath?.optionId || null;
   const overlayBySheet = previewPlan.sheets.map((sh) => analyzeArtworkCutOverlay(sh));
   const planObj = {

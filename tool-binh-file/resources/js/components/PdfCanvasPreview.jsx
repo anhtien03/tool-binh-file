@@ -636,15 +636,21 @@ export default function PdfCanvasPreview({
           ctx.restore();
 
           if (layerFilter === 'all' && !p.v1Placement) {
-            ctx.strokeStyle = p.block === 'secondary' ? 'rgba(245, 158, 11, 0.85)' : 'rgba(100, 116, 139, 0.6)';
-            ctx.lineWidth = 0.85;
+            // High-visibility Trim / Cut Line (white halo + crisp rose-red #e11d48 matching legend)
+            ctx.save();
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+            ctx.lineWidth = 2.6;
             ctx.strokeRect(xPx, yPx, wPx, hPx);
+            ctx.strokeStyle = p.block === 'secondary' ? '#d97706' : '#e11d48';
+            ctx.lineWidth = 1.5;
+            ctx.strokeRect(xPx, yPx, wPx, hPx);
+            ctx.restore();
 
             if (showBleedOverlay && (p.clipBleed.left > 0 || p.clipBleed.right > 0 || p.clipBleed.top > 0 || p.clipBleed.bottom > 0)) {
               ctx.save();
-              ctx.strokeStyle = 'rgba(239, 68, 68, 0.75)';
-              ctx.lineWidth = 0.8;
-              ctx.setLineDash([3, 2]);
+              ctx.strokeStyle = '#06b6d4';
+              ctx.lineWidth = 1.2;
+              ctx.setLineDash([4, 2.5]);
               ctx.strokeRect(clipX, clipY, clipW, clipH);
               ctx.restore();
             }
@@ -855,11 +861,51 @@ export default function PdfCanvasPreview({
         ctx.restore();
       }
 
+      // Draw Booklet / Brochure Fold Lines, Collation Staircase Mark & Zine Slit Line if present
+      if (Array.isArray(activeSheet.foldLinesMm) && activeSheet.foldLinesMm.length > 0) {
+        ctx.save();
+        ctx.strokeStyle = '#2563eb';
+        ctx.lineWidth = 1.3;
+        ctx.setLineDash([5, 3]);
+        for (const fl of activeSheet.foldLinesMm) {
+          ctx.beginPath();
+          ctx.moveTo(fl.x1 * scale, fl.y1 * scale);
+          ctx.lineTo(fl.x2 * scale, fl.y2 * scale);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+      if (activeSheet.collationMarkMm) {
+        const cm = activeSheet.collationMarkMm;
+        ctx.save();
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(
+          (cm.xMm - (cm.widthMm || 1.5) / 2) * scale,
+          cm.yMm * scale,
+          (cm.widthMm || 1.5) * scale,
+          (cm.heightMm || 5) * scale
+        );
+        ctx.restore();
+      }
+      if (activeSheet.slitLineMm) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.moveTo(activeSheet.slitLineMm.x1 * scale, activeSheet.slitLineMm.y1 * scale);
+        ctx.lineTo(activeSheet.slitLineMm.x2 * scale, activeSheet.slitLineMm.y2 * scale);
+        ctx.stroke();
+        ctx.strokeStyle = '#e11d48';
+        ctx.lineWidth = 2.0;
+        ctx.stroke();
+        ctx.restore();
+      }
+
       // Draw Sticker CutContour Paths (unless printOnly)
       if (layerFilter !== 'printOnly' && activeSheet.stickerCutPaths && activeSheet.stickerCutPaths.length > 0) {
         ctx.save();
-        ctx.strokeStyle = layerFilter === 'overlay' ? overlayCutColor || '#e11d48' : '#e11d48';
-        ctx.lineWidth = layerFilter === 'overlay' ? Math.max(1, Number(overlayCutStrokePx) || 1.8) : 1.25;
+        const cutColor = layerFilter === 'overlay' ? overlayCutColor || '#e11d48' : '#e11d48';
+        const cutWidth = layerFilter === 'overlay' ? Math.max(1.5, Number(overlayCutStrokePx) || 2.0) : 1.75;
         for (const cp of activeSheet.stickerCutPaths) {
           ctx.beginPath();
           if (cp.kind === 'line') {
@@ -900,6 +946,12 @@ export default function PdfCanvasPreview({
               ctx.rect(rx, ry, rw, rh);
             }
           }
+          // Subtle white halo under-stroke so Cut line pops clearly on both dark and light artwork
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.82)';
+          ctx.lineWidth = cutWidth + 1.4;
+          ctx.stroke();
+          ctx.strokeStyle = cutColor;
+          ctx.lineWidth = cutWidth;
           ctx.stroke();
         }
         ctx.restore();
