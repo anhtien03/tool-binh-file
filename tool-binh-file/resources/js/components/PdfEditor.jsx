@@ -63,6 +63,9 @@ import {
   splitSheetwisePlatesPdf,
 } from '../engine/quickImpositionPresets';
 import {
+  VN_BOOK_PAPER_PRESETS,
+  BINDING_GLUE_PRESETS,
+  recommendCreepPerSheetMm,
   calculateSpineThicknessMm,
   computeSmythSewnSignatures,
   exportBookletCoverSpreadPdf,
@@ -74,7 +77,9 @@ import {
   BROCHURE_FOLD_TYPES,
   BOOKLET_BLEED_MODES,
   CREEP_DIRECTIONS,
+  TWO_UP_BOOKLET_MODES,
   computeExtendedBookletPlan,
+  exportExtendedBookletPdf,
   computeBookletPageBleedBox,
   applyBooklet3EdgeBleedPdf,
   applyBookletPageNumbersPdf,
@@ -82,6 +87,7 @@ import {
   getDuplexFlipInstruction,
   detectCoverFileIndices,
 } from '../engine/bookletImpositionExtension';
+import { exportBookletJobTicketPdf } from '../engine/bookletJobTicketExporter';
 import {
   downloadPrintKitProject,
   unpackPrintKitProject,
@@ -305,9 +311,15 @@ export default function PdfEditor() {
   const [bookletBleedMode, setBookletBleedMode] = useState(BOOKLET_BLEED_MODES.DOCUMENT);
   const [pagesPerSignature, setPagesPerSignature] = useState(16);
   const [coverPagesAtEnd, setCoverPagesAtEnd] = useState(0);
-  // Wave 1 Card 15: Smyth-Sewn, Perfect Bound Cover Spread & Back-to-Back 180°
-  const [bookletPaperThicknessMm, setBookletPaperThicknessMm] = useState(0.1);
-  const [bookletGlueMm, setBookletGlueMm] = useState(0.6);
+  // Wave 1 Card 15 + Booklet Pro: Paper & Glue Presets, French Flaps, Spine Milling, Collation Marks & 2-Up Gang Booklet
+  const [bookletPaperPresetId, setBookletPaperPresetId] = useState('couche_150');
+  const [bookletPaperThicknessMm, setBookletPaperThicknessMm] = useState(0.125);
+  const [bookletGlueType, setBookletGlueType] = useState('eva');
+  const [bookletGlueMm, setBookletGlueMm] = useState(0.8);
+  const [bookletFlapWidthMm, setBookletFlapWidthMm] = useState(0);
+  const [bookletSpineMillingMm, setBookletSpineMillingMm] = useState(0);
+  const [bookletDrawSpineMarks, setBookletDrawSpineMarks] = useState(true);
+  const [bookletTwoUpMode, setBookletTwoUpMode] = useState('off');
   const [bookletBackToBack180, setBookletBackToBack180] = useState(false);
 
   // Wave 1 Card 13: Duplex Mirror Sticker (Bế rớt 2 mặt lật gương)
@@ -910,16 +922,28 @@ export default function PdfEditor() {
 
   const legacyPlan = useMemo(() => computeImpositionPlan(pdfPages, legacyConfig), [pdfPages, legacyConfig]);
 
-  // Phase 2 + Booklet Pro: Additive Booklet Expansion plan (brochure, wireO top, flexible signatures 12/20/24/32p, creep outward, nupBook, zine8)
+  // Phase 2 + Booklet Pro: Additive Booklet Expansion plan (brochure, wireO top, flexible signatures, 2-up, spine milling, spine marks, creep outward, nupBook, zine8)
   const usesExtendedBooklet =
     mode === 'booklet' &&
     (bookletStyle === EXTENDED_BOOKLET_STYLES.BROCHURE ||
       bookletStyle === EXTENDED_BOOKLET_STYLES.NUP_BOOK ||
       (bookletStyle === EXTENDED_BOOKLET_STYLES.WIRE_O && bookletBinding === 'top') ||
-      (bookletStyle === EXTENDED_BOOKLET_STYLES.PERFECT_BOUND &&
-        ([12, 20, 24, 32].includes(Number(pagesPerSignature)) || !bookletFillLastSaddle)) ||
+      bookletTwoUpMode !== 'off' ||
+      (bookletStyle === 'perfectBound' &&
+        ([12, 20, 24, 32].includes(Number(pagesPerSignature)) ||
+          !bookletFillLastSaddle ||
+          bookletSpineMillingMm > 0 ||
+          bookletDrawSpineMarks)) ||
       bookletCreepDirection === CREEP_DIRECTIONS.OUTWARD ||
       bookletStyle === EXTENDED_BOOKLET_STYLES.ZINE_8);
+
+  const activeBookletPaperPreset = useMemo(
+    () =>
+      Array.isArray(VN_BOOK_PAPER_PRESETS)
+        ? VN_BOOK_PAPER_PRESETS.find((p) => p.id === bookletPaperPresetId) || null
+        : null,
+    [bookletPaperPresetId]
+  );
 
   const extendedBookletPlan = useMemo(() => {
     if (!usesExtendedBooklet || pdfPages.length === 0) return null;
@@ -947,6 +971,10 @@ export default function PdfEditor() {
         nupPerSide: bookletNupPerSide,
         bindingGutterMm: bookletBindingGutterMm,
         otherGutterMm: bookletOtherGutterMm,
+        twoUpBookletMode: bookletTwoUpMode,
+        spineMillingMm: bookletSpineMillingMm,
+        spineMarginMm: bookletSpineMarginMm,
+        drawSignatureSpineMarks: bookletDrawSpineMarks,
         orientation,
         paperSize: legacyConfig.paperSizeKey,
         customW: Number(legacyConfig.customPaperWidth) || 325,
@@ -980,8 +1008,10 @@ export default function PdfEditor() {
     bookletNupPerSide,
     bookletBindingGutterMm,
     bookletOtherGutterMm,
-    brochureFoldType,
-    pagesPerSignature,
+    bookletTwoUpMode,
+    bookletSpineMillingMm,
+    bookletSpineMarginMm,
+    bookletDrawSpineMarks,
     orientation,
     bleedMm,
     marginTop,
@@ -1157,6 +1187,27 @@ export default function PdfEditor() {
     ? {
         ...legacyPlan,
         ...extendedBookletPlan,
+        sheets:
+          extendedBookletPlan.twoUpActive && extendedBookletPlan.centerSplitLineMm
+            ? extendedBookletPlan.sheets.map((sh) => {
+                const splitLine = extendedBookletPlan.centerSplitLineMm;
+                const existingFolds = Array.isArray(sh.foldLinesMm) ? sh.foldLinesMm : [];
+                const alreadyHasSplit = existingFolds.some(
+                  (fl) =>
+                    Math.abs((fl.x1 ?? 0) - splitLine.x1) < 0.01 &&
+                    Math.abs((fl.y1 ?? 0) - splitLine.y1) < 0.01 &&
+                    Math.abs((fl.x2 ?? 0) - splitLine.x2) < 0.01 &&
+                    Math.abs((fl.y2 ?? 0) - splitLine.y2) < 0.01
+                );
+                return alreadyHasSplit
+                  ? sh
+                  : {
+                      ...sh,
+                      centerSplitLineMm: splitLine,
+                      foldLinesMm: [...existingFolds, splitLine],
+                    };
+              })
+            : extendedBookletPlan.sheets,
         sheetDim: extendedBookletPlan.sheetDim || legacyPlan.sheetDim,
         summary: extendedBookletPlan.summary || legacyPlan.summary,
         stats: extendedBookletPlan.stats || legacyPlan.stats,
@@ -1488,7 +1539,27 @@ export default function PdfEditor() {
               })
             );
           }
-          pdfBytes = await exportImposedPdf(exportSources, plan, effectiveConfig);
+          if (mode === 'booklet' && usesExtendedBooklet && extendedBookletPlan && typeof exportExtendedBookletPdf === 'function') {
+            const extRes = await exportExtendedBookletPdf({
+              sourceFiles: exportSources,
+              plan: extendedBookletPlan,
+              config: effectiveConfig,
+              bleedMm,
+              markStyle,
+              markLength,
+              markOffset,
+              markThicknessPt,
+              registrationMarks,
+              registrationColor,
+              showSlugLine,
+              twoUpBookletMode: bookletTwoUpMode,
+              spineMillingMm: bookletSpineMillingMm,
+              drawSignatureSpineMarks: bookletDrawSpineMarks,
+            });
+            pdfBytes = extRes instanceof Uint8Array ? extRes : extRes?.pdfBytes;
+          } else {
+            pdfBytes = await exportImposedPdf(exportSources, plan, effectiveConfig);
+          }
           if (mode === 'booklet' && bookletBackToBack180) {
             const rotRes = await exportBackToBack180Pdf(pdfBytes);
             pdfBytes = rotRes.pdfBytes;
@@ -1767,7 +1838,28 @@ export default function PdfEditor() {
             })
           );
         }
-        let pdfBytesOutput = await exportImposedPdf(exportSources, plan, effectiveConfig);
+        let pdfBytesOutput;
+        if (mode === 'booklet' && usesExtendedBooklet && extendedBookletPlan && typeof exportExtendedBookletPdf === 'function') {
+          const extRes = await exportExtendedBookletPdf({
+            sourceFiles: exportSources,
+            plan: extendedBookletPlan,
+            config: effectiveConfig,
+            bleedMm,
+            markStyle,
+            markLength,
+            markOffset,
+            markThicknessPt,
+            registrationMarks,
+            registrationColor,
+            showSlugLine,
+            twoUpBookletMode: bookletTwoUpMode,
+            spineMillingMm: bookletSpineMillingMm,
+            drawSignatureSpineMarks: bookletDrawSpineMarks,
+          });
+          pdfBytesOutput = extRes instanceof Uint8Array ? extRes : extRes?.pdfBytes;
+        } else {
+          pdfBytesOutput = await exportImposedPdf(exportSources, plan, effectiveConfig);
+        }
         if (mode === 'grid' && duplexMode === 'sheetwise') {
           const plates = await splitSheetwisePlatesPdf(pdfBytesOutput);
           const pairs = [
@@ -1835,7 +1927,7 @@ export default function PdfEditor() {
     setCurrentSheetIndex(0);
   };
 
-  // Wave 1 Card 15: Export 1:1 Perfect Bound Cover Spread PDF (Back + Spine + Front + 4 Crease Marks)
+  // Wave 1 Card 15 + Booklet Pro: Export 1:1 Perfect Bound Cover Spread PDF (Back + Spine + Front + French Flaps)
   const handleExportBookletCoverSpread = async () => {
     if (!sourceFiles.length) return;
     setLoading(true);
@@ -1847,6 +1939,8 @@ export default function PdfEditor() {
         interiorPageCount: interiorPages,
         paperThicknessMm: bookletPaperThicknessMm,
         glueAllowanceMm: bookletGlueMm,
+        paperPresetId: bookletPaperPresetId !== 'custom' ? bookletPaperPresetId : undefined,
+        glueType: bookletGlueType !== 'custom' ? bookletGlueType : undefined,
       });
       const res = await exportBookletCoverSpreadPdf({
         sourcePdfBytes: srcBytes,
@@ -1855,13 +1949,15 @@ export default function PdfEditor() {
         spineMm,
         bleedMm: Math.max(2, bleedMm),
         hingeOffsetMm: 6,
+        flapWidthMm: bookletFlapWidthMm,
       });
       const blob = new Blob([res.pdfBytes], { type: 'application/pdf' });
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
       const base = (sourceFiles[0].file.name || 'book').replace(/\.pdf$/i, '');
-      a.download = `SpreadBia_Gay${res.spineMm}mm_${base}.pdf`;
+      const flapTag = bookletFlapWidthMm > 0 ? `_TaiGap${bookletFlapWidthMm}mm` : '';
+      a.download = `SpreadBia_Gay${res.spineMm}mm${flapTag}_${base}.pdf`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -1875,7 +1971,7 @@ export default function PdfEditor() {
     }
   };
 
-  // Phase 2: Download Blank Cover Spine Template PDF (Bìa 4 + Gáy + Bìa 1 + 4 đường cấn)
+  // Phase 2 + Booklet Pro: Download Blank Cover Spine Template PDF (Bìa 4 + Gáy + Bìa 1 + Tay gấp French Flaps)
   const handleDownloadBlankCoverTemplate = async () => {
     setLoading(true);
     setError(null);
@@ -1887,12 +1983,16 @@ export default function PdfEditor() {
         interiorPageCount: interiorPages,
         paperThicknessMm: bookletPaperThicknessMm,
         glueAllowanceMm: bookletGlueMm,
+        paperPresetId: bookletPaperPresetId !== 'custom' ? bookletPaperPresetId : undefined,
+        glueType: bookletGlueType !== 'custom' ? bookletGlueType : undefined,
       });
       const res = await exportBlankCoverTemplatePdf({
         trimWmm,
         trimHmm,
         spineMm,
         bleedMm: Math.max(2, Number(bleedMm) || 3),
+        hingeOffsetMm: 6,
+        flapWidthMm: bookletFlapWidthMm,
       });
       const pdfBytes = res instanceof Uint8Array ? res : res?.pdfBytes;
       if (!pdfBytes || pdfBytes.length === 0) {
@@ -1902,7 +2002,8 @@ export default function PdfEditor() {
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `KhungBia_Gay${spineMm}mm_${Math.round(trimWmm)}x${Math.round(trimHmm)}.pdf`;
+      const flapTag = bookletFlapWidthMm > 0 ? `_TaiGap${bookletFlapWidthMm}mm` : '';
+      a.download = `KhungBia_Gay${spineMm}mm${flapTag}_${Math.round(trimWmm)}x${Math.round(trimHmm)}.pdf`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -1911,6 +2012,105 @@ export default function PdfEditor() {
     } catch (err) {
       console.error(err);
       setError(err?.message || 'Không thể tải khung bìa có gáy (PDF).');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Booklet Pro: Export Vietnamese Factory Booklet Production Job Ticket PDF (Phieu-Lenh-Binh-Sach.pdf)
+  const handleExportBookletJobTicket = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const fp = pdfPages[0];
+      const trimWmm = Number(plan?.summary?.trimW || fp?.trimWmm || fp?.mediaWmm || 148);
+      const trimHmm = Number(plan?.summary?.trimH || fp?.trimHmm || fp?.mediaHmm || 210);
+      const sheetWmm = Number(plan?.sheetDim?.width || 420);
+      const sheetHmm = Number(plan?.sheetDim?.height || 297);
+      const paperMeta = PAPER_SIZES[paperSizeKey];
+      const sheetLabel =
+        paperSizeKey === 'Custom'
+          ? `Tùy chỉnh (${sheetWmm} × ${sheetHmm} mm)`
+          : `${paperMeta?.label || paperSizeKey} (${sheetWmm} × ${sheetHmm} mm)`;
+      const totalPages = Math.max(4, pdfPages.length || 16);
+      const interiorPages = bookletStyle === 'perfectBound' ? Math.max(4, totalPages - 4) : totalPages;
+      const spineCalc = calculateSpineThicknessMm({
+        interiorPageCount: interiorPages,
+        paperThicknessMm: bookletPaperThicknessMm,
+        glueAllowanceMm: bookletStyle === 'perfectBound' ? bookletGlueMm : 0,
+        paperPresetId: bookletPaperPresetId !== 'custom' ? bookletPaperPresetId : undefined,
+        glueType:
+          bookletStyle === 'perfectBound'
+            ? bookletGlueType !== 'custom'
+              ? bookletGlueType
+              : undefined
+            : 'none',
+      });
+      const activeSheets = Array.isArray(plan?.sheets) ? plan.sheets : [];
+      const physicalSheets =
+        Number(plan?.summary?.physicalSheets) ||
+        Math.max(1, Math.ceil(activeSheets.length / (bookletStyle === 'zine8' ? 1 : 2)));
+      const effSigCount =
+        Number(plan?.signatureCount || plan?.summary?.signatureCount) ||
+        (bookletStyle === 'perfectBound'
+          ? computeSmythSewnSignatures(totalPages, pagesPerSignature).signatureCount
+          : 1);
+      const effPaddedPages =
+        Number(plan?.summary?.paddedPages) ||
+        (bookletStyle === 'perfectBound'
+          ? effSigCount * pagesPerSignature
+          : Math.ceil(totalPages / 4) * 4);
+      const paperLabelVi = activeBookletPaperPreset
+        ? activeBookletPaperPreset.labelVi
+        : `Tùy chỉnh (${Number(bookletPaperThicknessMm || 0.1).toFixed(3)} mm)`;
+
+      const ticketRes = await exportBookletJobTicketPdf({
+        jobTitle: 'Lệnh Bình Sách & Gia Công Sau In',
+        sourceFileName: sourceFiles[0]?.file?.name || 'booklet.pdf',
+        trimWmm,
+        trimHmm,
+        sheetWmm,
+        sheetHmm,
+        sheetLabel,
+        bookletStyle,
+        bookletBinding,
+        totalPages,
+        paddedPages: effPaddedPages,
+        pagesPerSignature: bookletStyle === 'perfectBound' ? pagesPerSignature : effPaddedPages,
+        signatureCount: effSigCount,
+        sheetCount: physicalSheets,
+        paperLabelVi,
+        spineMm: bookletStyle === 'perfectBound' ? spineCalc.spineMm : spineCalc.rawPaperMm,
+        flapWidthMm: bookletStyle === 'perfectBound' ? bookletFlapWidthMm : 0,
+        bleedMm: bookletBleedMode === BOOKLET_BLEED_MODES.NONE ? 0 : bleedMm,
+        creepPerSheetMm: bookletStyle === 'saddleStitch' ? bookletCreep : 0,
+        creepDirection: bookletCreepDirection,
+        spineMillingMm: bookletStyle === 'perfectBound' ? bookletSpineMillingMm : 0,
+        twoUpBookletMode: extendedBookletPlan?.twoUpActive ? bookletTwoUpMode : 'off',
+        duplexFlipTitleVi: duplexFlipGuide?.titleVi || 'Lật cạnh ngắn (Short-Edge)',
+        sheets: activeSheets,
+        notesVi:
+          bookletTwoUpMode !== 'off' && extendedBookletPlan?.twoUpCannotFitReason
+            ? extendedBookletPlan.twoUpCannotFitReason
+            : '',
+      });
+      const pdfBytes = ticketRes instanceof Uint8Array ? ticketRes : ticketRes?.pdfBytes;
+      if (!pdfBytes || pdfBytes.length === 0) {
+        throw new Error('Không tạo được Phiếu Lệnh Bình Sách (PDF).');
+      }
+      const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'Phieu-Lenh-Binh-Sach.pdf';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => window.URL.revokeObjectURL(url), 5000);
+      setSuccess(true);
+    } catch (err) {
+      console.error(err);
+      setError(err?.message || 'Không thể xuất Phiếu Lệnh Bình Sách (PDF).');
     } finally {
       setLoading(false);
     }
@@ -1959,8 +2159,14 @@ export default function PdfEditor() {
         bookletCreep,
         pagesPerSignature,
         coverPagesAtEnd,
+        bookletPaperPresetId,
         bookletPaperThicknessMm,
+        bookletGlueType,
         bookletGlueMm,
+        bookletFlapWidthMm,
+        bookletSpineMillingMm,
+        bookletDrawSpineMarks,
+        bookletTwoUpMode,
         bookletBackToBack180,
         stickerUnit,
         stickerShape,
@@ -2061,8 +2267,14 @@ export default function PdfEditor() {
       if (s.bookletCreep != null) setBookletCreep(Number(s.bookletCreep) || 0);
       if (s.pagesPerSignature != null) setPagesPerSignature(Number(s.pagesPerSignature) || 8);
       if (s.coverPagesAtEnd != null) setCoverPagesAtEnd(Number(s.coverPagesAtEnd) || 0);
+      if (s.bookletPaperPresetId) setBookletPaperPresetId(s.bookletPaperPresetId);
       if (s.bookletPaperThicknessMm != null) setBookletPaperThicknessMm(Number(s.bookletPaperThicknessMm) || 0.1);
+      if (s.bookletGlueType) setBookletGlueType(s.bookletGlueType);
       if (s.bookletGlueMm != null) setBookletGlueMm(Number(s.bookletGlueMm) || 0.6);
+      if (s.bookletFlapWidthMm != null) setBookletFlapWidthMm(Math.max(0, Math.min(150, Number(s.bookletFlapWidthMm) || 0)));
+      if (s.bookletSpineMillingMm != null) setBookletSpineMillingMm(Math.max(0, Math.min(5, Number(s.bookletSpineMillingMm) || 0)));
+      if (typeof s.bookletDrawSpineMarks === 'boolean') setBookletDrawSpineMarks(s.bookletDrawSpineMarks);
+      if (s.bookletTwoUpMode) setBookletTwoUpMode(s.bookletTwoUpMode);
       if (typeof s.bookletBackToBack180 === 'boolean') setBookletBackToBack180(s.bookletBackToBack180);
       if (s.stickerUnit) setStickerUnit(s.stickerUnit);
       if (s.stickerShape) setStickerShape(s.stickerShape);
@@ -5369,11 +5581,23 @@ export default function PdfEditor() {
                       <option value={BROCHURE_FOLD_TYPES.TRIFOLD_C}>Gấp 3 kiểu C</option>
                       <option value={BROCHURE_FOLD_TYPES.TRIFOLD_Z}>Gấp 3 kiểu Z</option>
                       <option value={BROCHURE_FOLD_TYPES.GATEFOLD}>Gấp cửa sổ / Gatefold</option>
+                      <option value={BROCHURE_FOLD_TYPES.ROLL_4 || 'roll4'}>Gấp 4 cuộn (Roll-4 -2/-4mm)</option>
+                      <option value={BROCHURE_FOLD_TYPES.DOUBLE_PARALLEL || 'doubleParallel'}>Gấp 4 song song (Double Parallel)</option>
                     </select>
                     {(brochureFoldType === BROCHURE_FOLD_TYPES.TRIFOLD_C ||
                       brochureFoldType === BROCHURE_FOLD_TYPES.GATEFOLD) && (
                       <div className="text-[10px] text-[#064E3B] bg-[#DDF5EC]/60 border border-[#087F5B]/25 rounded px-2 py-1">
                         Tự động bù -2mm cánh gấp trong để gấp không bị cấn giấy.
+                      </div>
+                    )}
+                    {brochureFoldType === (BROCHURE_FOLD_TYPES.ROLL_4 || 'roll4') && (
+                      <div className="text-[10px] text-[#064E3B] bg-[#DDF5EC]/60 border border-[#087F5B]/25 rounded px-2 py-1">
+                        Tự động bù lùi -2mm / -4mm cho 2 cánh cuộn trong để gấp phẳng phiu.
+                      </div>
+                    )}
+                    {brochureFoldType === (BROCHURE_FOLD_TYPES.DOUBLE_PARALLEL || 'doubleParallel') && (
+                      <div className="text-[10px] text-[#064E3B] bg-[#DDF5EC]/60 border border-[#087F5B]/25 rounded px-2 py-1">
+                        Tự động bù cánh gấp đôi song song để tránh phồng mép giấy.
                       </div>
                     )}
                   </div>
@@ -5396,13 +5620,147 @@ export default function PdfEditor() {
                   </div>
                 )}
 
+                {/* Định lượng giấy ruột chuẩn xưởng Việt Nam */}
+                {(bookletStyle === 'saddleStitch' || bookletStyle === 'perfectBound') && (
+                  <div
+                    data-testid="booklet-paper-preset-card"
+                    className="flex flex-col gap-1.5 bg-[#F8FAFC] p-2.5 rounded-lg border border-[#E2E8F0]"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[11px] font-semibold text-[#17212F]">Định lượng giấy ruột:</label>
+                      <span className="text-[10px] font-mono font-bold text-[#087F5B]">
+                        {bookletPaperThicknessMm} mm/tờ
+                      </span>
+                    </div>
+                    <select
+                      data-testid="booklet-paper-preset-select"
+                      value={bookletPaperPresetId}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setBookletPaperPresetId(nextId);
+                        if (nextId !== 'custom' && Array.isArray(VN_BOOK_PAPER_PRESETS)) {
+                          const found = VN_BOOK_PAPER_PRESETS.find((p) => p.id === nextId);
+                          if (found) {
+                            setBookletPaperThicknessMm(found.caliperMm);
+                          }
+                        }
+                      }}
+                      className="bg-white border border-[#CBD5E1] rounded-md px-2 py-1.5 text-xs font-semibold text-[#17212F]"
+                    >
+                      {Array.isArray(VN_BOOK_PAPER_PRESETS) &&
+                        VN_BOOK_PAPER_PRESETS.map((preset) => (
+                          <option key={preset.id} value={preset.id}>
+                            {preset.labelVi}
+                          </option>
+                        ))}
+                      <option value="custom">Tùy chỉnh độ dày giấy (nhập mm)...</option>
+                    </select>
+                    {bookletPaperPresetId === 'custom' && (
+                      <div className="flex items-center justify-between gap-2 pt-0.5">
+                        <label className="text-[10.5px] text-slate-600">Độ dày 1 tờ giấy (mm):</label>
+                        <input
+                          type="number"
+                          min="0.04"
+                          max="0.6"
+                          step="0.005"
+                          value={bookletPaperThicknessMm}
+                          onChange={(e) =>
+                            setBookletPaperThicknessMm(Math.max(0.04, parseFloat(e.target.value) || 0.1))
+                          }
+                          className="w-24 bg-white border border-[#CBD5E1] rounded px-2 py-1 text-xs font-mono text-right"
+                        />
+                      </div>
+                    )}
+                    {bookletStyle === 'saddleStitch' && (
+                      <button
+                        type="button"
+                        data-testid="booklet-auto-creep-btn"
+                        onClick={() => setBookletCreep(recommendCreepPerSheetMm(bookletPaperThicknessMm))}
+                        className="w-full py-1 px-2 rounded-md bg-[#DDF5EC]/80 hover:bg-[#DDF5EC] border border-[#087F5B]/35 text-[#064E3B] text-[10.5px] font-bold cursor-pointer transition-colors"
+                      >
+                        {`Tự tính Creep (${recommendCreepPerSheetMm(bookletPaperThicknessMm)} mm)`}
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Ghép đôi 2 cuốn/tờ (2-Up Gang Booklet) cho Ghim giữa & Keo gáy */}
+                {(bookletStyle === 'saddleStitch' || bookletStyle === 'perfectBound') && (
+                  <div
+                    data-testid="booklet-twoup-card"
+                    className="flex flex-col gap-1.5 bg-[#F8FAFC] p-2.5 rounded-lg border border-[#E2E8F0]"
+                  >
+                    <label className="text-[11px] font-semibold text-[#17212F]">
+                      Ghép đôi 2 cuốn/tờ (2-Up Tiết kiệm 50% giấy):
+                    </label>
+                    <select
+                      data-testid="booklet-twoup-select"
+                      value={bookletTwoUpMode}
+                      onChange={(e) => setBookletTwoUpMode(e.target.value)}
+                      className="bg-white border border-[#CBD5E1] rounded-md px-2 py-1.5 text-xs font-semibold text-[#17212F]"
+                    >
+                      <option value={TWO_UP_BOOKLET_MODES?.OFF || 'off'}>Tắt (1 cuốn / tờ chuẩn)</option>
+                      <option value={TWO_UP_BOOKLET_MODES?.REPEAT_2UP || 'repeat_2up'}>
+                        Nhân đôi 2 cuốn giống nhau / tờ (Repeat 2-Up)
+                      </option>
+                      <option value={TWO_UP_BOOKLET_MODES?.CUT_STACK_2UP || 'cut_stack_2up'}>
+                        Cắt chồng đúng thứ tự tép (Cut &amp; Stack 2-Up)
+                      </option>
+                    </select>
+                    {extendedBookletPlan?.twoUpActive && (
+                      <div
+                        data-testid="booklet-twoup-active-badge"
+                        className="flex flex-col gap-1 rounded-md bg-[#DDF5EC] border border-[#087F5B]/35 px-2 py-1.5 text-[10.5px] text-[#064E3B]"
+                      >
+                        <div className="font-bold flex items-center justify-between gap-1">
+                          <span>✓ Đang ghép 2-Up chuẩn xưởng</span>
+                          <span className="font-mono font-extrabold text-[#087F5B]">
+                            {extendedBookletPlan.summary?.physicalSheets ??
+                              Math.max(1, Math.ceil((extendedBookletPlan.sheets?.length || 0) / 2))}{' '}
+                            tờ in
+                          </span>
+                        </div>
+                        {extendedBookletPlan.centerSplitLineMm && (
+                          <div
+                            data-testid="booklet-center-split-indicator"
+                            className="pt-1 border-t border-dashed border-[#087F5B]/60 flex items-center justify-between text-[10px] font-mono text-[#064E3B]"
+                          >
+                            <span>✂ Đường xả đôi giữa tờ:</span>
+                            <span>Y = {extendedBookletPlan.centerSplitLineMm.y1} mm</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {bookletTwoUpMode !== 'off' && extendedBookletPlan?.twoUpCannotFitReason && (
+                      <div
+                        data-testid="booklet-twoup-fallback-hint"
+                        className="rounded-md bg-amber-50 border border-amber-200 px-2 py-1.5 text-[10.5px] text-amber-900 leading-snug"
+                      >
+                        ⚠ {extendedBookletPlan.twoUpCannotFitReason}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {bookletStyle === 'perfectBound' && (() => {
                   const sigInfo = computeSmythSewnSignatures(Math.max(4, pdfPages.length), pagesPerSignature);
                   const spineInfo = calculateSpineThicknessMm({
                     interiorPageCount: Math.max(4, pdfPages.length - 4),
                     paperThicknessMm: bookletPaperThicknessMm,
                     glueAllowanceMm: bookletGlueMm,
+                    paperPresetId: bookletPaperPresetId !== 'custom' ? bookletPaperPresetId : undefined,
+                    glueType: bookletGlueType !== 'custom' ? bookletGlueType : undefined,
                   });
+                  const coverTrimW = Number(firstPage?.trimWmm || firstPage?.mediaWmm || 148);
+                  const coverTrimH = Number(firstPage?.trimHmm || firstPage?.mediaHmm || 210);
+                  const coverBleed = Math.max(2, Number(bleedMm) || 3);
+                  const totalCoverTrimWidthMm = Number(
+                    (coverTrimW * 2 + spineInfo.spineMm + bookletFlapWidthMm * 2).toFixed(2)
+                  );
+                  const totalCoverSpreadWidthMm = Number(
+                    (totalCoverTrimWidthMm + coverBleed * 2).toFixed(2)
+                  );
+                  const totalCoverSpreadHeightMm = Number((coverTrimH + coverBleed * 2).toFixed(2));
                   return (
                     <div className="flex flex-col gap-2 bg-[#F8FAFC] p-2.5 rounded-lg border border-[#E2E8F0]">
                       <div className="flex items-center justify-between gap-2">
@@ -5430,19 +5788,58 @@ export default function PdfEditor() {
                           onChange={(e) => setBookletFillLastSaddle(e.target.checked)}
                         />
                       </label>
+                      <label className="flex items-center justify-between gap-2 text-[10.5px] text-slate-700 font-semibold cursor-pointer">
+                        <span>In vạch đen bậc thang kiểm tép ở gáy</span>
+                        <input
+                          type="checkbox"
+                          data-testid="booklet-draw-spine-marks-checkbox"
+                          className="accent-[#087F5B]"
+                          checked={bookletDrawSpineMarks}
+                          onChange={(e) => setBookletDrawSpineMarks(e.target.checked)}
+                        />
+                      </label>
                       <div className="text-[10px] font-mono text-[#64748B]">
                         Tổng: <b className="text-[#17212F]">{sigInfo.signatureCount} tép</b> ({sigInfo.paddedPages} trang) · Có dấu bắt tay gáy
                       </div>
-                      <div className="grid grid-cols-2 gap-1.5 pt-1.5 border-t border-[#E2E8F0]">
+                      <div className="flex flex-col gap-1 pt-1.5 border-t border-[#E2E8F0]">
+                        <label className="text-[10px] font-semibold text-[#64748B]">Loại keo vào bìa:</label>
+                        <select
+                          data-testid="booklet-glue-preset-select"
+                          value={bookletGlueType}
+                          onChange={(e) => {
+                            const nextGlue = e.target.value;
+                            setBookletGlueType(nextGlue);
+                            if (nextGlue !== 'custom' && Array.isArray(BINDING_GLUE_PRESETS)) {
+                              const found = BINDING_GLUE_PRESETS.find((g) => g.id === nextGlue);
+                              if (found) {
+                                setBookletGlueMm(found.glueMm);
+                              }
+                            }
+                          }}
+                          className="bg-white border border-[#CBD5E1] rounded px-2 py-1 text-xs font-semibold text-[#17212F]"
+                        >
+                          {Array.isArray(BINDING_GLUE_PRESETS) &&
+                            BINDING_GLUE_PRESETS.map((g) => (
+                              <option key={g.id} value={g.id}>
+                                {g.labelVi}
+                              </option>
+                            ))}
+                          <option value="custom">Tùy chỉnh bù keo (mm)...</option>
+                        </select>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5">
                         <div className="flex flex-col gap-0.5">
                           <label className="text-[10px] text-[#64748B]">Độ dày tờ (mm)</label>
                           <input
                             type="number"
-                            min="0.05"
-                            max="0.5"
-                            step="0.01"
+                            min="0.04"
+                            max="0.6"
+                            step="0.005"
                             value={bookletPaperThicknessMm}
-                            onChange={(e) => setBookletPaperThicknessMm(Math.max(0.05, parseFloat(e.target.value) || 0.1))}
+                            onChange={(e) => {
+                              setBookletPaperPresetId('custom');
+                              setBookletPaperThicknessMm(Math.max(0.04, parseFloat(e.target.value) || 0.1));
+                            }}
                             className="bg-white border border-[#CBD5E1] rounded px-2 py-1 text-xs font-mono"
                           />
                         </div>
@@ -5454,14 +5851,89 @@ export default function PdfEditor() {
                             max="3"
                             step="0.1"
                             value={bookletGlueMm}
-                            onChange={(e) => setBookletGlueMm(Math.max(0, parseFloat(e.target.value) || 0))}
+                            onChange={(e) => {
+                              setBookletGlueType('custom');
+                              setBookletGlueMm(Math.max(0, parseFloat(e.target.value) || 0));
+                            }}
+                            className="bg-white border border-[#CBD5E1] rounded px-2 py-1 text-xs font-mono"
+                          />
+                        </div>
+                        <div className="flex flex-col gap-0.5">
+                          <label className="text-[10px] text-[#64748B]" title="Phay gáy keo (Milling mm)">
+                            Phay gáy keo (Milling mm)
+                          </label>
+                          <input
+                            type="number"
+                            data-testid="booklet-spine-milling-input"
+                            min="0"
+                            max="5"
+                            step="0.5"
+                            value={bookletSpineMillingMm}
+                            onChange={(e) =>
+                              setBookletSpineMillingMm(
+                                Math.min(5, Math.max(0, parseFloat(e.target.value) || 0))
+                              )
+                            }
                             className="bg-white border border-[#CBD5E1] rounded px-2 py-1 text-xs font-mono"
                           />
                         </div>
                       </div>
-                      <div className="flex items-center justify-between text-[11px] bg-[#DDF5EC]/60 border border-[#087F5B]/30 rounded px-2 py-1">
-                        <span className="font-semibold text-[#064E3B]">Độ dày gáy dự kiến:</span>
-                        <span className="font-mono font-extrabold text-[#087F5B]">{spineInfo.spineMm} mm</span>
+
+                      {/* Tay gấp bìa (French Flaps mm) */}
+                      <div className="flex flex-col gap-1.5 pt-1.5 border-t border-[#E2E8F0]">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-[10.5px] font-semibold text-[#17212F]">
+                            Tay gấp bìa (French Flaps mm)
+                          </label>
+                          <input
+                            type="number"
+                            data-testid="booklet-flap-width-input"
+                            min="0"
+                            max="150"
+                            step="1"
+                            value={bookletFlapWidthMm}
+                            onChange={(e) =>
+                              setBookletFlapWidthMm(
+                                Math.min(150, Math.max(0, parseFloat(e.target.value) || 0))
+                              )
+                            }
+                            className="w-16 bg-white border border-[#CBD5E1] rounded px-1.5 py-0.5 text-xs font-mono text-right"
+                          />
+                        </div>
+                        <div className="grid grid-cols-4 gap-1">
+                          {[0, 70, 80, 100].map((flapVal) => (
+                            <button
+                              key={flapVal}
+                              type="button"
+                              onClick={() => setBookletFlapWidthMm(flapVal)}
+                              className={`py-1 rounded text-[10px] font-mono font-bold border cursor-pointer transition-colors ${
+                                Number(bookletFlapWidthMm) === flapVal
+                                  ? 'bg-[#087F5B] text-white border-[#087F5B]'
+                                  : 'bg-white text-slate-700 border-[#CBD5E1] hover:border-[#087F5B]/50'
+                              }`}
+                            >
+                              {flapVal} mm
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col gap-0.5 text-[11px] bg-[#DDF5EC]/60 border border-[#087F5B]/30 rounded px-2 py-1.5">
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-[#064E3B]">Độ dày gáy dự kiến:</span>
+                          <span className="font-mono font-extrabold text-[#087F5B]">{spineInfo.spineMm} mm</span>
+                        </div>
+                        <div
+                          data-testid="booklet-total-cover-spread-width"
+                          className="flex items-center justify-between text-[10px] text-[#064E3B]/90"
+                        >
+                          <span>
+                            Khổ trải bìa tổng{bookletFlapWidthMm > 0 ? ` (gồm 2 tai ${bookletFlapWidthMm}mm)` : ''}:
+                          </span>
+                          <span className="font-mono font-bold">
+                            {totalCoverSpreadWidthMm} × {totalCoverSpreadHeightMm} mm
+                          </span>
+                        </div>
                       </div>
                       <button
                         type="button"
@@ -5470,7 +5942,11 @@ export default function PdfEditor() {
                         className="w-full py-1.5 px-2.5 rounded-md bg-white hover:bg-[#DDF5EC] border border-[#087F5B] text-[#064E3B] text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 transition-colors"
                       >
                         <PkIcon name="book" className="w-3.5 h-3.5 text-[#087F5B]" />
-                        <span>Xuất riêng Spread Bìa (4 đường cấn)</span>
+                        <span>
+                          {bookletFlapWidthMm > 0
+                            ? `Xuất riêng Spread Bìa (6 đường cấn · Tai ${bookletFlapWidthMm}mm)`
+                            : 'Xuất riêng Spread Bìa (4 đường cấn)'}
+                        </span>
                       </button>
                       <button
                         type="button"
@@ -6108,6 +6584,16 @@ export default function PdfEditor() {
                                 ]),
                           ]
                         : []),
+                      ...(mode === 'booklet'
+                        ? [
+                            {
+                              id: 'booklet_job_ticket',
+                              label: 'Xuất Phiếu Lệnh Bình Sách (Job Ticket PDF)',
+                              disabled: loading,
+                              onClick: handleExportBookletJobTicket,
+                            },
+                          ]
+                        : []),
                       {
                         id: 'raster_export',
                         label: `Xuất ảnh PNG/JPG (${rasterFormat.toUpperCase()} · ${rasterDpi} DPI)`,
@@ -6133,6 +6619,19 @@ export default function PdfEditor() {
                       },
                     ]}
                   />
+
+                  {mode === 'booklet' && (
+                    <button
+                      type="button"
+                      data-testid="booklet-job-ticket-btn"
+                      disabled={loading}
+                      onClick={handleExportBookletJobTicket}
+                      className="w-full py-2 px-3 rounded-lg bg-white hover:bg-[#DDF5EC] border border-[#087F5B] text-[#064E3B] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 transition-colors shadow-2xs"
+                    >
+                      <PkIcon name="file" className="w-3.5 h-3.5 shrink-0 text-[#087F5B]" />
+                      <span>Xuất Phiếu Lệnh Bình Sách (Job Ticket PDF)</span>
+                    </button>
+                  )}
 
                   {inspectorTab === 'advanced' && (
                     <>

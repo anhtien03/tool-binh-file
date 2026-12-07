@@ -10,9 +10,27 @@
  * - Cover file auto-detection & Vietnamese duplex flip driver guidance
  */
 
-import { PDFDocument, pushGraphicsState, popGraphicsState, concatTransformationMatrix, rgb } from 'pdf-lib';
-import { getSheetDimensionsMm, MM_TO_PT } from './impositionEngine.js';
+import {
+  PDFDocument,
+  StandardFonts,
+  cmyk,
+  degrees,
+  pushGraphicsState,
+  popGraphicsState,
+  concatTransformationMatrix,
+  rectangle,
+  clip,
+  endPath,
+  rgb,
+} from 'pdf-lib';
+import { getSheetDimensionsMm, generateSheetMarks, MM_TO_PT } from './impositionEngine.js';
 import { embedVietnameseFont, normalizeVietnamesePdfText } from './pdfFontRegistry.js';
+
+export const TWO_UP_BOOKLET_MODES = Object.freeze({
+  OFF: 'off',
+  REPEAT_2UP: 'repeat_2up',
+  CUT_STACK_2UP: 'cut_stack_2up',
+});
 
 export const BOOKLET_BLEED_MODES = Object.freeze({
   DOCUMENT: 'document',
@@ -41,6 +59,8 @@ export const BROCHURE_FOLD_TYPES = Object.freeze({
   TRIFOLD_C: 'trifoldC',
   TRIFOLD_Z: 'trifoldZ',
   GATEFOLD: 'gatefold',
+  ROLL_4: 'roll4',
+  DOUBLE_PARALLEL: 'doubleParallel',
 });
 
 const COVER_FILENAME_REGEX = /(?:^|[\s._\-/\\()])(bia|bìa|cover|front|back)(?=$|[\s._\-/\\()0-9])/i;
@@ -223,10 +243,30 @@ export function computeExtendedBookletPlan(params = {}) {
   const punchMarginMm = Math.max(0, Number(cfg.punchMarginMm ?? 9));
   const flipBack180 = Boolean(cfg.flipBack180);
 
+  const rawTwoUpMode = String(cfg.twoUpBookletMode ?? cfg.twoUpMode ?? TWO_UP_BOOKLET_MODES.OFF);
+  const twoUpMode = Object.values(TWO_UP_BOOKLET_MODES).includes(rawTwoUpMode)
+    ? rawTwoUpMode
+    : TWO_UP_BOOKLET_MODES.OFF;
+  const clampedSpineMillingMm = Math.max(0, Math.min(8, Number(cfg.spineMillingMm) || 0));
+  const spineMillingMm =
+    bookletStyle === EXTENDED_BOOKLET_STYLES.PERFECT_BOUND ? round2(clampedSpineMillingMm) : 0;
+  const spineMarginMm = Math.max(0, Number(cfg.spineMarginMm) || 0);
+  const drawSignatureSpineMarks =
+    cfg.drawSignatureSpineMarks !== undefined ? Boolean(cfg.drawSignatureSpineMarks) : true;
+
   const sheetDim = resolveSheetDim({ ...cfg, orientation });
   const effMargins = normalizeMargins(cfg.margins);
   const availW = Math.max(10, sheetDim.width - effMargins.left - effMargins.right);
   const availH = Math.max(10, sheetDim.height - effMargins.top - effMargins.bottom);
+
+  const buildMarksForSheet = (placements, dim = sheetDim) =>
+    generateSheetMarks(placements, dim.width, dim.height, {
+      markStyle: cfg.markStyle || 'western',
+      markLength: cfg.markLength ?? 5,
+      markOffset: cfg.markOffset ?? 3,
+      bleedMm,
+      registrationMarks: Boolean(cfg.registrationMarks),
+    });
 
   const duplexGuide = getDuplexFlipInstruction({
     bookletStyle,
@@ -356,7 +396,7 @@ export function computeExtendedBookletPlan(params = {}) {
           signatureIndex: s + 1,
           side: sideLabel,
           placements,
-          marks: [],
+          marks: buildMarksForSheet(placements),
           foldMarksMm: foldLinesMm.filter((f) => f.axis === 'vertical').map((f) => f.x1),
           foldLinesMm,
           collationMarkMm: sideLabel === 'Front' ? collationMarkMm : null,
@@ -379,6 +419,16 @@ export function computeExtendedBookletPlan(params = {}) {
       foldMarksMm: foldLinesMm.filter((f) => f.axis === 'vertical').map((f) => f.x1),
       foldLinesMm,
       slitLineMm: null,
+      spineMillingMm: 0,
+      drawSignatureSpineMarks,
+      twoUpActive: false,
+      twoUpMode,
+      twoUpBookletMode: twoUpMode,
+      twoUpCannotFitReason:
+        twoUpMode !== TWO_UP_BOOKLET_MODES.OFF
+          ? 'Chế độ ghép 2 cuốn/tờ (2-Up) chỉ áp dụng cho Đóng ghim lồng và Đóng keo gáy.'
+          : null,
+      centerSplitLineMm: null,
       duplexGuide,
       warnings,
       summary: {
@@ -476,7 +526,7 @@ export function computeExtendedBookletPlan(params = {}) {
         physicalSheet: z + 1,
         side: 'Simplex',
         placements,
-        marks: [],
+        marks: buildMarksForSheet(placements),
         foldMarksMm,
         foldLinesMm,
         slitLineMm,
@@ -494,6 +544,16 @@ export function computeExtendedBookletPlan(params = {}) {
       foldMarksMm,
       foldLinesMm,
       slitLineMm,
+      spineMillingMm: 0,
+      drawSignatureSpineMarks,
+      twoUpActive: false,
+      twoUpMode,
+      twoUpBookletMode: twoUpMode,
+      twoUpCannotFitReason:
+        twoUpMode !== TWO_UP_BOOKLET_MODES.OFF
+          ? 'Chế độ ghép 2 cuốn/tờ (2-Up) chỉ áp dụng cho Đóng ghim lồng và Đóng keo gáy.'
+          : null,
+      centerSplitLineMm: null,
       duplexGuide,
       warnings,
       summary: {
@@ -511,7 +571,7 @@ export function computeExtendedBookletPlan(params = {}) {
   }
 
   // =========================================================================
-  // 2. BROCHURE FOLDING (Bifold, Trifold C, Trifold Z, Gatefold)
+  // 2. BROCHURE FOLDING (Bifold, Trifold C, Trifold Z, Gatefold, Roll-4, Double Parallel)
   // =========================================================================
   if (bookletStyle === EXTENDED_BOOKLET_STYLES.BROCHURE) {
     const foldType = Object.values(BROCHURE_FOLD_TYPES).includes(brochureFoldType)
@@ -520,9 +580,13 @@ export function computeExtendedBookletPlan(params = {}) {
 
     const flatW = availW;
     const flatH = availH;
-    const rollInCompMm =
+    let rollInCompMm =
       foldType === BROCHURE_FOLD_TYPES.TRIFOLD_C || foldType === BROCHURE_FOLD_TYPES.GATEFOLD
         ? Math.max(0, Number(cfg.rollInCompMm ?? 2))
+        : foldType === BROCHURE_FOLD_TYPES.ROLL_4
+        ? 2
+        : foldType === BROCHURE_FOLD_TYPES.DOUBLE_PARALLEL
+        ? 1.5
         : 0;
 
     let frontWidths;
@@ -556,6 +620,30 @@ export function computeExtendedBookletPlan(params = {}) {
       backWidths = [pW, pW, pW];
       frontOrder = [5, 6, 1];
       backOrder = [2, 3, 4];
+    } else if (foldType === BROCHURE_FOLD_TYPES.ROLL_4) {
+      // ROLL_4 (Gấp 4 cuộn): outer 2 panels full width W, panel 3 = W - 2mm, inner tuck panel 4 = W - 4mm
+      panelsPerSide = 4;
+      const fullW = (flatW + 6) / 4;
+      const panel3W = Math.max(10, fullW - 2);
+      const panel4W = Math.max(10, fullW - 4);
+      // Outside (Front): [Tuck Panel 4 (W-4), Roll Panel 3 (W-2), Back Cover (W), Front Cover (W)]
+      frontWidths = [panel4W, panel3W, fullW, fullW];
+      // Inside (Back): mirrored horizontally so all 3 crease lines align back-to-back
+      backWidths = [fullW, fullW, panel3W, panel4W];
+      frontOrder = [6, 7, 8, 1];
+      backOrder = [2, 3, 4, 5];
+    } else if (foldType === BROCHURE_FOLD_TYPES.DOUBLE_PARALLEL) {
+      // DOUBLE_PARALLEL (Gấp 4 song song): outer 2 panels W, inner 2 panels W - 1.5mm and W - 2.5mm
+      panelsPerSide = 4;
+      const fullW = (flatW + 4) / 4;
+      const inner1W = Math.max(10, fullW - 1.5);
+      const inner2W = Math.max(10, fullW - 2.5);
+      // Outside (Front): [Innermost Panel (W-2.5), Inner Panel (W-1.5), Back Cover (W), Front Cover (W)]
+      frontWidths = [inner2W, inner1W, fullW, fullW];
+      // Inside (Back): mirrored horizontally so all 3 crease lines align back-to-back
+      backWidths = [fullW, fullW, inner1W, inner2W];
+      frontOrder = [6, 7, 8, 1];
+      backOrder = [2, 3, 4, 5];
     } else {
       // GATEFOLD: 4 panels [outerFlapL, centerL, centerR, outerFlapR]
       // Both outer flaps are `rollInCompMm` (default 2mm) narrower than center panels
@@ -643,7 +731,7 @@ export function computeExtendedBookletPlan(params = {}) {
           panelWidthsMm: widths.map(round2),
           rollInCompMm,
           placements,
-          marks: [],
+          marks: buildMarksForSheet(placements),
           foldMarksMm: sideFoldMarks,
           foldLinesMm: buildFoldLines(sideFoldMarks),
           slitLineMm: null,
@@ -664,8 +752,20 @@ export function computeExtendedBookletPlan(params = {}) {
       sheetDim,
       sheets,
       foldMarksMm: frontFoldMarks,
+      backFoldMarksMm: backFoldMarks,
       foldLinesMm: buildFoldLines(frontFoldMarks),
+      backFoldLinesMm: buildFoldLines(backFoldMarks),
       slitLineMm: null,
+      spineMillingMm: 0,
+      drawSignatureSpineMarks,
+      twoUpActive: false,
+      twoUpMode,
+      twoUpBookletMode: twoUpMode,
+      twoUpCannotFitReason:
+        twoUpMode !== TWO_UP_BOOKLET_MODES.OFF
+          ? 'Chế độ ghép 2 cuốn/tờ (2-Up) chỉ áp dụng cho Đóng ghim lồng và Đóng keo gáy.'
+          : null,
+      centerSplitLineMm: null,
       duplexGuide,
       warnings,
       summary: {
@@ -676,7 +776,9 @@ export function computeExtendedBookletPlan(params = {}) {
         utilizationPct: Math.min(100, round2(((flatW * flatH) / (sheetDim.width * sheetDim.height)) * 100)),
         trimW: round2(frontWidths[0]),
         trimH: round2(flatH),
+        fullPanelWidthMm: round2(Math.max(...frontWidths)),
         panelWidthsMm: frontWidths.map(round2),
+        backPanelWidthsMm: backWidths.map(round2),
         rollInCompMm,
         primaryCount: panelsPerSide,
         secondaryCount: 0,
@@ -773,7 +875,7 @@ export function computeExtendedBookletPlan(params = {}) {
           physicalSheet: k + 1,
           side: sideLabel,
           placements,
-          marks: [],
+          marks: buildMarksForSheet(placements),
           foldMarksMm,
           foldLinesMm,
           slitLineMm: null,
@@ -802,6 +904,16 @@ export function computeExtendedBookletPlan(params = {}) {
       foldMarksMm,
       foldLinesMm,
       slitLineMm: null,
+      spineMillingMm: 0,
+      drawSignatureSpineMarks,
+      twoUpActive: false,
+      twoUpMode,
+      twoUpBookletMode: twoUpMode,
+      twoUpCannotFitReason:
+        twoUpMode !== TWO_UP_BOOKLET_MODES.OFF
+          ? 'Chế độ ghép 2 cuốn/tờ (2-Up) chỉ áp dụng cho Đóng ghim lồng và Đóng keo gáy.'
+          : null,
+      centerSplitLineMm: null,
       duplexGuide,
       warnings,
       summary: {
@@ -821,13 +933,14 @@ export function computeExtendedBookletPlan(params = {}) {
 
   // =========================================================================
   // 4. PERFECT BOUND (4/8/12/16/20/24/32p signatures) / SADDLE STITCH / WIRE-O LEFT-RIGHT
+  //    + Spine Milling Allowance (0..8mm) + 2-Up Gang Booklet (repeat_2up / cut_stack_2up)
   // =========================================================================
   const unitPages = bookletStyle === EXTENDED_BOOKLET_STYLES.PERFECT_BOUND ? pagesPerSignature : 4;
   const padded =
     bookletStyle === EXTENDED_BOOKLET_STYLES.PERFECT_BOUND
       ? (fillLastSaddle ? Math.ceil(numPages / pagesPerSignature) * pagesPerSignature : Math.ceil(numPages / 4) * 4)
       : Math.ceil(numPages / 4) * 4;
-  const physicalSheets = Math.max(1, padded / 4);
+  const singleUpPhysicalSheets = Math.max(1, padded / 4);
   const signatureCount =
     bookletStyle === EXTENDED_BOOKLET_STYLES.PERFECT_BOUND
       ? Math.max(1, Math.ceil(padded / pagesPerSignature))
@@ -836,7 +949,7 @@ export function computeExtendedBookletPlan(params = {}) {
   // Creep > 2mm safety warning
   const maxSheetsInOneSig = bookletStyle === EXTENDED_BOOKLET_STYLES.PERFECT_BOUND
     ? Math.max(1, pagesPerSignature / 4)
-    : physicalSheets;
+    : singleUpPhysicalSheets;
   const totalCreepMm = round2((maxSheetsInOneSig - 1) * creepMm);
   if (totalCreepMm > 2.0 && bookletStyle !== EXTENDED_BOOKLET_STYLES.WIRE_O) {
     warnings.push(
@@ -844,34 +957,17 @@ export function computeExtendedBookletPlan(params = {}) {
     );
   }
 
-  const halfAvailW = availW / 2;
-  const scaleX = halfAvailW / trimW;
-  const scaleY = availH / trimH;
-  const scale = keepOriginalSize ? Math.min(1, scaleX, scaleY) : Math.min(scaleX, scaleY);
-  const drawW = trimW * scale;
-  const drawH = trimH * scale;
-  const spineX = round2(effMargins.left + availW / 2);
-  const topY = round2(effMargins.top + (availH - drawH) / 2);
-
-  const foldMarksMm = [spineX];
-  const foldLinesMm = [
-    {
-      axis: 'vertical',
-      x1: spineX,
-      y1: topY,
-      x2: spineX,
-      y2: round2(topY + drawH),
-      style: 'dashed',
-    },
-  ];
-
   if (bookletStyle === EXTENDED_BOOKLET_STYLES.PERFECT_BOUND && numPages % pagesPerSignature !== 0) {
     warnings.push(
       `Đóng keo tép ${pagesPerSignature} trang: tự bù ${padded - numPages} trang trắng thành ${padded} trang (${signatureCount} tép).`
     );
   }
 
-  for (let k = 0; k < physicalSheets; k++) {
+  // Precompute all logical single-up spreads (0 .. singleUpPhysicalSheets - 1)
+  const sheetsPerSigForMark =
+    bookletStyle === EXTENDED_BOOKLET_STYLES.PERFECT_BOUND ? pagesPerSignature / 4 : singleUpPhysicalSheets;
+  const logicalSpreads = [];
+  for (let k = 0; k < singleUpPhysicalSheets; k++) {
     let fLeft;
     let fRight;
     let bLeft;
@@ -880,7 +976,7 @@ export function computeExtendedBookletPlan(params = {}) {
     let signatureIndex = 1;
 
     if (bookletStyle === EXTENDED_BOOKLET_STYLES.WIRE_O) {
-      const K = physicalSheets;
+      const K = singleUpPhysicalSheets;
       fLeft = 2 * k + 1;
       fRight = 2 * K + 2 * k + 1;
       bLeft = 2 * K + 2 * k + 2;
@@ -909,6 +1005,328 @@ export function computeExtendedBookletPlan(params = {}) {
       [bLeft, bRight] = [bRight, bLeft];
     }
 
+    logicalSpreads.push({
+      k,
+      signatureIndex,
+      isOutermostOfSig: k % sheetsPerSigForMark === 0,
+      fLeft,
+      fRight,
+      bLeft,
+      bRight,
+      creepShift,
+    });
+  }
+
+  const spineHalfOffset = spineMarginMm + spineMillingMm;
+
+  // Evaluate 2-Up Gang Booklet feasibility (for saddleStitch and perfectBound)
+  const supportsTwoUp =
+    bookletStyle === EXTENDED_BOOKLET_STYLES.SADDLE_STITCH ||
+    bookletStyle === EXTENDED_BOOKLET_STYLES.PERFECT_BOUND;
+  const reqSpreadW = round2(2 * trimW + 2 * spineHalfOffset);
+  const reqSpreadH = round2(trimH);
+  const minTwoUpWidthMm = round2(reqSpreadW + 4);
+  const minTwoUpHeightMm = round2(2 * reqSpreadH + 8);
+  const fitsTwoUpDim = (w, h) => w + 0.01 >= minTwoUpWidthMm && h + 0.01 >= minTwoUpHeightMm;
+
+  let activeSheetDim = sheetDim;
+  let activeDuplexGuide = duplexGuide;
+  let twoUpActive = false;
+  let twoUpCannotFitReason = null;
+  let centerSplitLineMm = null;
+
+  if (twoUpMode !== TWO_UP_BOOKLET_MODES.OFF) {
+    if (!supportsTwoUp) {
+      twoUpCannotFitReason =
+        'Chế độ ghép 2 cuốn/tờ (2-Up) chỉ áp dụng cho Đóng ghim lồng (Saddle Stitch) và Đóng keo gáy (Perfect Bound).';
+      warnings.push(twoUpCannotFitReason);
+    } else if (fitsTwoUpDim(sheetDim.width, sheetDim.height)) {
+      twoUpActive = true;
+    } else if (!cfg.lockOrientation && fitsTwoUpDim(sheetDim.height, sheetDim.width)) {
+      activeSheetDim = { width: sheetDim.height, height: sheetDim.width };
+      activeDuplexGuide = getDuplexFlipInstruction({
+        bookletStyle,
+        bookletBinding,
+        orientation: activeSheetDim.width >= activeSheetDim.height ? 'landscape' : 'portrait',
+      });
+      twoUpActive = true;
+    } else {
+      twoUpCannotFitReason = `Khổ giấy hiện tại (${round2(sheetDim.width)} × ${round2(sheetDim.height)} mm) quá nhỏ để ghép 2 cuốn/tờ — cần khổ tối thiểu ${minTwoUpWidthMm} × ${minTwoUpHeightMm} mm (chiều cao >= 2 × ${reqSpreadH} + 8 mm). Đã giữ bình 1 cuốn/tờ.`;
+      warnings.push(twoUpCannotFitReason);
+    }
+  }
+
+  const computeCollationMark = (sigIdx, slotTopYMm, slotDrawHMm, centerXMm, twoUpSlot = 'single') => {
+    const stepPitchMm = 7.0;
+    const usableTrackMm = Math.max(7.0, slotDrawHMm - 22);
+    const maxSteps = Math.max(1, Math.floor(usableTrackMm / stepPitchMm));
+    const yMm = round2(slotTopYMm + 10 + ((sigIdx - 1) % maxSteps) * stepPitchMm);
+    return {
+      xMm: centerXMm,
+      yMm,
+      widthMm: 2.5,
+      heightMm: 7.0,
+      signatureIndex: sigIdx,
+      label: `T${sigIdx}`,
+      spreadTopYMm: round2(slotTopYMm),
+      spreadBottomYMm: round2(slotTopYMm + slotDrawHMm),
+      twoUpSlot,
+    };
+  };
+
+  if (twoUpActive) {
+    const sheetWmm = activeSheetDim.width;
+    const sheetHmm = activeSheetDim.height;
+    const halfH = sheetHmm / 2;
+    centerSplitLineMm = {
+      x1: 0,
+      y1: round2(halfH),
+      x2: round2(sheetWmm),
+      y2: round2(halfH),
+    };
+
+    const scale = 1;
+    const drawW = trimW;
+    const drawH = trimH;
+    const spineX = round2(sheetWmm / 2);
+    const topSlotY = round2((halfH - drawH) / 2);
+    const bottomSlotY = round2(halfH + (halfH - drawH) / 2);
+    const centerHalfGap = Math.max(0, round2(halfH - (topSlotY + drawH)));
+    const centerEdgeBleed = round2(Math.min(bleedMm, centerHalfGap));
+    const innerSpineBleed = spineMillingMm > 0 ? round2(Math.min(bleedMm, spineMillingMm)) : 0;
+
+    const pairList =
+      twoUpMode === TWO_UP_BOOKLET_MODES.REPEAT_2UP
+        ? logicalSpreads.map((sp) => ({ top: sp, bottom: sp }))
+        : Array.from({ length: Math.ceil(singleUpPhysicalSheets / 2) }, (_, p) => ({
+            top: logicalSpreads[p],
+            bottom: logicalSpreads[Math.ceil(singleUpPhysicalSheets / 2) + p] || null,
+          }));
+
+    const physicalSheets = pairList.length;
+    const foldMarksMm = [spineX];
+
+    for (let p = 0; p < physicalSheets; p++) {
+      const pair = pairList[p];
+
+      const buildTwoUpSide = (sideLabel) => {
+        const placements = [];
+        const foldLinesMm = [];
+        const millingZonesMm = [];
+        const collationMarksMm = [];
+
+        const appendSpreadSlot = (sp, slotY, twoUpSlot) => {
+          if (!sp) return;
+          const leftNum = sideLabel === 'Front' ? sp.fLeft : sp.bLeft;
+          const rightNum = sideLabel === 'Front' ? sp.fRight : sp.bRight;
+          const leftIdx = resolveBookletPageIdx(leftNum, padded);
+          const rightIdx = resolveBookletPageIdx(rightNum, padded);
+          const signedCreep = creepDirection === CREEP_DIRECTIONS.OUTWARD ? -sp.creepShift : sp.creepShift;
+
+          const topBleed = twoUpSlot === 'bottom' ? centerEdgeBleed : bleedMm;
+          const bottomBleed = twoUpSlot === 'top' ? centerEdgeBleed : bleedMm;
+
+          if (leftIdx >= 0) {
+            placements.push({
+              pageIndex: leftIdx,
+              x: round2(spineX - drawW - spineHalfOffset + signedCreep),
+              y: slotY,
+              trimW: round2(drawW),
+              trimH: round2(drawH),
+              rotate: 0,
+              scale,
+              block: 'primary',
+              twoUpSlot,
+              logicalSheet: sp.k + 1,
+              signatureIndex: sp.signatureIndex,
+              clipBleed: {
+                top: topBleed,
+                right: innerSpineBleed,
+                bottom: bottomBleed,
+                left: bleedMm,
+              },
+            });
+          }
+          if (rightIdx >= 0) {
+            placements.push({
+              pageIndex: rightIdx,
+              x: round2(spineX + spineHalfOffset - signedCreep),
+              y: slotY,
+              trimW: round2(drawW),
+              trimH: round2(drawH),
+              rotate: 0,
+              scale,
+              block: 'primary',
+              twoUpSlot,
+              logicalSheet: sp.k + 1,
+              signatureIndex: sp.signatureIndex,
+              clipBleed: {
+                top: topBleed,
+                right: bleedMm,
+                bottom: bottomBleed,
+                left: innerSpineBleed,
+              },
+            });
+          }
+
+          foldLinesMm.push({
+            axis: 'vertical',
+            x1: spineX,
+            y1: slotY,
+            x2: spineX,
+            y2: round2(slotY + drawH),
+            style: 'dashed',
+          });
+
+          if (spineMillingMm > 0) {
+            millingZonesMm.push({
+              centerXMm: spineX,
+              leftXMm: round2(spineX - spineMillingMm),
+              rightXMm: round2(spineX + spineMillingMm),
+              widthMm: round2(2 * spineMillingMm),
+              topYMm: slotY,
+              bottomYMm: round2(slotY + drawH),
+              twoUpSlot,
+            });
+          }
+
+          if (
+            sideLabel === 'Front' &&
+            sp.isOutermostOfSig &&
+            bookletStyle === EXTENDED_BOOKLET_STYLES.PERFECT_BOUND &&
+            drawSignatureSpineMarks
+          ) {
+            collationMarksMm.push(
+              computeCollationMark(sp.signatureIndex, slotY, drawH, spineX, twoUpSlot)
+            );
+          }
+        };
+
+        appendSpreadSlot(pair.top, topSlotY, 'top');
+        appendSpreadSlot(pair.bottom, bottomSlotY, 'bottom');
+
+        const modeTag =
+          twoUpMode === TWO_UP_BOOKLET_MODES.CUT_STACK_2UP ? '2-Up Cut&Stack' : '2-Up Repeat';
+        const styleTag =
+          bookletStyle === EXTENDED_BOOKLET_STYLES.PERFECT_BOUND
+            ? `Dong keo Tep ${unitPages}p`
+            : 'Bam kim';
+
+        sheets.push({
+          index: sheets.length,
+          physicalSheet: p + 1,
+          signatureIndex: pair.top.signatureIndex,
+          bottomSignatureIndex: pair.bottom ? pair.bottom.signatureIndex : null,
+          side: sideLabel,
+          twoUpActive: true,
+          twoUpMode,
+          centerSplitLineMm,
+          spineMillingMm,
+          spineMarginMm: round2(spineMarginMm),
+          millingZoneMm: millingZonesMm[0] || null,
+          millingZonesMm,
+          creepDirection,
+          totalCreepMm,
+          placements,
+          marks: buildMarksForSheet(placements, activeSheetDim),
+          foldMarksMm,
+          foldLinesMm,
+          collationMarkMm: collationMarksMm[0] || null,
+          collationMarksMm,
+          slitLineMm: null,
+          slugText: `PrintKit | ${styleTag} (${modeTag}) | To ${p + 1}/${physicalSheets} (${sideLabel}) | ${sheetWmm}x${sheetHmm}mm`,
+        });
+      };
+
+      buildTwoUpSide('Front');
+      buildTwoUpSide('Back');
+    }
+
+    const placedPagesPerSide = 4;
+    const totalFormArea = placedPagesPerSide * drawW * drawH;
+    return {
+      bookletStyle,
+      bookletBinding,
+      brochureFoldType: null,
+      pagesPerSignature: unitPages,
+      signatureCount,
+      spineMillingMm,
+      spineMarginMm: round2(spineMarginMm),
+      drawSignatureSpineMarks,
+      twoUpActive: true,
+      twoUpMode,
+      twoUpBookletMode: twoUpMode,
+      twoUpCannotFitReason: null,
+      centerSplitLineMm,
+      sheetDim: activeSheetDim,
+      sheets,
+      foldMarksMm,
+      foldLinesMm: sheets[0]?.foldLinesMm || [],
+      slitLineMm: null,
+      duplexGuide: activeDuplexGuide,
+      warnings,
+      summary: {
+        totalSheets: sheets.length,
+        physicalSheets,
+        singleUpPhysicalSheets,
+        bookletCopiesPerRun: twoUpMode === TWO_UP_BOOKLET_MODES.REPEAT_2UP ? 2 : 1,
+        signatureCount,
+        pagesPerSignature: unitPages,
+        paddedPages: padded,
+        spineMillingMm,
+        twoUpActive: true,
+        twoUpMode,
+        itemsPerSheet: 4,
+        utilizationPct: Math.min(100, round2((totalFormArea / (sheetWmm * sheetHmm)) * 100)),
+        trimW: round2(trimW),
+        trimH: round2(trimH),
+        primaryCount: 4,
+        secondaryCount: 0,
+      },
+    };
+  }
+
+  // Standard 1-Up Saddle Stitch / Perfect Bound / Wire-O Left-Right
+  const physicalSheets = singleUpPhysicalSheets;
+  const halfAvailW = availW / 2;
+  const scaleX = halfAvailW / trimW;
+  const scaleY = availH / trimH;
+  const scale = keepOriginalSize ? Math.min(1, scaleX, scaleY) : Math.min(scaleX, scaleY);
+  const drawW = trimW * scale;
+  const drawH = trimH * scale;
+  const spineX = round2(effMargins.left + availW / 2);
+  const topY = round2(effMargins.top + (availH - drawH) / 2);
+  const innerSpineBleed = spineMillingMm > 0 ? round2(Math.min(bleedMm * scale, spineMillingMm)) : 0;
+
+  const foldMarksMm = [spineX];
+  const foldLinesMm = [
+    {
+      axis: 'vertical',
+      x1: spineX,
+      y1: topY,
+      x2: spineX,
+      y2: round2(topY + drawH),
+      style: 'dashed',
+    },
+  ];
+
+  const singleMillingZoneMm =
+    spineMillingMm > 0
+      ? {
+          centerXMm: spineX,
+          leftXMm: round2(spineX - spineMillingMm),
+          rightXMm: round2(spineX + spineMillingMm),
+          widthMm: round2(2 * spineMillingMm),
+          topYMm: topY,
+          bottomYMm: round2(topY + drawH),
+          twoUpSlot: 'single',
+        }
+      : null;
+
+  for (let k = 0; k < physicalSheets; k++) {
+    const sp = logicalSpreads[k];
+    const { fLeft, fRight, bLeft, bRight, creepShift, signatureIndex } = sp;
+
     const buildSide = (leftNum, rightNum, sideLabel) => {
       const placements = [];
       const leftIdx = resolveBookletPageIdx(leftNum, padded);
@@ -918,27 +1336,37 @@ export function computeExtendedBookletPlan(params = {}) {
       if (leftIdx >= 0) {
         placements.push({
           pageIndex: leftIdx,
-          x: round2(spineX - drawW + signedCreep),
+          x: round2(spineX - drawW - spineHalfOffset + signedCreep),
           y: topY,
           trimW: round2(drawW),
           trimH: round2(drawH),
           rotate: 0,
           scale,
           block: 'primary',
-          clipBleed: { top: bleedMm * scale, right: 0, bottom: bleedMm * scale, left: bleedMm * scale },
+          clipBleed: {
+            top: bleedMm * scale,
+            right: innerSpineBleed,
+            bottom: bleedMm * scale,
+            left: bleedMm * scale,
+          },
         });
       }
       if (rightIdx >= 0) {
         placements.push({
           pageIndex: rightIdx,
-          x: round2(spineX - signedCreep),
+          x: round2(spineX + spineHalfOffset - signedCreep),
           y: topY,
           trimW: round2(drawW),
           trimH: round2(drawH),
           rotate: 0,
           scale,
           block: 'primary',
-          clipBleed: { top: bleedMm * scale, right: bleedMm * scale, bottom: bleedMm * scale, left: 0 },
+          clipBleed: {
+            top: bleedMm * scale,
+            right: bleedMm * scale,
+            bottom: bleedMm * scale,
+            left: innerSpineBleed,
+          },
         });
       }
 
@@ -949,19 +1377,13 @@ export function computeExtendedBookletPlan(params = {}) {
           ? `Dong keo Tep ${unitPages}p (Tep ${signatureIndex}/${signatureCount})`
           : 'Bam kim';
 
-      const sheetsPerSigForMark = bookletStyle === EXTENDED_BOOKLET_STYLES.PERFECT_BOUND ? pagesPerSignature / 4 : physicalSheets;
-      const isOutermostFrontOfSig =
+      const shouldEmitCollationMark =
         sideLabel === 'Front' &&
-        signatureCount > 1 &&
-        (k % sheetsPerSigForMark === 0);
-      const collationMarkMm = isOutermostFrontOfSig
-        ? {
-            xMm: spineX,
-            yMm: round2(topY + 12 + ((signatureIndex - 1) % 16) * 5.5),
-            widthMm: 1.5,
-            heightMm: 5.0,
-            signatureIndex,
-          }
+        sp.isOutermostOfSig &&
+        bookletStyle === EXTENDED_BOOKLET_STYLES.PERFECT_BOUND &&
+        drawSignatureSpineMarks;
+      const collationMarkMm = shouldEmitCollationMark
+        ? computeCollationMark(signatureIndex, topY, drawH, spineX, 'single')
         : null;
 
       sheets.push({
@@ -969,13 +1391,21 @@ export function computeExtendedBookletPlan(params = {}) {
         physicalSheet: k + 1,
         signatureIndex,
         side: sideLabel,
+        twoUpActive: false,
+        twoUpMode,
+        centerSplitLineMm: null,
+        spineMillingMm,
+        spineMarginMm: round2(spineMarginMm),
+        millingZoneMm: singleMillingZoneMm,
+        millingZonesMm: singleMillingZoneMm ? [singleMillingZoneMm] : [],
         creepDirection,
         totalCreepMm,
         placements,
-        marks: [],
+        marks: buildMarksForSheet(placements),
         foldMarksMm,
         foldLinesMm,
         collationMarkMm,
+        collationMarksMm: collationMarkMm ? [collationMarkMm] : [],
         slitLineMm: null,
         slugText: `PrintKit | ${modeLabel} | To ${k + 1}/${physicalSheets} (${sideLabel}) | ${sheetDim.width}x${sheetDim.height}mm`,
       });
@@ -991,6 +1421,14 @@ export function computeExtendedBookletPlan(params = {}) {
     brochureFoldType: null,
     pagesPerSignature: unitPages,
     signatureCount,
+    spineMillingMm,
+    spineMarginMm: round2(spineMarginMm),
+    drawSignatureSpineMarks,
+    twoUpActive: false,
+    twoUpMode,
+    twoUpBookletMode: twoUpMode,
+    twoUpCannotFitReason,
+    centerSplitLineMm: null,
     sheetDim,
     sheets,
     foldMarksMm,
@@ -1001,9 +1439,14 @@ export function computeExtendedBookletPlan(params = {}) {
     summary: {
       totalSheets: sheets.length,
       physicalSheets,
+      singleUpPhysicalSheets,
+      bookletCopiesPerRun: 1,
       signatureCount,
       pagesPerSignature: unitPages,
       paddedPages: padded,
+      spineMillingMm,
+      twoUpActive: false,
+      twoUpMode,
       itemsPerSheet: 2,
       utilizationPct: Math.min(100, round2(((2 * drawW * drawH) / (sheetDim.width * sheetDim.height)) * 100)),
       trimW: round2(trimW),
@@ -1239,4 +1682,588 @@ export async function splitBookletBodyAndCoverPdf(
     bodyPageCount: bodyIndices.length,
     coverPageCount: coverIndices.length,
   };
+}
+
+function extractBookletSourceBox(srcPage, declaredBleedMm) {
+  const rawMedia = srcPage.getMediaBox();
+  let mediaBox = rawMedia;
+  try {
+    const cb = srcPage.getCropBox();
+    if (
+      cb &&
+      cb.width > 0 &&
+      cb.height > 0 &&
+      (cb.width < rawMedia.width - 0.5 || cb.height < rawMedia.height - 0.5)
+    ) {
+      mediaBox = cb;
+    }
+  } catch {
+    // fallback to MediaBox
+  }
+
+  let trimBox = mediaBox;
+  let hasExplicitTrim = false;
+  try {
+    const tb = srcPage.getTrimBox();
+    if (
+      tb &&
+      tb.width > 0 &&
+      tb.height > 0 &&
+      (Math.abs(tb.width - mediaBox.width) > 0.5 || Math.abs(tb.height - mediaBox.height) > 0.5)
+    ) {
+      trimBox = tb;
+      hasExplicitTrim = true;
+    }
+  } catch {
+    // fallback to MediaBox/CropBox
+  }
+
+  const bleedPt = Math.max(0, Number(declaredBleedMm) || 0) * MM_TO_PT;
+  if (
+    !hasExplicitTrim &&
+    bleedPt > 0 &&
+    mediaBox.width > 2 * bleedPt &&
+    mediaBox.height > 2 * bleedPt
+  ) {
+    trimBox = {
+      x: mediaBox.x + bleedPt,
+      y: mediaBox.y + bleedPt,
+      width: mediaBox.width - 2 * bleedPt,
+      height: mediaBox.height - 2 * bleedPt,
+    };
+  }
+
+  return {
+    mediaW: mediaBox.width,
+    mediaH: mediaBox.height,
+    trimW: trimBox.width,
+    trimH: trimBox.height,
+    trimOffsetX: trimBox.x - mediaBox.x,
+    trimOffsetY: trimBox.y - mediaBox.y,
+  };
+}
+
+function computeBookletDrawPageOpts(placement, boxInfo, sheetHeightPt) {
+  const trimXPt = placement.x * MM_TO_PT;
+  const trimYPt = sheetHeightPt - (placement.y + placement.trimH) * MM_TO_PT;
+  const rot = (((Number(placement.rotate) || 0) % 360) + 360) % 360;
+  const isRotated90 = rot === 90 || rot === 270;
+  const targetUnrotW = (isRotated90 ? placement.trimH : placement.trimW) * MM_TO_PT;
+  const targetUnrotH = (isRotated90 ? placement.trimW : placement.trimH) * MM_TO_PT;
+
+  const customBox = placement.srcTrimBoxMm;
+  const srcTrimWPt = customBox ? customBox.trimW * MM_TO_PT : boxInfo.trimW;
+  const srcTrimHPt = customBox ? customBox.trimH * MM_TO_PT : boxInfo.trimH;
+  const srcOffXPt = customBox ? customBox.offsetLeft * MM_TO_PT : boxInfo.trimOffsetX;
+  const srcOffYPt = customBox ? customBox.offsetBottom * MM_TO_PT : boxInfo.trimOffsetY;
+
+  const sx = targetUnrotW / Math.max(0.001, srcTrimWPt);
+  const sy = targetUnrotH / Math.max(0.001, srcTrimHPt);
+
+  const drawW = boxInfo.mediaW * sx;
+  const drawH = boxInfo.mediaH * sy;
+  const offX = srcOffXPt * sx;
+  const offY = srcOffYPt * sy;
+
+  if (rot === 90) {
+    return {
+      x: trimXPt + targetUnrotH + offY,
+      y: trimYPt - offX,
+      width: drawW,
+      height: drawH,
+      rotate: degrees(90),
+    };
+  }
+  if (rot === 180) {
+    return {
+      x: trimXPt + targetUnrotW + offX,
+      y: trimYPt + targetUnrotH + offY,
+      width: drawW,
+      height: drawH,
+      rotate: degrees(180),
+    };
+  }
+  if (rot === 270) {
+    return {
+      x: trimXPt - offY,
+      y: trimYPt + targetUnrotW + offX,
+      width: drawW,
+      height: drawH,
+      rotate: degrees(270),
+    };
+  }
+  return {
+    x: trimXPt - offX,
+    y: trimYPt - offY,
+    width: drawW,
+    height: drawH,
+    rotate: degrees(0),
+  };
+}
+
+async function normalizePdfSourcesToBytesList(sourceInput) {
+  if (!sourceInput) return [];
+  const items = Array.isArray(sourceInput) ? sourceInput : [sourceInput];
+  const out = [];
+  for (const item of items) {
+    if (!item) continue;
+    if (item instanceof Uint8Array) {
+      out.push(item);
+    } else if (item instanceof ArrayBuffer) {
+      out.push(new Uint8Array(item));
+    } else if (ArrayBuffer.isView(item)) {
+      out.push(new Uint8Array(item.buffer, item.byteOffset, item.byteLength));
+    } else if (typeof item.arrayBuffer === 'function') {
+      out.push(new Uint8Array(await item.arrayBuffer()));
+    } else if (item.file && typeof item.file.arrayBuffer === 'function') {
+      out.push(new Uint8Array(await item.file.arrayBuffer()));
+    } else if (item.bytes || item.pdfBytes || item.sourcePdfBytes) {
+      const b = item.bytes || item.pdfBytes || item.sourcePdfBytes;
+      out.push(b instanceof Uint8Array ? b : new Uint8Array(b));
+    }
+  }
+  return out;
+}
+
+function toAsciiSlug(text) {
+  return String(text || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .replace(/[^\x20-\x7E]/g, ' ');
+}
+
+/**
+ * Export Zero-Rasterization Vector Booklet PDF with Factory Pro Bindery Marks:
+ * - Spine Milling / Grind-Off Zone tick marks (`spineMillingMm` clamped to `[0, 8]`)
+ * - 2-Up Gang Booklet center guillotine split dashed line (`twoUpBookletMode`)
+ * - Physical stepped black signature collation blocks (`2.5 × 7 mm`) + `T1, T2...` labels (`drawSignatureSpineMarks`)
+ *
+ * Accepts:
+ *  1) Single options object: `exportExtendedBookletPdf({ sourcePdfBytes | sourceFiles, plan?, ...config })`
+ *  2) Positional 3-arg (`exportImposedPdf`-compatible): `exportExtendedBookletPdf(sourceFiles, plan, config)`
+ *  3) Positional 2-arg: `exportExtendedBookletPdf(sourcePdfBytesOrFiles, config)`
+ *
+ * @returns {Promise<Uint8Array>}
+ */
+export async function exportExtendedBookletPdf(arg1, arg2, arg3) {
+  let rawSources = null;
+  let providedPlan = null;
+  let opts = {};
+
+  const isBinaryOrArrayOrBlob =
+    arg1 instanceof Uint8Array ||
+    arg1 instanceof ArrayBuffer ||
+    ArrayBuffer.isView(arg1) ||
+    Array.isArray(arg1) ||
+    (arg1 && typeof arg1.arrayBuffer === 'function') ||
+    (arg1 && arg1.file && typeof arg1.file.arrayBuffer === 'function');
+
+  if (isBinaryOrArrayOrBlob) {
+    rawSources = arg1;
+    if (arg2 && Array.isArray(arg2.sheets) && arg2.sheetDim) {
+      providedPlan = arg2;
+      opts = { ...(arg3 || {}) };
+    } else {
+      opts = { ...(arg2 || {}) };
+      providedPlan = opts.plan || null;
+    }
+  } else if (arg1 && typeof arg1 === 'object') {
+    opts = { ...arg1 };
+    rawSources =
+      opts.sourcePdfBytes ||
+      opts.pdfBytes ||
+      opts.sourceFiles ||
+      opts.files ||
+      opts.file ||
+      null;
+    providedPlan = opts.plan || null;
+  }
+
+  const bytesList = await normalizePdfSourcesToBytesList(rawSources);
+  if (bytesList.length === 0) {
+    throw new Error('Không tìm thấy dữ liệu PDF nguồn để xuất bình sách.');
+  }
+
+  const declaredBleedMm = Math.max(0, Number(opts.bleedMm ?? providedPlan?.bleedMm) || 0);
+  const destDoc = await PDFDocument.create();
+  const srcBoxes = [];
+  const embeddedPages = [];
+  const inferredPagesMeta = [];
+
+  for (const pdfBytes of bytesList) {
+    const srcDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+    const srcPages = srcDoc.getPages();
+    for (const sp of srcPages) {
+      const box = extractBookletSourceBox(sp, declaredBleedMm);
+      srcBoxes.push(box);
+      inferredPagesMeta.push({
+        widthMm: round2(box.trimW / MM_TO_PT),
+        heightMm: round2(box.trimH / MM_TO_PT),
+      });
+    }
+    const embedded = await destDoc.embedPages(srcPages);
+    embedded.forEach((ep) => embeddedPages.push(ep));
+  }
+
+  // Use provided extended plan, or compute/recompute if missing or legacy
+  let plan = providedPlan;
+  const needsRecomputeFromLegacy =
+    !plan ||
+    !Array.isArray(plan.sheets) ||
+    !plan.sheetDim ||
+    (plan.twoUpMode === undefined &&
+      ((opts.twoUpBookletMode && opts.twoUpBookletMode !== TWO_UP_BOOKLET_MODES.OFF) ||
+        Number(opts.spineMillingMm) > 0 ||
+        opts.bookletStyle));
+  if (needsRecomputeFromLegacy) {
+    plan = computeExtendedBookletPlan({
+      pagesMeta: inferredPagesMeta,
+      ...opts,
+    });
+  }
+
+  const helvetica = await destDoc.embedFont(StandardFonts.Helvetica);
+  const helveticaBold = await destDoc.embedFont(StandardFonts.HelveticaBold);
+
+  const sheetWmm = Number(plan.sheetDim.width);
+  const sheetHmm = Number(plan.sheetDim.height);
+  const sheetWPt = sheetWmm * MM_TO_PT;
+  const sheetHPt = sheetHmm * MM_TO_PT;
+
+  const registrationColor = Boolean(opts.registrationColor);
+  const markColor = registrationColor ? cmyk(1, 1, 1, 1) : cmyk(0, 0, 0, 1);
+  const subtleMarkColor = registrationColor ? cmyk(0.7, 0.7, 0.7, 0.7) : cmyk(0, 0, 0, 0.72);
+  const markThickness = Math.max(0.15, Number(opts.markThicknessPt) || 0.25);
+
+  const effectiveStyle = plan.bookletStyle || opts.bookletStyle || EXTENDED_BOOKLET_STYLES.SADDLE_STITCH;
+  const rawSpineMilling =
+    opts.spineMillingMm !== undefined ? Number(opts.spineMillingMm) : Number(plan.spineMillingMm);
+  const effectiveSpineMillingMm =
+    effectiveStyle === EXTENDED_BOOKLET_STYLES.PERFECT_BOUND
+      ? round2(Math.max(0, Math.min(8, Number(rawSpineMilling) || 0)))
+      : 0;
+  const drawSignatureSpineMarks =
+    opts.drawSignatureSpineMarks !== undefined
+      ? Boolean(opts.drawSignatureSpineMarks)
+      : plan.drawSignatureSpineMarks !== undefined
+      ? Boolean(plan.drawSignatureSpineMarks)
+      : true;
+  const showSlugLine = opts.showSlugLine !== undefined ? Boolean(opts.showSlugLine) : true;
+
+  for (const sheet of plan.sheets) {
+    const destPage = destDoc.addPage([sheetWPt, sheetHPt]);
+
+    // 1. Draw all vector placements with Smart Bleed Clipping
+    for (const p of sheet.placements || []) {
+      const embedded = embeddedPages[p.pageIndex];
+      const boxInfo = srcBoxes[p.pageIndex];
+      if (!embedded || !boxInfo) continue;
+
+      const cb = p.clipBleed || { top: 0, right: 0, bottom: 0, left: 0 };
+      const trimXPt = p.x * MM_TO_PT;
+      const trimYPt = sheetHPt - (p.y + p.trimH) * MM_TO_PT;
+      const trimWPt = p.trimW * MM_TO_PT;
+      const trimHPt = p.trimH * MM_TO_PT;
+
+      const clipX = trimXPt - (cb.left || 0) * MM_TO_PT;
+      const clipY = trimYPt - (cb.bottom || 0) * MM_TO_PT;
+      const clipW = trimWPt + ((cb.left || 0) + (cb.right || 0)) * MM_TO_PT;
+      const clipH = trimHPt + ((cb.top || 0) + (cb.bottom || 0)) * MM_TO_PT;
+
+      destPage.pushOperators(
+        pushGraphicsState(),
+        rectangle(clipX, clipY, clipW, clipH),
+        clip(),
+        endPath()
+      );
+      const drawOpts = computeBookletDrawPageOpts(p, boxInfo, sheetHPt);
+      destPage.drawPage(embedded, drawOpts);
+      destPage.pushOperators(popGraphicsState());
+    }
+
+    // 2. Draw CMYK Crop Marks & Registration Targets
+    const markLines = Array.isArray(sheet.marks?.lines) ? sheet.marks.lines : [];
+    for (const line of markLines) {
+      destPage.drawLine({
+        start: { x: line.x1 * MM_TO_PT, y: sheetHPt - line.y1 * MM_TO_PT },
+        end: { x: line.x2 * MM_TO_PT, y: sheetHPt - line.y2 * MM_TO_PT },
+        thickness: markThickness,
+        color: markColor,
+      });
+    }
+
+    const registrations = Array.isArray(sheet.marks?.registrations) ? sheet.marks.registrations : [];
+    for (const reg of registrations) {
+      const cx = reg.cx * MM_TO_PT;
+      const cy = sheetHPt - reg.cy * MM_TO_PT;
+      const r = reg.radius * MM_TO_PT;
+      const half = (reg.crossLen / 2) * MM_TO_PT;
+      destPage.drawCircle({
+        x: cx,
+        y: cy,
+        size: r,
+        borderColor: markColor,
+        borderWidth: markThickness,
+      });
+      destPage.drawLine({
+        start: { x: cx - half, y: cy },
+        end: { x: cx + half, y: cy },
+        thickness: markThickness,
+        color: markColor,
+      });
+      destPage.drawLine({
+        start: { x: cx, y: cy - half },
+        end: { x: cx, y: cy + half },
+        thickness: markThickness,
+        color: markColor,
+      });
+    }
+
+    // 3. Draw Spine Milling Zone Tick Marks in top & bottom trim margins (perfectBound + spineMillingMm > 0)
+    if (effectiveSpineMillingMm > 0) {
+      const zones =
+        Array.isArray(sheet.millingZonesMm) && sheet.millingZonesMm.length > 0
+          ? sheet.millingZonesMm
+          : sheet.millingZoneMm
+          ? [sheet.millingZoneMm]
+          : (sheet.foldLinesMm || [])
+              .filter((fl) => fl.axis === 'vertical')
+              .map((fl) => ({
+                centerXMm: fl.x1,
+                leftXMm: round2(fl.x1 - effectiveSpineMillingMm),
+                rightXMm: round2(fl.x1 + effectiveSpineMillingMm),
+                widthMm: round2(2 * effectiveSpineMillingMm),
+                topYMm: Math.min(fl.y1, fl.y2),
+                bottomYMm: Math.max(fl.y1, fl.y2),
+              }));
+
+      for (const mz of zones) {
+        const leftXPt = mz.leftXMm * MM_TO_PT;
+        const rightXPt = mz.rightXMm * MM_TO_PT;
+        const centerXPt = mz.centerXMm * MM_TO_PT;
+
+        // Top margin tick zone (strictly outside top trim + bleed)
+        const topClearEdgeMm = Math.max(0.5, mz.topYMm - Math.max(1.0, declaredBleedMm + 0.8));
+        const topOuterMm = Math.max(0.3, topClearEdgeMm - 3.2);
+        if (topClearEdgeMm > topOuterMm + 0.4) {
+          const yInnerPt = sheetHPt - topClearEdgeMm * MM_TO_PT;
+          const yOuterPt = sheetHPt - topOuterMm * MM_TO_PT;
+          for (const xPt of [leftXPt, rightXPt]) {
+            destPage.drawLine({
+              start: { x: xPt, y: yInnerPt },
+              end: { x: xPt, y: yOuterPt },
+              thickness: 0.35,
+              dashArray: [1.5, 1.1],
+              color: subtleMarkColor,
+            });
+          }
+          destPage.drawLine({
+            start: { x: centerXPt, y: yInnerPt },
+            end: { x: centerXPt, y: yOuterPt },
+            thickness: 0.25,
+            color: subtleMarkColor,
+          });
+          destPage.drawLine({
+            start: { x: leftXPt, y: yOuterPt },
+            end: { x: rightXPt, y: yOuterPt },
+            thickness: 0.3,
+            color: subtleMarkColor,
+          });
+        }
+
+        // Bottom margin tick zone (strictly outside bottom trim + bleed)
+        const botClearEdgeMm = Math.min(
+          sheetHmm - 0.5,
+          mz.bottomYMm + Math.max(1.0, declaredBleedMm + 0.8)
+        );
+        const botOuterMm = Math.min(sheetHmm - 0.3, botClearEdgeMm + 3.2);
+        if (botOuterMm > botClearEdgeMm + 0.4) {
+          const yInnerPt = sheetHPt - botClearEdgeMm * MM_TO_PT;
+          const yOuterPt = sheetHPt - botOuterMm * MM_TO_PT;
+          for (const xPt of [leftXPt, rightXPt]) {
+            destPage.drawLine({
+              start: { x: xPt, y: yInnerPt },
+              end: { x: xPt, y: yOuterPt },
+              thickness: 0.35,
+              dashArray: [1.5, 1.1],
+              color: subtleMarkColor,
+            });
+          }
+          destPage.drawLine({
+            start: { x: centerXPt, y: yInnerPt },
+            end: { x: centerXPt, y: yOuterPt },
+            thickness: 0.25,
+            color: subtleMarkColor,
+          });
+          destPage.drawLine({
+            start: { x: leftXPt, y: yOuterPt },
+            end: { x: rightXPt, y: yOuterPt },
+            thickness: 0.3,
+            color: subtleMarkColor,
+          });
+        }
+      }
+    }
+
+    // 4. Draw 2-Up Center Guillotine Split Line / Ticks at y = sheetHmm / 2 (outside trim boxes)
+    const splitLine = sheet.centerSplitLineMm || (plan.twoUpActive ? plan.centerSplitLineMm : null);
+    if ((plan.twoUpActive || sheet.twoUpActive) && splitLine) {
+      const splitYMm = Number(splitLine.y1);
+      const splitYPt = sheetHPt - splitYMm * MM_TO_PT;
+
+      // Determine any horizontal ranges occupied by trim+bleed boxes crossing splitYMm
+      const blockedIntervals = (sheet.placements || [])
+        .map((pl) => {
+          const cb = pl.clipBleed || { top: 0, right: 0, bottom: 0, left: 0 };
+          const yMin = pl.y - (cb.top || 0) - 0.5;
+          const yMax = pl.y + pl.trimH + (cb.bottom || 0) + 0.5;
+          if (splitYMm >= yMin && splitYMm <= yMax) {
+            return [
+              Math.max(0, pl.x - (cb.left || 0) - 1.0),
+              Math.min(sheetWmm, pl.x + pl.trimW + (cb.right || 0) + 1.0),
+            ];
+          }
+          return null;
+        })
+        .filter(Boolean)
+        .sort((a, b) => a[0] - b[0]);
+
+      if (blockedIntervals.length === 0) {
+        // Full center gutter is clear of all trim/bleed boxes — draw dashed guillotine line + edge ticks
+        destPage.drawLine({
+          start: { x: 0, y: splitYPt },
+          end: { x: sheetWPt, y: splitYPt },
+          thickness: 0.45,
+          dashArray: [4.5, 3.0],
+          color: subtleMarkColor,
+        });
+      } else {
+        let cursorMm = 0;
+        for (const [bStart, bEnd] of blockedIntervals) {
+          if (bStart > cursorMm + 1.0) {
+            destPage.drawLine({
+              start: { x: cursorMm * MM_TO_PT, y: splitYPt },
+              end: { x: bStart * MM_TO_PT, y: splitYPt },
+              thickness: 0.45,
+              dashArray: [4.5, 3.0],
+              color: subtleMarkColor,
+            });
+          }
+          cursorMm = Math.max(cursorMm, bEnd);
+        }
+        if (sheetWmm > cursorMm + 1.0) {
+          destPage.drawLine({
+            start: { x: cursorMm * MM_TO_PT, y: splitYPt },
+            end: { x: sheetWPt, y: splitYPt },
+            thickness: 0.45,
+            dashArray: [4.5, 3.0],
+            color: subtleMarkColor,
+          });
+        }
+      }
+
+      // Crisp solid outer guillotine registration ticks at left & right sheet edges
+      const edgeTickPt = Math.min(6 * MM_TO_PT, sheetWPt * 0.08);
+      destPage.drawLine({
+        start: { x: 0, y: splitYPt },
+        end: { x: edgeTickPt, y: splitYPt },
+        thickness: 0.65,
+        color: markColor,
+      });
+      destPage.drawLine({
+        start: { x: sheetWPt - edgeTickPt, y: splitYPt },
+        end: { x: sheetWPt, y: splitYPt },
+        thickness: 0.65,
+        color: markColor,
+      });
+    }
+
+    // 5. Draw Physical Stepped Signature Collation Marks (`2.5mm x 7mm` solid black block + `T1, T2...`)
+    if (
+      drawSignatureSpineMarks &&
+      effectiveStyle === EXTENDED_BOOKLET_STYLES.PERFECT_BOUND &&
+      sheet.side === 'Front'
+    ) {
+      const collationList =
+        Array.isArray(sheet.collationMarksMm) && sheet.collationMarksMm.length > 0
+          ? sheet.collationMarksMm
+          : sheet.collationMarkMm
+          ? [sheet.collationMarkMm]
+          : [];
+
+      for (const cm of collationList) {
+        const sigNum = Math.max(1, Number(cm.signatureIndex) || Number(sheet.signatureIndex) || 1);
+        const wMm = Math.max(1.5, Number(cm.widthMm) || 2.5);
+        const hMm = Math.max(4.0, Number(cm.heightMm) || 7.0);
+        const centerXMm = Number(cm.xMm) || sheetWmm / 2;
+        const spreadTopMm = Number.isFinite(cm.spreadTopYMm) ? cm.spreadTopYMm : 0;
+        const spreadBotMm = Number.isFinite(cm.spreadBottomYMm) ? cm.spreadBottomYMm : sheetHmm;
+
+        const minSafeYMm = Math.max(1.5, spreadTopMm + 2.0);
+        const maxSafeYMm = Math.max(minSafeYMm, Math.min(sheetHmm - hMm - 1.5, spreadBotMm - hMm - 2.0));
+        const clampedYMm = Math.min(maxSafeYMm, Math.max(minSafeYMm, Number(cm.yMm) || minSafeYMm));
+
+        const rectXPt = (centerXMm - wMm / 2) * MM_TO_PT;
+        const rectYPt = sheetHPt - (clampedYMm + hMm) * MM_TO_PT;
+        const rectWPt = wMm * MM_TO_PT;
+        const rectHPt = hMm * MM_TO_PT;
+
+        // Solid K100 black stepped collation block on the spine fold centerline
+        destPage.drawRectangle({
+          x: rectXPt,
+          y: rectYPt,
+          width: rectWPt,
+          height: rectHPt,
+          color: cmyk(0, 0, 0, 1),
+        });
+
+        // Signature number label `T1`, `T2`, ... in the top spine margin (outside page content)
+        const sigLabel = cm.label ? String(cm.label) : `T${sigNum}`;
+        const labelFontSize = 6.2;
+        const labelWidthPt = helveticaBold.widthOfTextAtSize(sigLabel, labelFontSize);
+        const desiredTopMarginYMm = spreadTopMm - Math.max(0.8, declaredBleedMm) - 1.4;
+        let labelBaselineYPt;
+        if (desiredTopMarginYMm >= 2.2) {
+          labelBaselineYPt = sheetHPt - desiredTopMarginYMm * MM_TO_PT;
+        } else {
+          // If top margin is tight (< 2.2mm), place cleanly in the head spine fold gutter near top
+          labelBaselineYPt = Math.min(sheetHPt - 7.5, rectYPt + rectHPt + 2.0);
+        }
+
+        destPage.drawText(sigLabel, {
+          x: centerXMm * MM_TO_PT - labelWidthPt / 2,
+          y: Math.max(4, Math.min(sheetHPt - 7, labelBaselineYPt)),
+          size: labelFontSize,
+          font: helveticaBold,
+          color: cmyk(0, 0, 0, 1),
+        });
+      }
+    }
+
+    // 6. Draw Zine 8-Page center slit cut line if applicable
+    if (sheet.slitLineMm) {
+      destPage.drawLine({
+        start: { x: sheet.slitLineMm.x1 * MM_TO_PT, y: sheetHPt - sheet.slitLineMm.y1 * MM_TO_PT },
+        end: { x: sheet.slitLineMm.x2 * MM_TO_PT, y: sheetHPt - sheet.slitLineMm.y2 * MM_TO_PT },
+        thickness: 0.6,
+        dashArray: [5, 2.5],
+        color: markColor,
+      });
+    }
+
+    // 7. Draw Slug Line along bottom edge
+    if (showSlugLine && sheet.slugText) {
+      destPage.drawText(toAsciiSlug(sheet.slugText), {
+        x: 6 * MM_TO_PT,
+        y: 2.5 * MM_TO_PT,
+        size: 6.5,
+        font: helvetica,
+        color: cmyk(0, 0, 0, 1),
+      });
+    }
+  }
+
+  return await destDoc.save();
 }
