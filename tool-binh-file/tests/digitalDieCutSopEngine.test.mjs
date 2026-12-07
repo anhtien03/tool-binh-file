@@ -74,10 +74,12 @@ test('SOP-01: Constants, machine IDs, cut knife modes, and presets are frozen an
   assert.equal(avitech.machineProfileId, 'sheet_l_inward');
   assert.equal(avitech.pontType, 'graphtec');
   assert.equal(avitech.markInsetMm, 8.0);
+  assert.deepEqual(avitech.markInsetPresetsMm, [7.0, 8.0, 10.0]);
   assert.equal(avitech.markSizeMm, 5.0);
-  assert.equal(avitech.markStrokeMm, 0.45);
+  assert.equal(avitech.markStrokeMm, 0.40);
   assert.equal(avitech.orientationDots, true);
   assert.equal(avitech.orientationDotsCount, 2);
+  assert.equal(avitech.orientationDotStyle, 'dash');
   assert.deepEqual(avitech.safeMarginsMm, {
     top: 8,
     bottom: 8,
@@ -85,7 +87,7 @@ test('SOP-01: Constants, machine IDs, cut knife modes, and presets are frozen an
     right: 8,
     cornerChamferMm: 0,
   });
-  assert.equal(avitech.cornerStyle, 'rect');
+  assert.equal(avitech.cornerStyle, 'notch_90');
   assert.equal(avitech.quietZoneMm, 4.0);
   assert.equal(avitech.minLabelAreaCm2, 9.0);
   assert.equal(avitech.forbidBorderNearCut, true);

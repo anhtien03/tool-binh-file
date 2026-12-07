@@ -162,6 +162,142 @@ export function packSheetTemplateGrid({
   const gridAllowRotate = Boolean(gridSpec.allowRotate ?? false);
   const defaultCutGapMm = assertNonNegFinite(gridSpec.cutGapMm ?? 2, 'gridSpec.cutGapMm');
 
+  // Optional True-Shape / Multi-Angle Explicit Placement Mode (100% backward-compatible when omitted/empty)
+  if (Array.isArray(gridSpec.explicitPlacements) && gridSpec.explicitPlacements.length > 0) {
+    if (expanded.length !== gridSpec.explicitPlacements.length) {
+      throw new GridPackingError(
+        'INVALID_GRID_CONFIG',
+        `Template ${templateId}: expanded item count (${expanded.length}) must equal gridSpec.explicitPlacements.length (${gridSpec.explicitPlacements.length})`,
+        { templateId, expandedCount: expanded.length, explicitCount: gridSpec.explicitPlacements.length }
+      );
+    }
+
+    const skipRectSafeCheck = gridSpec.skipRectSafeCheck === true;
+    const placements = [];
+    let minPlX = Infinity;
+    let minPlY = Infinity;
+    let maxPlX = -Infinity;
+    let maxPlY = -Infinity;
+    let maxBoxW = 0;
+    let maxBoxH = 0;
+
+    for (let i = 0; i < expanded.length; i++) {
+      const ep = gridSpec.explicitPlacements[i];
+      if (!ep || typeof ep !== 'object' || !Number.isFinite(Number(ep.xMm)) || !Number.isFinite(Number(ep.yMm))) {
+        throw new GridPackingError(
+          'INVALID_PLACEMENT',
+          `Template ${templateId}: explicitPlacements[${i}] requires finite xMm and yMm`,
+          { templateId, index: i, explicitPlacement: ep }
+        );
+      }
+
+      const job = ep.jobId ? jobMap.get(ep.jobId) : expanded[i].job;
+      if (!job) {
+        throw new GridPackingError(
+          'INVALID_PLACEMENT',
+          `Unknown jobId "${ep.jobId}" in explicitPlacements[${i}] of template "${templateId}"`
+        );
+      }
+
+      const rot = (((Number(ep.rotationDeg) || 0) % 360) + 360) % 360;
+      if (rot !== 0 && rot !== 90 && rot !== 180 && rot !== 270) {
+        throw new GridPackingError(
+          'INVALID_PLACEMENT',
+          `Template ${templateId}: explicitPlacements[${i}] has unsupported rotationDeg ${ep.rotationDeg}`,
+          { templateId, index: i, rotationDeg: ep.rotationDeg }
+        );
+      }
+
+      const tw = job.order.targetSizeMm.w;
+      const th = job.order.targetSizeMm.h;
+      const boxW = rot === 90 || rot === 270 ? th : tw;
+      const boxH = rot === 90 || rot === 270 ? tw : th;
+      const xMm = r4(Number(ep.xMm));
+      const yMm = r4(Number(ep.yMm));
+
+      if (skipRectSafeCheck) {
+        if (
+          xMm < -1e-4 ||
+          yMm < -1e-4 ||
+          xMm + boxW > sheetWidthMm + 1e-4 ||
+          yMm + boxH > sheetHeightMm + 1e-4
+        ) {
+          throw new GridPackingError(
+            'GRID_CAPACITY_EXCEEDED',
+            `Template ${templateId}: explicit placement [${i}] (${job.jobId}) at (${xMm}, ${yMm})..(${r4(xMm + boxW)}, ${r4(yMm + boxH)}) exceeds sheet bounds [0, 0]..[${sheetWidthMm}, ${sheetHeightMm}]`,
+            { templateId, jobId: job.jobId, index: i, xMm, yMm, boxW, boxH, sheetWidthMm, sheetHeightMm }
+          );
+        }
+      } else if (
+        xMm < safe.left - 1e-4 ||
+        yMm < safe.top - 1e-4 ||
+        xMm + boxW > safe.right + 1e-4 ||
+        yMm + boxH > safe.bottom + 1e-4
+      ) {
+        throw new GridPackingError(
+          'GRID_CAPACITY_EXCEEDED',
+          `Template ${templateId}: explicit placement [${i}] (${job.jobId}) at (${xMm}, ${yMm})..(${r4(xMm + boxW)}, ${r4(yMm + boxH)}) exceeds safe area [${safe.left}, ${safe.top}]..[${safe.right}, ${safe.bottom}]`,
+          { templateId, jobId: job.jobId, index: i, xMm, yMm, boxW, boxH, safeArea: safe }
+        );
+      }
+
+      const copyIndex = (nextCopyIndexByJobId.get(job.jobId) ?? 0) + 1;
+      nextCopyIndexByJobId.set(job.jobId, copyIndex);
+
+      const rigidMatrixMm = buildRigidMatrixMm(xMm, yMm, tw, th, rot);
+      if (!isRigidMatrixMm(rigidMatrixMm)) {
+        throw new GridPackingError('INVALID_PLACEMENT', `Non-rigid matrix produced for ${job.jobId}#${copyIndex}`);
+      }
+
+      if (xMm < minPlX) minPlX = xMm;
+      if (yMm < minPlY) minPlY = yMm;
+      if (xMm + boxW > maxPlX) maxPlX = xMm + boxW;
+      if (yMm + boxH > maxPlY) maxPlY = yMm + boxH;
+      if (boxW > maxBoxW) maxBoxW = boxW;
+      if (boxH > maxBoxH) maxBoxH = boxH;
+
+      placements.push({
+        placementId: `${templateId}::${job.jobId}#${copyIndex}`,
+        jobId: job.jobId,
+        copyIndex,
+        jobRevision: job.jobRevision,
+        cutRevision: job.canonicalCut.cutRevision,
+        productionGeometryRevision: job.productionGeometry.productionGeometryRevision,
+        targetSizeMm: { w: tw, h: th },
+        sheetIndex,
+        gridCell: { row: i, col: 0 },
+        xMm,
+        yMm,
+        rotationDeg: rot,
+        rigidMatrixMm,
+      });
+    }
+
+    const originXmm = Number.isFinite(minPlX) ? r4(minPlX) : safe.left;
+    const originYmm = Number.isFinite(minPlY) ? r4(minPlY) : safe.top;
+    const gridTotalW = Number.isFinite(maxPlX - minPlX) ? r4(maxPlX - minPlX) : 0;
+    const gridTotalH = Number.isFinite(maxPlY - minPlY) ? r4(maxPlY - minPlY) : 0;
+    const pitchXmm = r4(Math.max(0.0001, maxBoxW + defaultCutGapMm));
+    const pitchYmm = r4(Math.max(0.0001, maxBoxH + defaultCutGapMm));
+
+    return Object.freeze({
+      templateId,
+      sheetIndex,
+      rows,
+      columns,
+      pitchXmm,
+      pitchYmm,
+      originXmm,
+      originYmm,
+      gridTotalW,
+      gridTotalH,
+      safeArea: safe,
+      placementCount: placements.length,
+      capacity,
+      placements,
+    });
+  }
+
   // Determine uniform cell orientation & max cell dimensions deterministically
   const chooseRotation = (job) => {
     const tw = job.order.targetSizeMm.w;

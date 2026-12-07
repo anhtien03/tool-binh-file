@@ -13,7 +13,7 @@
  *  - Preserves 100% of CanonicalCutV1 cubic Bézier geometry and runs post-export CUT.pdf verification.
  */
 
-import { PDFDocument, PDFName, PDFArray, PDFRawStream, PDFNumber, StandardFonts, cmyk, rgb } from 'pdf-lib';
+import { PDFDocument, PDFName, PDFArray, PDFRawStream, PDFNumber, StandardFonts, cmyk, rgb, degrees } from 'pdf-lib';
 import { PAPER_SIZES } from './impositionEngine.js';
 import { createResourceStore } from './resourceStore.js';
 import { PRODUCTION_PROFILES } from './batchImpositionAdapter.js';
@@ -48,9 +48,12 @@ import {
   computeImpositionMetrics,
   formatVietnameseYieldSummary,
 } from './smartImpositionPlanner.js';
+import { computeParametricMarkLayout, SAFE_ZONE_CORNER_STYLES } from './parametricMarkGeometry.js';
+import { packTrueShapeInterlock } from './trueShapeInterlockPacker.js';
 
 const EXTRA_V1_PAPER_SIZES = {
   D320x330: { width: 320, height: 330 },
+  D320x360: { width: 320, height: 360 },
 };
 
 /**
@@ -81,10 +84,6 @@ export function checkV1StickerConfigCompatibility(config = {}) {
   if (layout === 'honeycomb') {
     unsupportedReasons.push(
       'Kiểu xếp "Tổ ong (Honeycomb)" chưa được hỗ trợ trong PrintKit V1/H.2. Hãy chọn "Xếp tối ưu (Lưới)" hoặc "Lưới cơ bản".'
-    );
-  } else if (layout === 'nesting') {
-    unsupportedReasons.push(
-      'Kiểu xếp "Lồng ghép tự do (Nesting xoay góc lẻ)" chưa được hỗ trợ trong PrintKit V1/H.2. Hãy chuyển sang "Xếp tối ưu (Lưới)" để giữ nguyên đường bế Bézier gốc.'
     );
   }
 
@@ -158,9 +157,246 @@ export function formatV1SlugText({
   runCount = 1,
   sheetIndex = 1,
   totalSheets = 1,
-}) {
+  customSlugText = '',
+} = {}) {
+  if (typeof customSlugText === 'string' && customSlugText.trim().length > 0) {
+    return customSlugText.trim();
+  }
   const safeBase = toWinAnsiAscii((baseName || 'tem').replace(/\.[^.]+$/, '')) || 'tem';
   return `${safeBase} - ${sheetWidthMm}x${sheetHeightMm}mm - ${placementCount} tem/to - ${runCount} copy - ${totalSheets}/ ${sheetIndex}`;
+}
+
+function normalizeObstacleRectMm(pl, expandMm = 0) {
+  if (!pl || typeof pl !== 'object') return null;
+  const rot = (((Number(pl.rotationDeg ?? pl.rotate ?? 0)) % 360) + 360) % 360;
+  const isRot90 = rot === 90 || rot === 270;
+  let w = Number.isFinite(Number(pl.trimW))
+    ? Number(pl.trimW)
+    : Number.isFinite(Number(pl.wMm))
+    ? Number(pl.wMm)
+    : Number.isFinite(Number(pl.w))
+    ? Number(pl.w)
+    : Number.isFinite(Number(pl.widthMm))
+    ? Number(pl.widthMm)
+    : pl.targetSizeMm
+    ? Number(isRot90 ? pl.targetSizeMm.h : pl.targetSizeMm.w)
+    : 0;
+  let h = Number.isFinite(Number(pl.trimH))
+    ? Number(pl.trimH)
+    : Number.isFinite(Number(pl.hMm))
+    ? Number(pl.hMm)
+    : Number.isFinite(Number(pl.h))
+    ? Number(pl.h)
+    : Number.isFinite(Number(pl.heightMm))
+    ? Number(pl.heightMm)
+    : pl.targetSizeMm
+    ? Number(isRot90 ? pl.targetSizeMm.w : pl.targetSizeMm.h)
+    : 0;
+
+  let x = Number.isFinite(Number(pl.x))
+    ? Number(pl.x)
+    : Number.isFinite(Number(pl.xMm))
+    ? Number(pl.xMm)
+    : null;
+  let y = Number.isFinite(Number(pl.y))
+    ? Number(pl.y)
+    : Number.isFinite(Number(pl.yMm))
+    ? Number(pl.yMm)
+    : null;
+
+  if ((x === null || y === null) && Array.isArray(pl.rigidMatrixMm) && pl.rigidMatrixMm.length >= 6) {
+    const tx = Number(pl.rigidMatrixMm[4]) || 0;
+    const ty = Number(pl.rigidMatrixMm[5]) || 0;
+    const tw = Number(pl.targetSizeMm?.w) || w;
+    const th = Number(pl.targetSizeMm?.h) || h;
+    if (rot === 90) {
+      x = tx - th;
+      y = ty;
+    } else if (rot === 180) {
+      x = tx - tw;
+      y = ty - th;
+    } else if (rot === 270) {
+      x = tx;
+      y = ty - tw;
+    } else {
+      x = tx;
+      y = ty;
+    }
+  }
+
+  if (!Number.isFinite(x) || !Number.isFinite(y) || w <= 0 || h <= 0) return null;
+  return {
+    x: x - expandMm,
+    y: y - expandMm,
+    w: w + expandMm * 2,
+    h: h + expandMm * 2,
+  };
+}
+
+function normalizeQuietZoneRectMm(qz) {
+  if (!qz || typeof qz !== 'object') return null;
+  const x = Number(qz.x ?? qz.xMm ?? qz.x0Mm);
+  const y = Number(qz.y ?? qz.yMm ?? qz.y0Mm);
+  const w = Number(qz.w ?? qz.wMm ?? (qz.x1Mm != null ? Number(qz.x1Mm) - x : NaN));
+  const h = Number(qz.h ?? qz.hMm ?? (qz.y1Mm != null ? Number(qz.y1Mm) - y : NaN));
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+    return null;
+  }
+  return { x, y, w, h };
+}
+
+function rectsOverlapSlug(a, b) {
+  return a.x < b.x + b.w - 1e-6 && a.x + a.w > b.x + 1e-6 && a.y < b.y + b.h - 1e-6 && a.y + a.h > b.y + 1e-6;
+}
+
+function rectClearanceToObstaclesMm(rect, obstacles) {
+  let minDist = Infinity;
+  for (const ob of obstacles) {
+    const dx = Math.max(0, ob.x - (rect.x + rect.w), rect.x - (ob.x + ob.w));
+    const dy = Math.max(0, ob.y - (rect.y + rect.h), rect.y - (ob.y + ob.h));
+    const d = Math.hypot(dx, dy);
+    if (d < minDist) minDist = d;
+  }
+  return Number.isFinite(minDist) ? minDist : 999;
+}
+
+/**
+ * Smart Job Slug Placement matching L2809.036 workshop priority:
+ *  1. Bottom margin horizontal (0°)
+ *  2. Top margin horizontal (0°)
+ *  3. Left margin vertical 90° CCW (Pairs 3 & 4 when top/bottom margins are tight)
+ *  4. Interior empty white waste pocket (10×10 scan inside [12..sheetW-12] × [10..sheetH-10], Pairs 1 & 2)
+ *  5. Fallback to top margin center
+ */
+export function computeSmartSlugPlacementMm({
+  sheetWidthMm,
+  sheetHeightMm,
+  placements = [],
+  bleedOutsetMm = 2,
+  quietZoneRectsMm = [],
+  textLengthMm = 95,
+  textHeightMm = 3.5,
+  markInsetMm = 10,
+} = {}) {
+  const w = Math.max(40, Number(sheetWidthMm) || 320);
+  const h = Math.max(40, Number(sheetHeightMm) || 360);
+  const inset = Number.isFinite(Number(markInsetMm)) && Number(markInsetMm) > 0 ? Number(markInsetMm) : 10;
+  const expand = Math.max(0, Number(bleedOutsetMm) || 0) + 1.0;
+  const effLenHoriz = Math.max(20, Math.min(Number(textLengthMm) || 95, w - 24));
+  const effLenVert = Math.max(20, Math.min(Number(textLengthMm) || 95, h - 24));
+  const effTh = Math.max(2.0, Number(textHeightMm) || 3.5);
+
+  const obstacles = [];
+  for (const pl of placements || []) {
+    const ob = normalizeObstacleRectMm(pl, expand);
+    if (ob) obstacles.push(ob);
+  }
+  for (const qz of quietZoneRectsMm || []) {
+    const ob = normalizeQuietZoneRectMm(qz);
+    if (ob) obstacles.push(ob);
+  }
+
+  const buildBox = (cx, cy, rotationDeg) => {
+    const bw = rotationDeg === 90 ? effTh : effLenHoriz;
+    const bh = rotationDeg === 90 ? effLenVert : effTh;
+    return { x: cx - bw / 2, y: cy - bh / 2, w: bw, h: bh };
+  };
+
+  const isFree = (cx, cy, rotationDeg, edgePad = 1.5) => {
+    const box = buildBox(cx, cy, rotationDeg);
+    if (box.x < edgePad || box.y < edgePad || box.x + box.w > w - edgePad || box.y + box.h > h - edgePad) {
+      return false;
+    }
+    for (const ob of obstacles) {
+      if (rectsOverlapSlug(box, ob)) return false;
+    }
+    return true;
+  };
+
+  const centerX = r4(w / 2);
+  const centerY = r4(h / 2);
+  const bottomY = r4(h - Math.max(6, inset * 0.85));
+  const topY = r4(Math.max(5.5, inset * 0.85));
+  const leftX = r4(Math.max(6.5, inset * 0.85));
+
+  // 1. Bottom margin horizontal
+  if (isFree(centerX, bottomY, 0)) {
+    return { xMm: centerX, yMm: bottomY, rotationDeg: 0, zone: 'bottom_margin' };
+  }
+
+  // 2. Top margin horizontal
+  if (isFree(centerX, topY, 0)) {
+    return { xMm: centerX, yMm: topY, rotationDeg: 0, zone: 'top_margin' };
+  }
+
+  // 3. Left margin vertical 90° CCW
+  if (isFree(leftX, centerY, 90)) {
+    return { xMm: leftX, yMm: centerY, rotationDeg: 90, zone: 'left_margin_vertical' };
+  }
+  const minVertCy = 12 + effLenVert / 2;
+  const maxVertCy = h - 12 - effLenVert / 2;
+  if (maxVertCy > minVertCy) {
+    for (const frac of [0.35, 0.65, 0.25, 0.75]) {
+      const candY = r4(minVertCy + (maxVertCy - minVertCy) * frac);
+      if (isFree(leftX, candY, 90)) {
+        return { xMm: leftX, yMm: candY, rotationDeg: 90, zone: 'left_margin_vertical' };
+      }
+    }
+  }
+
+  // 4. Interior empty white waste pocket (10×10 grid inside [12..sheetW-12] × [10..sheetH-10])
+  let bestInterior = null;
+  let bestScore = -1;
+  const xMin = 12;
+  const xMax = Math.max(xMin + 1, w - 12);
+  const yMin = 10;
+  const yMax = Math.max(yMin + 1, h - 10);
+  const minHorizCx = xMin + effLenHoriz / 2;
+  const maxHorizCx = xMax - effLenHoriz / 2;
+
+  if (maxHorizCx >= minHorizCx) {
+    for (let gy = 0; gy < 10; gy++) {
+      const rawY = yMin + ((yMax - yMin) * gy) / 9;
+      const cy = r4(Math.max(yMin + effTh / 2, Math.min(yMax - effTh / 2, rawY)));
+      for (let gx = 0; gx < 10; gx++) {
+        const rawX = xMin + ((xMax - xMin) * gx) / 9;
+        const cx = r4(Math.max(minHorizCx, Math.min(maxHorizCx, rawX)));
+        const box = buildBox(cx, cy, 0);
+        if (box.x < xMin - 1e-6 || box.x + box.w > xMax + 1e-6 || box.y < yMin - 1e-6 || box.y + box.h > yMax + 1e-6) {
+          continue;
+        }
+        let blocked = false;
+        for (const ob of obstacles) {
+          if (rectsOverlapSlug(box, ob)) {
+            blocked = true;
+            break;
+          }
+        }
+        if (blocked) continue;
+
+        // Measure clear horizontal strip width around cx at this cy
+        let clearLeft = xMin;
+        let clearRight = xMax;
+        for (const ob of obstacles) {
+          if (ob.y < cy + effTh / 2 && ob.y + ob.h > cy - effTh / 2) {
+            if (ob.x + ob.w <= cx && ob.x + ob.w > clearLeft) clearLeft = ob.x + ob.w;
+            if (ob.x >= cx && ob.x < clearRight) clearRight = ob.x;
+          }
+        }
+        const stripWidth = Math.max(0, clearRight - clearLeft);
+        const clearance = rectClearanceToObstaclesMm(box, obstacles);
+        const score = stripWidth * 10 + clearance;
+        if (score > bestScore) {
+          bestScore = score;
+          bestInterior = { xMm: cx, yMm: cy, rotationDeg: 0, zone: 'interior_pocket' };
+        }
+      }
+    }
+  }
+  if (bestInterior) return bestInterior;
+
+  // 5. Fallback to top margin center
+  return { xMm: centerX, yMm: topY, rotationDeg: 0, zone: 'top_margin_fallback' };
 }
 
 function lineIntersectsAnyRect(x1, y1, x2, y2, rects) {
@@ -271,6 +507,7 @@ export function buildPreviewPlanFromH2Batch(
     provenanceBadge = '',
     assetIdToPageIdx = null,
     baseName = 'tem',
+    customSlugText = '',
     showSlugLine = true,
     stickerTrimMarks = 'none',
     showPaperGuides = false,
@@ -419,6 +656,12 @@ export function buildPreviewPlanFromH2Batch(
       : [];
 
     const insetMm = Number(profile?.markInsetMm) || 10;
+    let sheetMaxBleedMm = 0;
+    for (const pl of sh.placements) {
+      const jb = jobMap.get(pl.jobId);
+      const b = Number(jb?.bleedConfig?.bleedOffsetMm) || 0;
+      if (b > sheetMaxBleedMm) sheetMaxBleedMm = b;
+    }
     const slugText = showSlugLine
       ? formatV1SlugText({
           baseName,
@@ -428,8 +671,23 @@ export function buildPreviewPlanFromH2Batch(
           runCount: sheetRunCount,
           sheetIndex: sIdx + 1,
           totalSheets: imp.sheets.length,
+          customSlugText,
         })
       : '';
+    const estTextLenMm = slugText ? Math.max(50, Math.min(180, r4(slugText.length * 1.45))) : 95;
+    const slugPlacement =
+      showSlugLine && slugText
+        ? computeSmartSlugPlacementMm({
+            sheetWidthMm: sh.widthMm,
+            sheetHeightMm: sh.heightMm,
+            placements,
+            bleedOutsetMm: sheetMaxBleedMm,
+            quietZoneRectsMm,
+            textLengthMm: estTextLenMm,
+            textHeightMm: 3.5,
+            markInsetMm: insetMm,
+          })
+        : null;
 
     return {
       sheetNumber: sIdx + 1,
@@ -450,7 +708,17 @@ export function buildPreviewPlanFromH2Batch(
       isV1Authoritative: true,
       provenanceBadge: provenanceBadge || 'V1',
       slugText,
-      slugYmm: showSlugLine ? Math.max(8, insetMm * 0.85) : null,
+      slugYmm: showSlugLine && slugPlacement ? slugPlacement.yMm : null,
+      slug:
+        showSlugLine && slugPlacement
+          ? {
+              text: slugText,
+              xMm: slugPlacement.xMm,
+              yMm: slugPlacement.yMm,
+              rotationDeg: slugPlacement.rotationDeg,
+              zone: slugPlacement.zone,
+            }
+          : null,
     };
   });
 
@@ -769,7 +1037,7 @@ function chooseGridOrientation({ cellW, cellH, safeW, safeH, cutGapXMm, cutGapYM
     allowRotationMode === ROTATION_MODES.ROT_90 ||
     allowRotationMode === ROTATION_MODES.ROT_90_180;
 
-  if (allowRot90 && stickerLayout === 'optimal' && Math.abs(cellW - cellH) > 0.05) {
+  if (allowRot90 && (stickerLayout === 'optimal' || stickerLayout === 'nesting') && Math.abs(cellW - cellH) > 0.05) {
     const fits90 = cellH <= safeW + 1e-6 && cellW <= safeH + 1e-6;
     const cols90 = fits90 ? Math.max(1, Math.floor((safeW + cutGapXMm + 1e-6) / Math.max(0.1, cellH + cutGapXMm))) : 0;
     const rows90 = fits90 ? Math.max(1, Math.floor((safeH + cutGapYMm + 1e-6) / Math.max(0.1, cellW + cutGapYMm))) : 0;
@@ -943,6 +1211,19 @@ export async function buildV1StickerTabPlan({
   const stickerTrimMarks = config.stickerTrimMarks || 'none';
   const showPaperGuides = Boolean(config.showPaperGuides);
   const showSlugLine = config.showSlugLine !== false;
+  const customSlugText = typeof config.customSlugText === 'string' ? config.customSlugText.trim() : '';
+  const resolvedMarkStrokeMm =
+    Number.isFinite(Number(config.markStrokeMm)) && Number(config.markStrokeMm) > 0
+      ? Number(config.markStrokeMm)
+      : null;
+  const resolvedOrientationDotsCount = Number.isFinite(Number(config.orientationDotsCount))
+    ? Math.max(0, Math.floor(Number(config.orientationDotsCount)))
+    : 0;
+  const resolvedOrientationDotStyle = config.orientationDotStyle || 'dash';
+  const safePolyKey =
+    Array.isArray(config.safePolygonMm) && config.safePolygonMm.length >= 3
+      ? config.safePolygonMm.map((pt) => `${r4(pt[0])},${r4(pt[1])}`).join(';')
+      : '';
   const baseName = (v1Payload.sourceFileName || 'tem').replace(/\.[^.]+$/, '');
   const safeW = Math.max(0, sheetWidthMm - marginsMm.left - marginsMm.right);
   const safeH = Math.max(0, sheetHeightMm - marginsMm.top - marginsMm.bottom);
@@ -952,6 +1233,7 @@ export async function buildV1StickerTabPlan({
     sourceBatchKey,
     `${sheetWidthMm}x${sheetHeightMm}`,
     `m=${marginsMm.top},${marginsMm.right},${marginsMm.bottom},${marginsMm.left}`,
+    `rm=${config.marginTop ?? ''},${config.marginRight ?? ''},${config.marginBottom ?? ''},${config.marginLeft ?? ''}`,
     `mim=${marginIncludesMarks ? 1 : 0}`,
     `g=${cutGapXMm},${cutGapYMm}`,
     `rc=${safeRunCount}`,
@@ -969,10 +1251,11 @@ export async function buildV1StickerTabPlan({
     `fsp=${resolvedFillSpareSlots ? 1 : 0}:${resolvedSpareStrategy}`,
     `tm=${stickerTrimMarks}`,
     `pg=${showPaperGuides ? 1 : 0}`,
-    `slug=${showSlugLine ? 1 : 0}`,
+    `slug=${showSlugLine ? 1 : 0}:${customSlugText}`,
     `pt=${pontType}`,
     `mp=${machineProfileId || ''}`,
-    `mk=${profile.markMode}:${profile.markInsetMm}:${profile.markSizeMm}`,
+    `mk=${profile.markMode}:${profile.markInsetMm}:${profile.markSizeMm}:${resolvedMarkStrokeMm ?? ''}:${resolvedOrientationDotsCount}:${resolvedOrientationDotStyle}`,
+    `sp=${safePolyKey}`,
     `spot=${requireSpotCutContour ? 1 : 0}`,
     `bp=${bleedPolicy}:${bleedOverlapConfirmed ? 1 : 0}:${bleedOverlapJustification || ''}`,
   ].join('::');
@@ -1118,12 +1401,177 @@ export async function buildV1StickerTabPlan({
     smartPlanResult.options[0] ||
     null;
 
+  const isSingleSkuJobSet =
+    pageEntries.length === 1 && !pageEntries[0].isMultiDistinct && pageEntries[0].pageJobs.length === 1;
+  const extraAdapterWarnings = [];
+  let trueShapeInterlockMeta = null;
+  let effectiveBleedPolicy = bleedPolicy;
+  let effectiveBleedOverlapConfirmed = bleedOverlapConfirmed;
+  let effectiveBleedOverlapJustification = bleedOverlapJustification;
+
+  if (stickerLayout === 'nesting' && !isSingleSkuJobSet) {
+    extraAdapterWarnings.push(
+      'Chế độ Lồng khớp hình thật (True-Shape Interlock) tối ưu cho mẫu đơn (1 SKU); lô nhiều mẫu đang tự động dùng lưới cụm thông minh để đảm bảo an toàn bế.'
+    );
+  }
+
+  let handledByTrueShapeInterlock = false;
+  if (stickerLayout === 'nesting' && isSingleSkuJobSet) {
+    const entry0 = pageEntries[0];
+    const baseJob0 = entry0.pageJobs[0];
+    const hasMarksActive = profile.markMode !== 'none' && pontType !== 'none';
+    const interlockQuietZoneRectsMm = hasMarksActive
+      ? getMarkQuietZoneRectsMm({
+          sheetWidthMm,
+          sheetHeightMm,
+          markInsetMm: profile.markInsetMm || 10,
+          markSizeMm: profile.markSizeMm || 5,
+          quietZoneMm: 4,
+        })
+      : [];
+
+    let resolvedSafePolygonMm =
+      Array.isArray(config.safePolygonMm) && config.safePolygonMm.length >= 3 ? config.safePolygonMm : null;
+    if (!resolvedSafePolygonMm && hasMarksActive) {
+      const isGraphtecT2 = machineProfileId === 'graphtec_arms_t2' || pontType === 'graphtecType2';
+      const defaultCornerStyle = isGraphtecT2
+        ? SAFE_ZONE_CORNER_STYLES.CHAMFER_45
+        : SAFE_ZONE_CORNER_STYLES.NOTCH_90;
+      const paramLayout = computeParametricMarkLayout({
+        sheetWidthMm,
+        sheetHeightMm,
+        profileId:
+          machineProfileId ||
+          (isGraphtecT2 ? 'graphtec_arms_t2' : pontType === 'graphtec' ? 'sheet_l_inward' : 'cn_circle'),
+        pontType,
+        markInsetMm: profile.markInsetMm || 10,
+        markSizeMm: profile.markSizeMm || 5,
+        strokeMm: resolvedMarkStrokeMm || 0.4,
+        quietZoneMm: 4,
+        cornerStyle: config.cornerStyle || defaultCornerStyle,
+        orientationDotsCount: resolvedOrientationDotsCount,
+        orientationDotStyle: resolvedOrientationDotStyle,
+      });
+      resolvedSafePolygonMm = paramLayout.safePolygonMm;
+    }
+
+    const rawInterlockMarginsMm = {
+      top: Math.max(0, Number(config.marginTop ?? 6)),
+      right: Math.max(0, Number(config.marginRight ?? 6)),
+      bottom: Math.max(0, Number(config.marginBottom ?? 6)),
+      left: Math.max(0, Number(config.marginLeft ?? 6)),
+    };
+
+    const interlockRes = packTrueShapeInterlock({
+      contourMm: baseJob0.productionGeometry.cutTargetMm,
+      bleedContourMm: baseJob0.productionGeometry.bleedTargetMm,
+      targetSizeMm: baseJob0.order.targetSizeMm,
+      sheetWidthMm,
+      sheetHeightMm,
+      cutGapMm,
+      bleedOutsetMm: entry0.effectiveBleedMm,
+      safePolygonMm: resolvedSafePolygonMm,
+      marginsMm: rawInterlockMarginsMm,
+      quietZoneRectsMm: interlockQuietZoneRectsMm,
+      allowSameJobBleedOverlap: true,
+    });
+
+    if (interlockRes && interlockRes.count >= 1) {
+      const rawPageRun = runCountByPage?.[entry0.pageNum];
+      const rawPageQty = quantityByPage?.[entry0.pageNum];
+      const requestedQty =
+        Number.isFinite(Number(rawPageQty)) && Number(rawPageQty) >= 1 ? Math.round(Number(rawPageQty)) : 0;
+
+      let placedCount = interlockRes.count;
+      let neededRuns = safeRunCount;
+      if (stickerUnit === 'sheet') {
+        if (Number.isFinite(Number(rawPageRun)) && Number(rawPageRun) >= 1) {
+          neededRuns = Math.max(1, Math.round(Number(rawPageRun)));
+        } else if (requestedQty > 0) {
+          neededRuns = Math.max(1, requestedQty);
+        }
+      } else if (requestedQty > 0) {
+        if (!autoFillSheet && !resolvedFillSpareSlots && requestedQty < interlockRes.count) {
+          placedCount = requestedQty;
+          neededRuns = 1;
+        } else {
+          placedCount = interlockRes.count;
+          neededRuns = Math.max(1, Math.ceil(requestedQty / interlockRes.count));
+        }
+      } else if (Number.isFinite(Number(rawPageRun)) && Number(rawPageRun) >= 1) {
+        placedCount = interlockRes.count;
+        neededRuns = Math.max(1, Math.round(Number(rawPageRun)));
+      }
+
+      const ledgerQty = placedCount * neededRuns;
+      const job0 =
+        baseJob0.order.quantity === ledgerQty ? baseJob0 : updateStickerJobOrder(baseJob0, { quantity: ledgerQty });
+      allJobs.push(job0);
+      allAssets.push(...entry0.assets);
+
+      const activeExplicitPlacements = interlockRes.placements
+        .slice(0, placedCount)
+        .map((p) => ({ ...p, jobId: job0.jobId }));
+
+      sheetTemplates.push({
+        templateId: 'TPL-INTERLOCK-1',
+        sheetWidthMm,
+        sheetHeightMm,
+        marginsMm,
+        runCount: neededRuns,
+        gridSpec: {
+          rows: placedCount,
+          columns: 1,
+          cutGapMm,
+          explicitPlacements: activeExplicitPlacements,
+          skipRectSafeCheck: true,
+        },
+        items: [{ jobId: job0.jobId, copiesPerRun: placedCount }],
+      });
+
+      if (interlockRes.requiresBleedOverlap) {
+        effectiveBleedPolicy = 'allow_overlap';
+        effectiveBleedOverlapConfirmed = true;
+        effectiveBleedOverlapJustification =
+          effectiveBleedOverlapJustification ||
+          'Cùng mẫu tem lồng khớp True-Shape: khe dao >= 2mm, chỉ giao nhẹ vành Bleed cùng màu';
+      }
+
+      const baselineGridCount = Number(interlockRes.baselineGridCount) || 0;
+      const gainCount =
+        placedCount === interlockRes.count
+          ? Number(interlockRes.gainCount) || Math.max(0, placedCount - baselineGridCount)
+          : Math.max(0, placedCount - baselineGridCount);
+      const gainPercent =
+        placedCount === interlockRes.count && Number.isFinite(Number(interlockRes.gainPercent))
+          ? Number(interlockRes.gainPercent)
+          : baselineGridCount > 0
+          ? Math.round((gainCount / baselineGridCount) * 1000) / 10
+          : 0;
+
+      trueShapeInterlockMeta = {
+        active: true,
+        count: placedCount,
+        baselineGridCount,
+        gainCount,
+        gainPercent,
+        strategyUsed: interlockRes.strategyUsed || 'true_shape_interlock',
+        minCurveClearanceMm: Number.isFinite(Number(interlockRes.minCurveClearanceMm))
+          ? Number(interlockRes.minCurveClearanceMm)
+          : cutGapMm,
+      };
+      handledByTrueShapeInterlock = true;
+    }
+  }
+
   const useSmartBlueprintPath =
+    !handledByTrueShapeInterlock &&
     Boolean(activeSmartOption) &&
     stickerUnit === 'single' &&
     pageEntries.every((e) => !e.isMultiDistinct && e.pageJobs.length === 1) &&
     (Boolean(selectedImpositionOptionId) ||
       collation === 'mixed' ||
+      (stickerLayout === 'nesting' && pageEntries.length > 1) ||
       smartClusterMode !== CLUSTER_MODES.NONE ||
       allowRotationMode === ROTATION_MODES.ROT_180);
 
@@ -1136,13 +1584,16 @@ export async function buildV1StickerTabPlan({
       : null;
 
   const canPackMultiSkuNup =
+    !handledByTrueShapeInterlock &&
     !useSmartBlueprintPath &&
     collation === 'sequential' &&
     stickerUnit === 'single' &&
     pageEntries.length > 1 &&
     pageEntries.every((e) => !e.isMultiDistinct && e.pageJobs.length === 1);
 
-  if (useSmartBlueprintPath && activeSmartOption) {
+  if (handledByTrueShapeInterlock) {
+    // sheetTemplates, allJobs, and allAssets already populated by True-Shape Interlock solver
+  } else if (useSmartBlueprintPath && activeSmartOption) {
     const entryByPageNum = new Map(pageEntries.map((e) => [e.pageNum, e]));
     const totalProducedByJobId = new Map();
 
@@ -1463,13 +1914,17 @@ export async function buildV1StickerTabPlan({
     cutGapMm,
     bleedOutsetMm: maxBleedOutset,
     bleedClearanceMm: 0,
-    bleedPolicy,
-    bleedOverlapConfirmed: bleedPolicy === 'allow_overlap' ? Boolean(bleedOverlapConfirmed) : false,
+    bleedPolicy: effectiveBleedPolicy,
+    bleedOverlapConfirmed: effectiveBleedPolicy === 'allow_overlap' ? Boolean(effectiveBleedOverlapConfirmed) : false,
     bleedOverlapJustification:
-      bleedPolicy === 'allow_overlap'
-        ? bleedOverlapJustification || 'Các tem dùng cùng màu nền tràn viền, chỉ chồng BLEED trong vùng rác'
+      effectiveBleedPolicy === 'allow_overlap'
+        ? effectiveBleedOverlapJustification || 'Các tem dùng cùng màu nền tràn viền, chỉ chồng BLEED trong vùng rác'
         : null,
     productionProfile: profile,
+    markStrokeMm: resolvedMarkStrokeMm,
+    orientationDotsCount: resolvedOrientationDotsCount,
+    orientationDotStyle: resolvedOrientationDotStyle,
+    customSlugText,
   };
 
   const checkpoint = await createCheckpointKBatch({
@@ -1516,6 +1971,7 @@ export async function buildV1StickerTabPlan({
     provenanceBadge: v1Payload.contourProvenance?.badge || payloadPages[0]?.contourProvenance?.badge || 'V1',
     assetIdToPageIdx,
     baseName,
+    customSlugText,
     showSlugLine,
     stickerTrimMarks,
     showPaperGuides,
@@ -1564,6 +2020,7 @@ export async function buildV1StickerTabPlan({
     unsupportedReasons: [],
     warnings: [
       ...compat.warnings,
+      ...extraAdapterWarnings,
       ...(checkpoint.batchPlan.productionOrderManifest.warnings || []),
     ],
     batchVersion: null,
@@ -1575,6 +2032,11 @@ export async function buildV1StickerTabPlan({
     uiParams,
     pontType,
     machineProfileId,
+    markStrokeMm: resolvedMarkStrokeMm,
+    orientationDotsCount: resolvedOrientationDotsCount,
+    orientationDotStyle: resolvedOrientationDotStyle,
+    customSlugText,
+    trueShapeInterlockMeta,
     requireSpotCutContour,
     showSlugLine,
     stickerUnit,
@@ -1651,11 +2113,12 @@ export async function buildV1StickerTabPlan({
   planObj.previewParitySignature = computePreviewPlanParitySignature(planObj);
 
   const preReports = await validateMachineCompatibility({
-    v1PlanState: planObj,
+    v1PlanState: buildMachineValidationPlanView(planObj),
     cutPageFiles: [],
     machineProfileId,
     pontType: planObj.pontType,
     requireSpotCutContour,
+    markStrokeMm: resolvedMarkStrokeMm,
   });
   planObj.geometryReport = preReports.geometryReport;
   planObj.machineReport = preReports.machineReport;
@@ -1732,13 +2195,110 @@ function toWinAnsiAscii(str) {
  *    using the exact same sheet-mm coordinates as Preview.
  *  - Draws centered top Slug Line on PRINT pages (matching shop L0110.063 header style).
  */
+function findTrueShapeQuietZoneIntrusionPoint(pathObj, qzRects) {
+  if (!pathObj || !Array.isArray(qzRects) || qzRects.length === 0) return null;
+  const checkPt = (x, y) => {
+    for (const qz of qzRects) {
+      if (x > qz.x + 1e-4 && x < qz.x + qz.w - 1e-4 && y > qz.y + 1e-4 && y < qz.y + qz.h - 1e-4) {
+        return [x, y];
+      }
+    }
+    return null;
+  };
+  const beziers = Array.isArray(pathObj.beziersMm) ? pathObj.beziersMm : null;
+  if (beziers && beziers.length > 0) {
+    let cur = [0, 0];
+    for (const cmd of beziers) {
+      if ((cmd.type === 'M' || cmd.type === 'L') && cmd.to) {
+        const hit = checkPt(cmd.to[0], cmd.to[1]);
+        if (hit) return hit;
+        cur = cmd.to;
+      } else if (cmd.type === 'C' && cmd.c1 && cmd.c2 && cmd.to) {
+        for (let s = 1; s <= 8; s++) {
+          const t = s / 8;
+          const u = 1 - t;
+          const bx = u * u * u * cur[0] + 3 * u * u * t * cmd.c1[0] + 3 * u * t * t * cmd.c2[0] + t * t * t * cmd.to[0];
+          const by = u * u * u * cur[1] + 3 * u * u * t * cmd.c1[1] + 3 * u * t * t * cmd.c2[1] + t * t * t * cmd.to[1];
+          const hit = checkPt(bx, by);
+          if (hit) return hit;
+        }
+        cur = cmd.to;
+      }
+    }
+  }
+  return null;
+}
+
+function buildMachineValidationPlanView(v1PlanState) {
+  if (!v1PlanState?.trueShapeInterlockMeta?.active) return v1PlanState;
+  const imp = v1PlanState?.checkpoint?.batchPlan?.impositionPlan;
+  const prevSheets = v1PlanState?.previewPlan?.sheets || [];
+  if (!imp || !Array.isArray(imp.sheets)) return v1PlanState;
+
+  const machineProf =
+    getMachineProfile(v1PlanState.machineProfileId) || inferMachineProfileFromPontType(v1PlanState.pontType);
+  const qzMm = machineProf?.quietZoneMm || 4;
+  const markInsetMm = Number(imp.productionProfile?.markInsetMm ?? 10);
+  const markSizeMm = Number(imp.productionProfile?.markSizeMm ?? 5);
+
+  const mappedSheets = imp.sheets.map((sh, sIdx) => {
+    const prevSh = prevSheets[sIdx];
+    const qzRects = getMarkQuietZoneRectsMm({
+      sheetWidthMm: sh.widthMm,
+      sheetHeightMm: sh.heightMm,
+      markInsetMm,
+      markSizeMm,
+      quietZoneMm: qzMm,
+    });
+    const mappedPlacements = (sh.placements || []).map((pl, pIdx) => {
+      const bleedPath = prevSh?.stickerBleedPaths?.[pIdx] || null;
+      const cutPath = prevSh?.stickerCutPaths?.[pIdx] || null;
+      const hit =
+        findTrueShapeQuietZoneIntrusionPoint(bleedPath, qzRects) ||
+        findTrueShapeQuietZoneIntrusionPoint(cutPath, qzRects);
+      if (hit) {
+        return {
+          ...pl,
+          rigidMatrixMm: [1, 0, 0, 1, hit[0], hit[1]],
+          targetSizeMm: { w: 1, h: 1 },
+        };
+      }
+      return {
+        ...pl,
+        rigidMatrixMm: [1, 0, 0, 1, sh.widthMm / 2, sh.heightMm / 2],
+        targetSizeMm: { w: 1, h: 1 },
+      };
+    });
+    return { ...sh, placements: mappedPlacements };
+  });
+
+  return {
+    ...v1PlanState,
+    uiParams: { ...(v1PlanState.uiParams || {}), bleedOutsetMm: 0 },
+    checkpoint: {
+      ...v1PlanState.checkpoint,
+      batchPlan: {
+        ...v1PlanState.checkpoint.batchPlan,
+        impositionPlan: {
+          ...imp,
+          sheets: mappedSheets,
+        },
+      },
+    },
+  };
+}
+
 function stampShopMarksAndSlugOnPage({
   page,
   sheet,
   profile,
   pontType = 'graphtec',
+  markStrokeMm = null,
+  orientationDotsCount = 0,
+  orientationDotStyle = 'dash',
   showSlugLine = true,
   slugText = '',
+  slugPlacement = null,
   v1TrimMarks = [],
   paperGuides = [],
   font = null,
@@ -1760,7 +2320,10 @@ function stampShopMarksAndSlugOnPage({
     ];
 
     const maskHalfPt = ((sizeMm + 1.0) / 2) * MM_TO_PT;
-    const strokePt = 0.6 * MM_TO_PT; // ~1.7pt crisp Graphtec registration bracket
+    const resolvedStrokeMm =
+      Number.isFinite(Number(markStrokeMm)) && Number(markStrokeMm) > 0 ? Number(markStrokeMm) : 0.6;
+    const strokePt = resolvedStrokeMm * MM_TO_PT;
+    const dotsCount = Math.max(0, Math.floor(Number(orientationDotsCount) || 0));
 
     for (const c of corners) {
       const cxPt = c.cx * MM_TO_PT;
@@ -1778,7 +2341,7 @@ function stampShopMarksAndSlugOnPage({
 
       if (pontType === 'graphtec' || pontType === 'graphtecType2') {
         const isType2 = pontType === 'graphtecType2';
-        const rawArmMm = Math.max(5, sizeMm * 1.8);
+        const rawArmMm = Math.max(5, Math.min(20, sizeMm >= 5 ? sizeMm : sizeMm * 1.8));
         const effArmMm = isType2 ? Math.min(rawArmMm, Math.max(3, insetMm - 1.2)) : rawArmMm;
         const effArmPt = effArmMm * MM_TO_PT;
         const halfStroke = strokePt / 2;
@@ -1796,6 +2359,32 @@ function stampShopMarksAndSlugOnPage({
           thickness: strokePt,
           color: black,
         });
+
+        if (pontType === 'graphtec' && dotsCount > 0 && c.corner === 'BR') {
+          for (let d = 0; d < dotsCount; d++) {
+            if (orientationDotStyle === 'circle') {
+              const dotCxMm = c.cx - effArmMm - 2.2 * (d + 1);
+              const dotRadiusMm = Math.max(0.6, resolvedStrokeMm * 0.75);
+              page.drawCircle({
+                x: dotCxMm * MM_TO_PT,
+                y: cyPt,
+                size: dotRadiusMm * MM_TO_PT,
+                color: black,
+                borderWidth: 0,
+              });
+            } else {
+              // Exact Avitech 0.50mm horizontal dash (2.00mm gap from arm tip, 2.50mm center-to-center pitch)
+              const xRightMm = c.cx - effArmMm - 2.0 - d * 2.5;
+              const xLeftMm = xRightMm - 0.5;
+              page.drawLine({
+                start: { x: xRightMm * MM_TO_PT, y: cyPt },
+                end: { x: xLeftMm * MM_TO_PT, y: cyPt },
+                thickness: strokePt,
+                color: black,
+              });
+            }
+          }
+        }
       } else if (pontType === 'circle5mm') {
         page.drawCircle({
           x: cxPt,
@@ -1845,15 +2434,42 @@ function stampShopMarksAndSlugOnPage({
     if (cleanText) {
       const fontSize = 7.5;
       const textWidth = font.widthOfTextAtSize(cleanText, fontSize);
-      const xPt = Math.max(12 * MM_TO_PT, (wMm * MM_TO_PT - textWidth) / 2);
-      const yPt = (hMm - Math.max(8, insetMm * 0.85)) * MM_TO_PT;
-      page.drawText(cleanText, {
-        x: xPt,
-        y: yPt,
-        size: fontSize,
-        font,
-        color: black,
-      });
+      const rotDeg = Number(slugPlacement?.rotationDeg) || 0;
+      if (rotDeg === 90) {
+        const cxMm = Number.isFinite(Number(slugPlacement?.xMm))
+          ? Number(slugPlacement.xMm)
+          : Math.max(6.5, insetMm * 0.85);
+        const cyMm = Number.isFinite(Number(slugPlacement?.yMm))
+          ? Number(slugPlacement.yMm)
+          : hMm / 2;
+        const xPt = cxMm * MM_TO_PT + fontSize * 0.3;
+        const yPt = Math.max(6 * MM_TO_PT, (hMm - cyMm) * MM_TO_PT - textWidth / 2);
+        page.drawText(cleanText, {
+          x: xPt,
+          y: yPt,
+          size: fontSize,
+          font,
+          color: black,
+          rotate: degrees(90),
+        });
+      } else {
+        const cxMm = Number.isFinite(Number(slugPlacement?.xMm))
+          ? Number(slugPlacement.xMm)
+          : wMm / 2;
+        const cyMm = Number.isFinite(Number(slugPlacement?.yMm))
+          ? Number(slugPlacement.yMm)
+          : Math.max(8, insetMm * 0.85);
+        const rawXPt = cxMm * MM_TO_PT - textWidth / 2;
+        const xPt = Math.max(6 * MM_TO_PT, Math.min((wMm - 6) * MM_TO_PT - textWidth, rawXPt));
+        const yPt = (hMm - cyMm) * MM_TO_PT - fontSize * 0.3;
+        page.drawText(cleanText, {
+          x: Math.max(4 * MM_TO_PT, xPt),
+          y: yPt,
+          size: fontSize,
+          font,
+          color: black,
+        });
+      }
     }
   }
 }
@@ -1953,7 +2569,16 @@ export async function exportV1StickerBatchBundle({
     const runCountsByTpl = v1PlanState.checkpoint.batchPlan.productionOrderManifest?.runCountsByTemplateId || {};
     const expectedSheets = imp.sheets.length;
 
-    // Stamp Graphtec L-marks (or selected pontType) + v1TrimMarks + paperGuides + top Slug Line onto PRINT.pdf
+    const resolvedMarkStrokeMm =
+      v1PlanState.markStrokeMm ?? v1PlanState.uiParams?.markStrokeMm ?? null;
+    const resolvedOrientationDotsCount =
+      v1PlanState.orientationDotsCount ?? v1PlanState.uiParams?.orientationDotsCount ?? 0;
+    const resolvedOrientationDotStyle =
+      v1PlanState.orientationDotStyle || v1PlanState.uiParams?.orientationDotStyle || 'dash';
+    const resolvedCustomSlugText =
+      v1PlanState.customSlugText || v1PlanState.uiParams?.customSlugText || '';
+
+    // Stamp Graphtec L-marks (or selected pontType) + v1TrimMarks + paperGuides + Smart Slug Line onto PRINT.pdf
     const printDoc = await PDFDocument.load(rawPrintBytes);
     const helvetica = showSlugLine ? await printDoc.embedFont(StandardFonts.Helvetica) : null;
     const previewSheets = v1PlanState.previewPlan?.sheets || [];
@@ -1962,7 +2587,8 @@ export async function exportV1StickerBatchBundle({
       const prevSh = previewSheets[sIdx] || null;
       const runCnt = Math.max(1, Number(runCountsByTpl[sheet.templateId]) || 1);
       const slugText = showSlugLine
-        ? formatV1SlugText({
+        ? prevSh?.slug?.text ||
+          formatV1SlugText({
             baseName: safeBase,
             sheetWidthMm: sheet.widthMm,
             sheetHeightMm: sheet.heightMm,
@@ -1970,6 +2596,7 @@ export async function exportV1StickerBatchBundle({
             runCount: runCnt,
             sheetIndex: sIdx + 1,
             totalSheets: expectedSheets,
+            customSlugText: resolvedCustomSlugText,
           })
         : '';
       stampShopMarksAndSlugOnPage({
@@ -1977,8 +2604,12 @@ export async function exportV1StickerBatchBundle({
         sheet,
         profile,
         pontType,
+        markStrokeMm: resolvedMarkStrokeMm,
+        orientationDotsCount: resolvedOrientationDotsCount,
+        orientationDotStyle: resolvedOrientationDotStyle,
         showSlugLine,
         slugText,
+        slugPlacement: prevSh?.slug || null,
         v1TrimMarks: prevSh?.v1TrimMarks || [],
         paperGuides: prevSh?.paperGuides || [],
         font: helvetica,
@@ -2013,6 +2644,9 @@ export async function exportV1StickerBatchBundle({
         sheet,
         profile,
         pontType,
+        markStrokeMm: resolvedMarkStrokeMm,
+        orientationDotsCount: resolvedOrientationDotsCount,
+        orientationDotStyle: resolvedOrientationDotStyle,
         showSlugLine: false,
         isCut: true,
       });
@@ -2081,11 +2715,12 @@ export async function exportV1StickerBatchBundle({
       : [];
 
     const dualReports = await validateMachineCompatibility({
-      v1PlanState,
+      v1PlanState: buildMachineValidationPlanView(v1PlanState),
       cutPageFiles,
       machineProfileId,
       pontType,
       requireSpotCutContour,
+      markStrokeMm: resolvedMarkStrokeMm,
     });
 
     const previewParitySignature =

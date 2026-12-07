@@ -52,6 +52,8 @@ import {
   getSopMachinePreset,
   getDecalSubstratePreset,
   resolveSopRules,
+  resolveAvitechMarkInsetMm,
+  formatProductionFilename,
 } from '../engine/digitalDieCutSopEngine';
 import {
   SAFE_ZONE_CORNER_STYLES,
@@ -360,6 +362,11 @@ export default function PdfEditor() {
   const [decalSubstrateId, setDecalSubstrateId] = useState('decal_giay');
   const [sopSameBgOrWhiteBg, setSopSameBgOrWhiteBg] = useState(true);
   const [sopHasBorderNearCut, setSopHasBorderNearCut] = useState(false);
+  const [sopOrderCode, setSopOrderCode] = useState('');
+  const [sopBrandCode, setSopBrandCode] = useState('');
+  const [sopPrintSpec, setSopPrintSpec] = useState('4m1s - ktp - 01 copy');
+  const [customSlugText, setCustomSlugText] = useState('');
+  const [isCustomSlugManual, setIsCustomSlugManual] = useState(false);
   const [splitStickerPreview, setSplitStickerPreview] = useState(false);
   // --- Phase 3: PrynX-style PRINT/CUT Pair Viewer & Overlay Inspection State ---
   const [pairViewMode, setPairViewMode] = useState(PAIR_VIEW_MODES.SIDE_BY_SIDE);
@@ -784,6 +791,81 @@ export default function PdfEditor() {
     setSuccess(false);
   };
 
+  const activeMachineProfile = useMemo(
+    () => getMachineProfile(machineProfileId),
+    [machineProfileId]
+  );
+
+  const activeSopPreset = useMemo(
+    () => getSopMachinePreset(sopMachineId),
+    [sopMachineId]
+  );
+
+  const activeDecalPreset = useMemo(
+    () => getDecalSubstratePreset(decalSubstrateId),
+    [decalSubstrateId]
+  );
+
+  const { activeSheetW, activeSheetH } = useMemo(() => {
+    let w = 330;
+    let h = 390;
+    if (paperSizeKey === 'D320x330') {
+      w = 320;
+      h = 330;
+    } else if (paperSizeKey === 'D320x360') {
+      w = 320;
+      h = 360;
+    } else if (paperSizeKey === 'Custom') {
+      w = Math.max(10, parseFloat(customPaperWidth) || 320);
+      h = Math.max(10, parseFloat(customPaperHeight) || 430);
+    } else {
+      const preset = PAPER_SIZES[paperSizeKey] || PAPER_SIZES.A3;
+      w = preset.width;
+      h = preset.height;
+    }
+    if (orientation === 'landscape') {
+      return { activeSheetW: Math.max(w, h), activeSheetH: Math.min(w, h) };
+    }
+    return { activeSheetW: Math.min(w, h), activeSheetH: Math.max(w, h) };
+  }, [paperSizeKey, customPaperWidth, customPaperHeight, orientation]);
+
+  const parametricMarkLayout = useMemo(() => {
+    if (mode !== 'sticker' || pontType === 'none') return null;
+    if (!(activeSheetW > 0 && activeSheetH > 0)) return null;
+    return computeParametricMarkLayout({
+      sheetWidthMm: activeSheetW,
+      sheetHeightMm: activeSheetH,
+      profileId: machineProfileId,
+      pontType,
+      markInsetMm: pontMarginMm,
+      markSizeMm: pontSizeMm,
+      strokeMm: sopMachineId === 'avitech_sop' ? 0.40 : activeMachineProfile?.strokeMm ?? 1.0,
+      quietZoneMm: activeMachineProfile?.quietZoneMm ?? 4.0,
+      cornerStyle: safeZoneCornerStyle,
+      marginPreset: graphtecMarginPreset,
+      orientationDotsCount:
+        sopMachineId === 'avitech_sop'
+          ? 2
+          : activeMachineProfile?.orientationDotsCount ??
+            (activeMachineProfile?.orientationDots ? 3 : undefined),
+      orientationDotStyle: sopMachineId === 'avitech_sop' ? 'dash' : undefined,
+      markColorMode,
+    });
+  }, [
+    mode,
+    pontType,
+    activeSheetW,
+    activeSheetH,
+    machineProfileId,
+    pontMarginMm,
+    pontSizeMm,
+    activeMachineProfile,
+    safeZoneCornerStyle,
+    graphtecMarginPreset,
+    markColorMode,
+    sopMachineId,
+  ]);
+
   const liveConfig = useMemo(
     () => ({
       mode,
@@ -849,6 +931,10 @@ export default function PdfEditor() {
       markThicknessPt,
       autoCropInk,
       gangItems,
+      safePolygonMm: parametricMarkLayout?.safePolygonMm || null,
+      markStrokeMm: sopMachineId === 'avitech_sop' ? 0.40 : (activeMachineProfile?.strokeMm || 1.0),
+      orientationDotsCount: sopMachineId === 'avitech_sop' ? 2 : (activeMachineProfile?.orientationDotsCount || 0),
+      customSlugText,
     }),
     [
       mode,
@@ -915,6 +1001,10 @@ export default function PdfEditor() {
       markThicknessPt,
       autoCropInk,
       gangItems,
+      parametricMarkLayout,
+      sopMachineId,
+      activeMachineProfile,
+      customSlugText,
     ]
   );
 
@@ -928,12 +1018,14 @@ export default function PdfEditor() {
   }, [liveConfig]); // eslint-disable-line react-hooks/exhaustive-deps
   const isRecomputingPlan = liveConfig !== config;
 
-  // Map extra V1 preset D320x330 to Custom 320x330 for LOCKED legacy impositionEngine/pdfExporter
+  // Map extra V1 presets D320x330 & D320x360 to Custom dimensions for LOCKED legacy impositionEngine/pdfExporter
   const legacyConfig = useMemo(
     () =>
       config.paperSizeKey === 'D320x330'
         ? { ...config, paperSizeKey: 'Custom', customPaperWidth: 320, customPaperHeight: 330 }
-        : config,
+        : config.paperSizeKey === 'D320x360'
+          ? { ...config, paperSizeKey: 'Custom', customPaperWidth: 320, customPaperHeight: 360 }
+          : config,
     [config]
   );
 
@@ -1105,7 +1197,7 @@ export default function PdfEditor() {
       setV1ParityCheck(null);
       return;
     }
-    if (stickerLayout === 'nesting' || stickerLayout === 'honeycomb') {
+    if (stickerLayout === 'honeycomb') {
       setStickerLayout('optimal');
       setError(null);
       return;
@@ -1128,7 +1220,13 @@ export default function PdfEditor() {
 
         const res = await buildV1StickerTabPlan({
           v1Payload: v1StickerPayload,
-          config,
+          config: {
+            ...config,
+            safePolygonMm: parametricMarkLayout?.safePolygonMm || null,
+            markStrokeMm: sopMachineId === 'avitech_sop' ? 0.40 : (activeMachineProfile?.strokeMm || 1.0),
+            orientationDotsCount: sopMachineId === 'avitech_sop' ? 2 : (activeMachineProfile?.orientationDotsCount || 0),
+            customSlugText,
+          },
           bleedPolicy: v1BleedPolicy,
           bleedOverlapConfirmed: v1BleedOverlapConfirmed,
           bleedOverlapJustification: v1BleedPolicy === 'allow_overlap' ? v1BleedOverlapJustification : null,
@@ -1265,21 +1363,6 @@ export default function PdfEditor() {
     return buildPairThumbnailsModel(plan, { parityReport: v1ParityCheck });
   }, [mode, plan, v1ParityCheck]);
 
-  const activeMachineProfile = useMemo(
-    () => getMachineProfile(machineProfileId),
-    [machineProfileId]
-  );
-
-  const activeSopPreset = useMemo(
-    () => getSopMachinePreset(sopMachineId),
-    [sopMachineId]
-  );
-
-  const activeDecalPreset = useMemo(
-    () => getDecalSubstratePreset(decalSubstrateId),
-    [decalSubstrateId]
-  );
-
   const applySopMachinePreset = useCallback(
     (nextSopId) => {
       if (nextSopId === SOP_MACHINE_IDS.GRAPHTEC) {
@@ -1300,12 +1383,13 @@ export default function PdfEditor() {
         }
       } else if (nextSopId === SOP_MACHINE_IDS.AVITECH) {
         const ap = SOP_MACHINE_PRESETS.avitech_sop;
+        const resolvedInsetMm = resolveAvitechMarkInsetMm(activeSheetW, activeSheetH);
         setSopMachineId('avitech_sop');
         setMachineProfileId(ap?.machineProfileId || 'sheet_l_inward');
         setPontType(ap?.pontType || 'graphtec');
-        setPontMarginMm(ap?.markInsetMm ?? 8);
+        setPontMarginMm(resolvedInsetMm);
         setPontSizeMm(ap?.markSizeMm ?? 5);
-        setSafeZoneCornerStyle(SAFE_ZONE_CORNER_STYLES.RECT);
+        setSafeZoneCornerStyle(SAFE_ZONE_CORNER_STYLES.NOTCH_90);
         setMarkColorMode(MARK_COLOR_MODES.STANDARD_K100);
         setMarginTop(ap?.safeMarginsMm?.top ?? 8);
         setMarginBottom(ap?.safeMarginsMm?.bottom ?? 8);
@@ -1315,7 +1399,7 @@ export default function PdfEditor() {
         setSopMachineId('custom');
       }
     },
-    [decalSubstrateId]
+    [decalSubstrateId, activeSheetW, activeSheetH]
   );
 
   const handleDecalSubstrateChange = useCallback(
@@ -1335,45 +1419,6 @@ export default function PdfEditor() {
     },
     [applySopMachinePreset]
   );
-
-  const parametricMarkLayout = useMemo(() => {
-    if (mode !== 'sticker' || pontType === 'none') return null;
-    const activeSheet = plan?.sheets?.[currentSheetIndex] || plan?.sheets?.[0];
-    const sheetW = Number(activeSheet?.widthMm ?? plan?.sheetDim?.width ?? plan?.sheetWidthMm ?? 330);
-    const sheetH = Number(activeSheet?.heightMm ?? plan?.sheetDim?.height ?? plan?.sheetHeightMm ?? 390);
-    if (!(sheetW > 0 && sheetH > 0)) return null;
-    return computeParametricMarkLayout({
-      sheetWidthMm: sheetW,
-      sheetHeightMm: sheetH,
-      profileId: machineProfileId,
-      pontType,
-      markInsetMm: pontMarginMm,
-      markSizeMm: pontSizeMm,
-      strokeMm: sopMachineId === 'avitech_sop' ? 0.45 : activeMachineProfile?.strokeMm ?? 1.0,
-      quietZoneMm: activeMachineProfile?.quietZoneMm ?? 4.0,
-      cornerStyle: safeZoneCornerStyle,
-      marginPreset: graphtecMarginPreset,
-      orientationDotsCount:
-        sopMachineId === 'avitech_sop'
-          ? 2
-          : activeMachineProfile?.orientationDotsCount ??
-            (activeMachineProfile?.orientationDots ? 3 : undefined),
-      markColorMode,
-    });
-  }, [
-    mode,
-    pontType,
-    plan,
-    currentSheetIndex,
-    machineProfileId,
-    pontMarginMm,
-    pontSizeMm,
-    activeMachineProfile,
-    safeZoneCornerStyle,
-    graphtecMarginPreset,
-    markColorMode,
-    sopMachineId,
-  ]);
 
   const parametricSafeZoneStats = useMemo(() => {
     if (!parametricMarkLayout) return null;
@@ -1420,12 +1465,12 @@ export default function PdfEditor() {
     };
   }, [parametricMarkLayout, plan, currentSheetIndex]);
 
-  const sopEvaluation = useMemo(() => {
+  const { activeLabelW, activeLabelH } = useMemo(() => {
     const activeSheet = plan?.sheets?.[currentSheetIndex] || plan?.sheets?.[0];
     const firstPl = activeSheet?.placements?.[0];
     const v1FirstBbox = v1SelectedPages?.[0]?.contoursMm?.[0]?.bboxMm;
     const fp = pdfPages?.[0];
-    const labelWidthMm =
+    const w =
       Number(plan?.summary?.trimW) > 0
         ? Number(plan.summary.trimW)
         : Number(firstPl?.trimW || firstPl?.w) > 0
@@ -1435,7 +1480,7 @@ export default function PdfEditor() {
             : Number(fp?.trimWmm || fp?.mediaWmm) > 0
               ? Number(fp.trimWmm || fp.mediaWmm)
               : 50;
-    const labelHeightMm =
+    const h =
       Number(plan?.summary?.trimH) > 0
         ? Number(plan.summary.trimH)
         : Number(firstPl?.trimH || firstPl?.h) > 0
@@ -1445,6 +1490,65 @@ export default function PdfEditor() {
             : Number(fp?.trimHmm || fp?.mediaHmm) > 0
               ? Number(fp.trimHmm || fp.mediaHmm)
               : 50;
+    return { activeLabelW: w, activeLabelH: h };
+  }, [plan, currentSheetIndex, v1SelectedPages, pdfPages]);
+
+  const parseSopPrintSpecParts = useCallback((rawSpec) => {
+    const parts = String(rawSpec || '')
+      .split(/\s*-\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length === 0) {
+      return { printSpec: '4m1s', finishCode: 'ktp', copyLabel: '01 copy' };
+    }
+    return {
+      printSpec: parts[0] || '4m1s',
+      finishCode: parts[1] || '',
+      copyLabel: parts.slice(2).join(' - ') || '',
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isCustomSlugManual) return;
+    const ord = (sopOrderCode || '').trim();
+    const brd = (sopBrandCode || '').trim();
+    if (!ord && !brd) {
+      if (customSlugText !== '') setCustomSlugText('');
+      return;
+    }
+    const specParts = parseSopPrintSpecParts(sopPrintSpec);
+    const formattedPrintName = formatProductionFilename({
+      orderCode: ord,
+      brandCode: brd,
+      sheetWidthMm: activeSheetW,
+      sheetHeightMm: activeSheetH,
+      labelWidthMm: activeLabelW,
+      labelHeightMm: activeLabelH,
+      printSpec: specParts.printSpec,
+      finishCode: specParts.finishCode,
+      copyLabel: specParts.copyLabel,
+      role: 'print',
+    });
+    const nextSlug = String(formattedPrintName || '').replace(/\.pdf$/i, '').trim();
+    if (nextSlug && nextSlug !== customSlugText) {
+      setCustomSlugText(nextSlug);
+    }
+  }, [
+    isCustomSlugManual,
+    sopOrderCode,
+    sopBrandCode,
+    sopPrintSpec,
+    activeSheetW,
+    activeSheetH,
+    activeLabelW,
+    activeLabelH,
+    customSlugText,
+    parseSopPrintSpecParts,
+  ]);
+
+  const sopEvaluation = useMemo(() => {
+    const labelWidthMm = activeLabelW;
+    const labelHeightMm = activeLabelH;
     const activeGutterMm = Math.min(Number(gutterX) || 0, Number(gutterY) || 0);
     const activeBleedMm =
       isV1StickerActive && Number(v1StickerPayload?.bleedOffsetMm ?? v1SelectedPages?.[0]?.bleedOffsetMm) > 0
@@ -1469,14 +1573,13 @@ export default function PdfEditor() {
       quietZoneClashCount: parametricSafeZoneStats?.quietZoneClashCount ?? 0,
     });
   }, [
-    plan,
-    currentSheetIndex,
-    v1SelectedPages,
-    pdfPages,
+    activeLabelW,
+    activeLabelH,
     gutterX,
     gutterY,
     isV1StickerActive,
     v1StickerPayload,
+    v1SelectedPages,
     bleedMm,
     stickerShape,
     cornerRadiusMm,
@@ -1552,7 +1655,7 @@ export default function PdfEditor() {
         gutterY,
         stickerUnit,
         collation,
-        stickerLayout: stickerLayout === 'honeycomb' || stickerLayout === 'nesting' ? 'optimal' : stickerLayout,
+        stickerLayout: stickerLayout === 'honeycomb' ? 'optimal' : stickerLayout,
         allowRotationMode,
         smartClusterMode,
         fillSpareSlots: v1FillSpareSlots,
@@ -1568,6 +1671,11 @@ export default function PdfEditor() {
         decalSubstrateId,
         sopSameBgOrWhiteBg,
         sopHasBorderNearCut,
+        sopOrderCode,
+        sopBrandCode,
+        sopPrintSpec,
+        customSlugText,
+        isCustomSlugManual,
         safeZoneCornerStyle,
         graphtecMarginPreset,
         stickerTrimMarks,
@@ -1616,6 +1724,11 @@ export default function PdfEditor() {
     if (s.decalSubstrateId) setDecalSubstrateId(s.decalSubstrateId);
     if (typeof s.sopSameBgOrWhiteBg === 'boolean') setSopSameBgOrWhiteBg(s.sopSameBgOrWhiteBg);
     if (typeof s.sopHasBorderNearCut === 'boolean') setSopHasBorderNearCut(s.sopHasBorderNearCut);
+    if (typeof s.sopOrderCode === 'string') setSopOrderCode(s.sopOrderCode);
+    if (typeof s.sopBrandCode === 'string') setSopBrandCode(s.sopBrandCode);
+    if (typeof s.sopPrintSpec === 'string') setSopPrintSpec(s.sopPrintSpec);
+    if (typeof s.customSlugText === 'string') setCustomSlugText(s.customSlugText);
+    if (typeof s.isCustomSlugManual === 'boolean') setIsCustomSlugManual(s.isCustomSlugManual);
     if (s.safeZoneCornerStyle) setSafeZoneCornerStyle(s.safeZoneCornerStyle);
     if (s.graphtecMarginPreset) setGraphtecMarginPreset(s.graphtecMarginPreset);
     if (s.stickerTrimMarks) setStickerTrimMarks(s.stickerTrimMarks);
@@ -1805,7 +1918,7 @@ export default function PdfEditor() {
       const base = (v1StickerPayload?.sourceFileName || 'tem').replace(/\.[^.]+$/, '');
       const resolvedLayerScheme = sopMachineId === 'avitech_sop' ? 'avitech_vn' : 'graphtec_vn';
       const resolvedStrokeMm =
-        sopMachineId === 'avitech_sop' ? 0.45 : activeMachineProfile?.strokeMm ?? 1.0;
+        sopMachineId === 'avitech_sop' ? 0.40 : activeMachineProfile?.strokeMm ?? 1.0;
       const resolvedOrientationDots =
         sopMachineId === 'avitech_sop' ? true : Boolean(activeMachineProfile?.orientationDots);
       const resolvedOrientationDotsCount =
@@ -1854,8 +1967,40 @@ export default function PdfEditor() {
         straightGridCutlines: singleCut1Dao && straightGridCutlines1Dao ? straightGridSummary : null,
       });
 
-      const printFiles = Array.isArray(pairRes?.printFiles) ? pairRes.printFiles : [];
-      const cutFiles = Array.isArray(pairRes?.cutFiles) ? pairRes.cutFiles : [];
+      const rawPrintFiles = Array.isArray(pairRes?.printFiles) ? pairRes.printFiles : [];
+      const rawCutFiles = Array.isArray(pairRes?.cutFiles) ? pairRes.cutFiles : [];
+      const specParts = parseSopPrintSpecParts(sopPrintSpec);
+      const formatPairFileName = (pf, role, totalPages, idx) => {
+        const sheetObj = v1PlanState?.previewPlan?.sheets?.[idx] || plan?.sheets?.[idx];
+        const sw = Number(sheetObj?.widthMm) || activeSheetW;
+        const sh = Number(sheetObj?.heightMm) || activeSheetH;
+        const formatted = formatProductionFilename({
+          orderCode: sopOrderCode.trim(),
+          brandCode: sopBrandCode.trim(),
+          sheetWidthMm: sw,
+          sheetHeightMm: sh,
+          labelWidthMm: activeLabelW,
+          labelHeightMm: activeLabelH,
+          printSpec: specParts.printSpec,
+          finishCode: specParts.finishCode,
+          copyLabel: specParts.copyLabel,
+          role,
+        });
+        if (!formatted) return pf.fileName;
+        if (totalPages > 1) {
+          const pageNum = pf.pageNumber || idx + 1;
+          return formatted.replace(/(\.(pdf|ai))$/i, ` - TRANG ${pageNum}$1`);
+        }
+        return formatted;
+      };
+      const printFiles = rawPrintFiles.map((pf, idx) => ({
+        ...pf,
+        fileName: formatPairFileName(pf, 'print', rawPrintFiles.length, idx),
+      }));
+      const cutFiles = rawCutFiles.map((cf, idx) => ({
+        ...cf,
+        fileName: formatPairFileName(cf, 'cut', rawCutFiles.length, idx),
+      }));
       const allPairFiles = [...printFiles, ...cutFiles];
       if (allPairFiles.length === 0) {
         throw new Error('Không tạo được cặp File In (.pdf giữ layer) và Khuôn Bế (.ai).');
@@ -1937,11 +2082,11 @@ export default function PdfEditor() {
             spotColorName: 'CutContour',
             baseFileName: base,
             markColorMode,
-            markStrokeMm: sopMachineId === 'avitech_sop' ? 0.45 : activeMachineProfile?.strokeMm ?? 1.0,
-            strokeMm: sopMachineId === 'avitech_sop' ? 0.45 : activeMachineProfile?.strokeMm ?? 1.0,
+            markStrokeMm: sopMachineId === 'avitech_sop' ? 0.40 : activeMachineProfile?.strokeMm ?? 1.0,
+            strokeMm: sopMachineId === 'avitech_sop' ? 0.40 : activeMachineProfile?.strokeMm ?? 1.0,
             orientationDots: sopMachineId === 'avitech_sop' ? true : Boolean(activeMachineProfile?.orientationDots),
             orientationDotsCount: 3,
-            ...(sopMachineId === 'avitech_sop' ? { orientationDotsCount: 2 } : {}),
+            ...(sopMachineId === 'avitech_sop' ? { orientationDotsCount: 2, orientationDotStyle: 'dash' } : {}),
             exportMode: isCutOnlyAi ? 'cut_only' : 'full',
             safePolygonMm: parametricMarkLayout?.safePolygonMm || null,
             straightGridCutlines: singleCut1Dao && straightGridCutlines1Dao ? straightGridSummary : null,
@@ -2490,6 +2635,11 @@ export default function PdfEditor() {
         decalSubstrateId,
         sopSameBgOrWhiteBg,
         sopHasBorderNearCut,
+        sopOrderCode,
+        sopBrandCode,
+        sopPrintSpec,
+        customSlugText,
+        isCustomSlugManual,
         safeZoneCornerStyle,
         graphtecMarginPreset,
         showSafeZoneOverlay,
@@ -2605,6 +2755,11 @@ export default function PdfEditor() {
       if (s.decalSubstrateId) setDecalSubstrateId(s.decalSubstrateId);
       if (typeof s.sopSameBgOrWhiteBg === 'boolean') setSopSameBgOrWhiteBg(s.sopSameBgOrWhiteBg);
       if (typeof s.sopHasBorderNearCut === 'boolean') setSopHasBorderNearCut(s.sopHasBorderNearCut);
+      if (typeof s.sopOrderCode === 'string') setSopOrderCode(s.sopOrderCode);
+      if (typeof s.sopBrandCode === 'string') setSopBrandCode(s.sopBrandCode);
+      if (typeof s.sopPrintSpec === 'string') setSopPrintSpec(s.sopPrintSpec);
+      if (typeof s.customSlugText === 'string') setCustomSlugText(s.customSlugText);
+      if (typeof s.isCustomSlugManual === 'boolean') setIsCustomSlugManual(s.isCustomSlugManual);
       if (s.safeZoneCornerStyle) setSafeZoneCornerStyle(s.safeZoneCornerStyle);
       if (s.graphtecMarginPreset) setGraphtecMarginPreset(s.graphtecMarginPreset);
       if (typeof s.showSafeZoneOverlay === 'boolean') setShowSafeZoneOverlay(s.showSafeZoneOverlay);
@@ -3040,7 +3195,7 @@ export default function PdfEditor() {
               }
             }}
             onOpenStickerImpose={() => {
-              if (v1StickerPayload && (stickerLayout === 'nesting' || stickerLayout === 'honeycomb')) {
+              if (v1StickerPayload && stickerLayout === 'honeycomb') {
                 setStickerLayout('optimal');
               }
               setError(null);
@@ -3070,6 +3225,9 @@ export default function PdfEditor() {
               const is320x330 =
                 Math.abs((payload?.sourceSizeMm?.w || 0) - 320) < 3 &&
                 Math.abs((payload?.sourceSizeMm?.h || 0) - 330) < 3;
+              const is320x360 =
+                Math.abs((payload?.sourceSizeMm?.w || 0) - 320) < 3 &&
+                Math.abs((payload?.sourceSizeMm?.h || 0) - 360) < 3;
               if (is320x330) {
                 setPaperSizeKey('D320x330');
                 setCustomPaperWidth('320');
@@ -3079,7 +3237,7 @@ export default function PdfEditor() {
                 setMarginBottom(12.5);
                 setMarginLeft(12.5);
                 setMarginRight(12.5);
-                setPontMarginMm(8);
+                setPontMarginMm(sopMachineId === 'avitech_sop' ? 7 : 8);
                 setPontSizeMm(5);
                 setGutterX(2.4);
                 setGutterY(2.4);
@@ -3090,6 +3248,21 @@ export default function PdfEditor() {
                 } else {
                   setV1BleedPolicy('strict');
                 }
+              } else if (is320x360) {
+                setPaperSizeKey('D320x360');
+                setCustomPaperWidth('320');
+                setCustomPaperHeight('360');
+                setOrientation('portrait');
+                setMarginTop(12.5);
+                setMarginBottom(12.5);
+                setMarginLeft(12.5);
+                setMarginRight(12.5);
+                setPontMarginMm(10);
+                setPontSizeMm(5);
+                const safeGap = Math.max(2, Number(((payload?.bleedOffsetMm || 0) * 2 + 0.2).toFixed(1)));
+                setGutterX(safeGap);
+                setGutterY(safeGap);
+                setV1BleedPolicy('strict');
               } else {
                 setPaperSizeKey('D330x390');
                 setOrientation('portrait');
@@ -4295,10 +4468,27 @@ export default function PdfEditor() {
               <div className="grid grid-cols-3 gap-2">
                 <select
                   value={paperSizeKey}
-                  onChange={(e) => setPaperSizeKey(e.target.value)}
+                  onChange={(e) => {
+                    const nextKey = e.target.value;
+                    setPaperSizeKey(nextKey);
+                    if (sopMachineId === 'avitech_sop') {
+                      const nextW =
+                        nextKey === 'D320x330' || nextKey === 'D320x360'
+                          ? 320
+                          : PAPER_SIZES[nextKey]?.width || activeSheetW;
+                      const nextH =
+                        nextKey === 'D320x330'
+                          ? 330
+                          : nextKey === 'D320x360'
+                            ? 360
+                            : PAPER_SIZES[nextKey]?.height || activeSheetH;
+                      setPontMarginMm(resolveAvitechMarkInsetMm(nextW, nextH));
+                    }
+                  }}
                   className="col-span-2 bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs text-slate-800"
                 >
-                  <option value="D320x330">Decal 320×330mm (32×33cm — Khuôn xưởng)</option>
+                  <option value="D320x330">320 × 330 mm (Decal 32×33 cm — Khuôn xưởng)</option>
+                  <option value="D320x360">320 × 360 mm (Decal 32×36 cm)</option>
                   {Object.keys(PAPER_SIZES).map((k) => (
                     <option key={k} value={k}>
                       {PAPER_SIZES[k].name}
@@ -4662,7 +4852,7 @@ export default function PdfEditor() {
                           : 'bg-white hover:bg-[#DDF5EC]/60 text-slate-800 border-slate-200 hover:border-[#087F5B]/50'
                       }`}
                     >
-                      <span className="truncate">Máy Avitech (Lề 8mm · Bon L ..┘)</span>
+                      <span className="truncate">Máy Avitech (Bon L 5mm ..┘ · Khoét 90°)</span>
                       <span
                         className={`text-[9.5px] font-mono px-1.5 py-0.5 rounded shrink-0 ${
                           sopMachineId === 'avitech_sop'
@@ -4673,6 +4863,44 @@ export default function PdfEditor() {
                         ≥ {SOP_CONSTANTS.AVITECH_MIN_AREA_CM2} cm²
                       </span>
                     </button>
+                  </div>
+
+                  {/* Quick Avitech Inset Pills: 7 mm (32×33) | 8 mm | 10 mm (32×36) */}
+                  <div
+                    data-testid="avitech-inset-pills"
+                    className="flex items-center justify-between gap-1 bg-white/90 border border-[#087F5B]/20 rounded-lg px-2 py-1"
+                  >
+                    <span className="text-[10px] font-bold text-slate-600 shrink-0">Inset Avitech:</span>
+                    <div className="flex items-center gap-1">
+                      {[
+                        { mm: 7, label: '7 mm (32×33)' },
+                        { mm: 8, label: '8 mm' },
+                        { mm: 10, label: '10 mm (32×36)' },
+                      ].map((pill) => {
+                        const isActive =
+                          sopMachineId === 'avitech_sop' && Math.abs(Number(pontMarginMm) - pill.mm) < 0.05;
+                        return (
+                          <button
+                            key={pill.mm}
+                            type="button"
+                            data-testid={`avitech-inset-pill-${pill.mm}`}
+                            onClick={() => {
+                              if (sopMachineId !== 'avitech_sop') {
+                                applySopMachinePreset('avitech_sop');
+                              }
+                              setPontMarginMm(pill.mm);
+                            }}
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold border transition-colors cursor-pointer ${
+                              isActive
+                                ? 'bg-[#087F5B] text-white border-[#087F5B]'
+                                : 'bg-white hover:bg-[#DDF5EC]/70 text-slate-700 border-slate-200 hover:border-[#087F5B]/50'
+                            }`}
+                          >
+                            {pill.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
 
                   {/* Chất liệu Decal + Diện tích nhãn + Checkboxes */}
@@ -4864,6 +5092,70 @@ export default function PdfEditor() {
                     </div>
                   )}
 
+                  {/* Mã đơn & Slug chuẩn xưởng */}
+                  <div
+                    data-testid="sop-order-slug-box"
+                    className="rounded-lg border border-slate-200 bg-white/95 p-2 flex flex-col gap-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[10px] font-extrabold text-[#064E3B] uppercase tracking-wide">
+                        Mã đơn &amp; Slug chuẩn xưởng
+                      </span>
+                      {customSlugText && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSopOrderCode('');
+                            setSopBrandCode('');
+                            setCustomSlugText('');
+                            setIsCustomSlugManual(false);
+                          }}
+                          className="text-[9.5px] font-semibold text-slate-400 hover:text-rose-600 cursor-pointer"
+                        >
+                          Xóa
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <input
+                        type="text"
+                        data-testid="sop-order-code-input"
+                        value={sopOrderCode}
+                        onChange={(e) => setSopOrderCode(e.target.value)}
+                        placeholder="Mã đơn (VD: L2809.036)"
+                        className="bg-white border border-slate-200 rounded-md px-2 py-1 text-[11px] font-mono text-slate-800 focus:outline-none focus:border-[#087F5B]"
+                      />
+                      <input
+                        type="text"
+                        data-testid="sop-brand-code-input"
+                        value={sopBrandCode}
+                        onChange={(e) => setSopBrandCode(e.target.value)}
+                        placeholder="Mã KH (VD: NMST)"
+                        className="bg-white border border-slate-200 rounded-md px-2 py-1 text-[11px] font-mono text-slate-800 focus:outline-none focus:border-[#087F5B]"
+                      />
+                    </div>
+                    <input
+                      type="text"
+                      data-testid="sop-print-spec-input"
+                      value={sopPrintSpec}
+                      onChange={(e) => setSopPrintSpec(e.target.value)}
+                      placeholder="Quy cách in (4m1s - ktp - 01 copy)"
+                      className="bg-white border border-slate-200 rounded-md px-2 py-1 text-[11px] font-mono text-slate-700 focus:outline-none focus:border-[#087F5B]"
+                    />
+                    <input
+                      type="text"
+                      data-testid="sop-custom-slug-input"
+                      value={customSlugText}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setCustomSlugText(val);
+                        setIsCustomSlugManual(Boolean(val.trim()));
+                      }}
+                      placeholder="Slug in trên tờ (tự điền theo Mã đơn / Mã KH)..."
+                      className="bg-[#F8FAFC] border border-slate-200 rounded-md px-2 py-1 text-[10.5px] font-mono text-[#087F5B] font-semibold focus:bg-white focus:outline-none focus:border-[#087F5B]"
+                    />
+                  </div>
+
                   {/* 1-Click Xuất Cặp File Chuẩn Xưởng */}
                   <button
                     type="button"
@@ -4912,7 +5204,7 @@ export default function PdfEditor() {
                           setGutterY(0);
                         }
                       } else {
-                        setStickerLayout(isV1StickerActive ? 'optimal' : 'nesting');
+                        setStickerLayout('nesting');
                         setStickerTrimMarks('none');
                         if (!isV1StickerActive) {
                           setGutterX(2);
@@ -4972,13 +5264,14 @@ export default function PdfEditor() {
                 <div className="grid grid-cols-[88px_1fr] items-center gap-2">
                   <label className="text-[11px] font-bold text-slate-600">CÁCH XẾP</label>
                   <select
+                    data-testid="sticker-layout-select"
                     value={stickerLayout}
                     onChange={(e) => setStickerLayout(e.target.value)}
                     className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-800"
                   >
                     {stickerUnit === 'single' && (
-                      <option value="nesting" disabled={isV1StickerActive}>
-                        Xếp lồng ghép tự do {isV1StickerActive ? '(Chưa hỗ trợ V1)' : '(1:1)'}
+                      <option value="nesting">
+                        Lồng khớp hình thật (Monkey 0°/90°/180°/270°)
                       </option>
                     )}
                     <option value="optimal">Xếp tối ưu (Lưới 0°/90°)</option>
@@ -4988,6 +5281,18 @@ export default function PdfEditor() {
                     </option>
                   </select>
                 </div>
+
+                {v1PlanState?.trueShapeInterlockMeta?.active && (() => {
+                  const meta = v1PlanState.trueShapeInterlockMeta;
+                  return (
+                    <div
+                      data-testid="trueshape-interlock-yield-badge"
+                      className="rounded-lg border border-[#087F5B]/40 bg-[#DDF5EC]/85 px-2.5 py-1.5 text-[10.5px] font-bold text-[#087F5B] leading-snug shadow-2xs"
+                    >
+                      {`Lồng khớp True-Shape: ${meta.count} tem/tờ (${meta.gainCount > 0 ? '+' + meta.gainCount + ' tem / +' + meta.gainPercent + '% so với lưới' : 'tối ưu'}) · Khe dao nhỏ nhất ${meta.minCurveClearanceMm.toFixed(2)} mm`}
+                    </div>
+                  );
+                })()}
 
                 {/* PHASE 4: SMART ROTATION (0°/90°/180°), CLUSTERING & MULTI-OPTION RANKING */}
                 {isV1StickerActive && (

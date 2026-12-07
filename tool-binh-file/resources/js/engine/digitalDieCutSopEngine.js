@@ -67,10 +67,12 @@ export const SOP_MACHINE_PRESETS = Object.freeze({
     machineProfileId: 'sheet_l_inward',
     pontType: 'graphtec',
     markInsetMm: 8.0,
+    markInsetPresetsMm: Object.freeze([7.0, 8.0, 10.0]),
     markSizeMm: 5.0,
-    markStrokeMm: 0.45,
+    markStrokeMm: 0.40,
     orientationDots: true,
     orientationDotsCount: 2,
+    orientationDotStyle: 'dash',
     graphtecMarginPreset: 'standard_safe',
     safeMarginsMm: Object.freeze({
       top: 8,
@@ -79,7 +81,7 @@ export const SOP_MACHINE_PRESETS = Object.freeze({
       right: 8,
       cornerChamferMm: 0,
     }),
-    cornerStyle: 'rect',
+    cornerStyle: 'notch_90',
     quietZoneMm: 4.0,
     minLabelAreaCm2: 9.0,
     forbidBorderNearCut: true,
@@ -192,6 +194,81 @@ export function getSopMachinePreset(sopMachineId) {
 export function getDecalSubstratePreset(decalId) {
   if (!decalId) return null;
   return DECAL_SUBSTRATE_BY_ID[decalId] || null;
+}
+
+/**
+ * Resolve forensic-calibrated Avitech camera mark inset (mm) from sheet dimensions:
+ *   - 7.0 mm when max(sheetWidthMm, sheetHeightMm) <= 340 (e.g. 320×330 mm NMST 32x33cm)
+ *   - 10.0 mm otherwise (e.g. 320×360 mm NMST 32x36cm)
+ */
+export function resolveAvitechMarkInsetMm(sheetWidthMm, sheetHeightMm) {
+  const maxDim = Math.max(Number(sheetWidthMm) || 0, Number(sheetHeightMm) || 0);
+  return maxDim <= 340 ? 7.0 : 10.0;
+}
+
+function sanitizeFilenameSegment(val) {
+  return String(val ?? '')
+    .replace(/[\\/:*?"<>|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Format standardized Vietnamese decal workshop filenames matching L2809.036 conventions:
+ *   - Print: `${prefix} - Tem ${w} x ${h}mm - ${printSpec}${finishPart}${copyPart}.pdf`
+ *   - Cut:   `${prefix} - Tem ${w} x ${h}mm - khuon be.ai`
+ */
+export function formatProductionFilename({
+  orderCode = '',
+  brandCode = '',
+  sheetWidthMm = 320,
+  sheetHeightMm = 360,
+  labelWidthMm = 50,
+  labelHeightMm = 50,
+  printSpec = '4m1s',
+  finishCode = 'ktp',
+  copyLabel = '01 copy',
+  role = 'print',
+} = {}) {
+  const sw = Math.max(1, Math.round((Number(sheetWidthMm) || 320) * 100) / 100);
+  const sh = Math.max(1, Math.round((Number(sheetHeightMm) || 360) * 100) / 100);
+  const isCleanCm =
+    Number.isInteger(sw) && Number.isInteger(sh) && sw % 10 === 0 && sh % 10 === 0;
+  const sheetSizeStr = isCleanCm ? `${sw / 10}x${sh / 10}cm` : `${sw}x${sh}mm`;
+
+  const lw = Math.max(1, Math.round(Number(labelWidthMm) || 50));
+  const lh = Math.max(1, Math.round(Number(labelHeightMm) || 50));
+  const labelPart = `Tem ${lw} x ${lh}mm`;
+
+  const cleanOrder = sanitizeFilenameSegment(orderCode);
+  const cleanBrand = sanitizeFilenameSegment(brandCode);
+  const brandSheetPart = [cleanBrand, sheetSizeStr].filter(Boolean).join(' ');
+  const prefix = [cleanOrder, brandSheetPart].filter(Boolean).join(' - ');
+
+  if (role === 'cut') {
+    return `${prefix} - ${labelPart} - khuon be.ai`;
+  }
+
+  const cleanPrintSpec = sanitizeFilenameSegment(printSpec);
+  const cleanFinish = sanitizeFilenameSegment(finishCode);
+  const cleanCopy = sanitizeFilenameSegment(copyLabel);
+  const specHasCompoundParts = cleanPrintSpec.includes(' - ');
+  const specLower = cleanPrintSpec.toLowerCase();
+
+  const finishPart =
+    cleanFinish && !(specHasCompoundParts && specLower.includes(cleanFinish.toLowerCase()))
+      ? ` - ${cleanFinish}`
+      : '';
+  const copyPart =
+    cleanCopy && !(specHasCompoundParts && specLower.includes(cleanCopy.toLowerCase()))
+      ? ` - ${cleanCopy}`
+      : '';
+
+  const effectiveSpec = cleanPrintSpec
+    ? `${cleanPrintSpec}${finishPart}${copyPart}`
+    : [cleanFinish, cleanCopy].filter(Boolean).join(' - ') || '4m1s';
+
+  return `${prefix} - ${labelPart} - ${effectiveSpec}.pdf`;
 }
 
 function makeWarning(code, messageVi, severity = 'warn') {

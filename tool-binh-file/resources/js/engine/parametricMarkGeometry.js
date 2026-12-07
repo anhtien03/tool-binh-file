@@ -26,6 +26,11 @@ export const SAFE_ZONE_CORNER_STYLES = Object.freeze({
   RECT: 'rect',
 });
 
+export const ORIENTATION_DOT_STYLES = Object.freeze({
+  CIRCLE: 'circle',
+  DASH: 'dash',
+});
+
 export const GRAPHTEC_MARGIN_PRESETS = Object.freeze({
   STANDARD_SAFE: 'standard_safe',
   COMPACT_ECONOMY: 'compact_economy',
@@ -89,7 +94,10 @@ function computeCornerMarks({
 
   const isLMark = pontType === 'graphtec' || pontType === 'graphtecType2';
   const isType2 = pontType === 'graphtecType2';
-  const rawArmMm = Math.max(5, Math.min(20, markSizeMm >= 8 ? markSizeMm : markSizeMm * 1.8));
+  const rawArmMm = Math.max(
+    5,
+    Math.min(20, markSizeMm >= 5 ? Number(markSizeMm) : Number(markSizeMm) * 1.8)
+  );
   const effArmMm = isType2 ? Math.min(rawArmMm, Math.max(3, markInsetMm - 1.2)) : rawArmMm;
 
   const marks = {};
@@ -245,6 +253,8 @@ export function computeParametricMarkLayout({
   cornerStyle = SAFE_ZONE_CORNER_STYLES.CHAMFER_45,
   marginPreset = GRAPHTEC_MARGIN_PRESETS.STANDARD_SAFE,
   orientationDotsCount,
+  orientationDotStyle,
+  layerScheme,
   markColorMode = MARK_COLOR_MODES.STANDARD_K100,
 } = {}) {
   const warnings = [];
@@ -364,17 +374,58 @@ export function computeParametricMarkLayout({
         ? Number(profile?.orientationDotsCount ?? 3)
         : 0;
 
+  const resolvedDotStyle =
+    orientationDotStyle === ORIENTATION_DOT_STYLES.DASH ||
+    orientationDotStyle === ORIENTATION_DOT_STYLES.CIRCLE
+      ? orientationDotStyle
+      : layerScheme === 'avitech_vn' || (resolvedDotsCount === 2 && resolvedStrokeMm <= 0.6)
+        ? ORIENTATION_DOT_STYLES.DASH
+        : ORIENTATION_DOT_STYLES.CIRCLE;
+
   const orientationDots = [];
   if (resolvedDotsCount > 0 && resolvedPontType !== 'graphtecType2') {
     const br = marks.bottomRight;
-    const dotRadiusMm = round4(Math.max(0.6, resolvedStrokeMm * 0.75));
-    const dotStepMm = 2.2;
-    for (let i = 0; i < resolvedDotsCount; i++) {
-      orientationDots.push({
-        cxMm: round4(br.xMm - dotStepMm * (i + 1)),
-        cyMm: round4(br.anchorYMm),
-        radiusMm: dotRadiusMm,
-      });
+    if (resolvedDotStyle === ORIENTATION_DOT_STYLES.DASH) {
+      const armLengthMm = Number.isFinite(br.armMm) ? br.armMm : br.anchorXMm - br.xMm;
+      const armTipX = br.anchorXMm - armLengthMm;
+      const dashW = 0.5;
+      const dashH = round4(resolvedStrokeMm);
+      const eqRadiusMm = round4(Math.max(dashW / 2, dashH / 2));
+      for (let d = 0; d < resolvedDotsCount; d++) {
+        const xRightMm = round4(armTipX - 2.0 - d * 2.5);
+        const xLeftMm = round4(xRightMm - dashW);
+        const cxMm = round4(armTipX - 2.25 - d * 2.5);
+        const cyMm = round4(br.anchorYMm);
+        const yTopMm = round4(cyMm - dashH / 2);
+        orientationDots.push({
+          kind: 'dash',
+          cxMm,
+          cyMm,
+          xMm: xLeftMm,
+          yMm: yTopMm,
+          x0Mm: xLeftMm,
+          x1Mm: xRightMm,
+          wMm: dashW,
+          hMm: dashH,
+          strokeMm: dashH,
+          radiusMm: eqRadiusMm,
+          rMm: eqRadiusMm,
+        });
+      }
+    } else {
+      const dotRadiusMm = round4(Math.max(0.6, resolvedStrokeMm * 0.75));
+      const dotStepMm = 2.2;
+      for (let i = 0; i < resolvedDotsCount; i++) {
+        const cxMm = round4(br.xMm - dotStepMm * (i + 1));
+        const cyMm = round4(br.anchorYMm);
+        orientationDots.push({
+          kind: 'circle',
+          cxMm,
+          cyMm,
+          radiusMm: dotRadiusMm,
+          rMm: dotRadiusMm,
+        });
+      }
     }
   }
 
@@ -388,10 +439,17 @@ export function computeParametricMarkLayout({
 
       if (m.corner === 'BR' && orientationDots.length > 0) {
         for (const dot of orientationDots) {
-          minX = Math.min(minX, dot.cxMm - dot.radiusMm);
-          minY = Math.min(minY, dot.cyMm - dot.radiusMm);
-          maxX = Math.max(maxX, dot.cxMm + dot.radiusMm);
-          maxY = Math.max(maxY, dot.cyMm + dot.radiusMm);
+          if (dot.kind === 'dash' && dot.wMm != null && dot.hMm != null) {
+            minX = Math.min(minX, dot.xMm);
+            minY = Math.min(minY, dot.yMm);
+            maxX = Math.max(maxX, dot.xMm + dot.wMm);
+            maxY = Math.max(maxY, dot.yMm + dot.hMm);
+          } else {
+            minX = Math.min(minX, dot.cxMm - dot.radiusMm);
+            minY = Math.min(minY, dot.cyMm - dot.radiusMm);
+            maxX = Math.max(maxX, dot.cxMm + dot.radiusMm);
+            maxY = Math.max(maxY, dot.cyMm + dot.radiusMm);
+          }
         }
       }
 
@@ -438,6 +496,7 @@ export function computeParametricMarkLayout({
     marginsMm,
     marks,
     backingPads,
+    orientationDotStyle: resolvedDotStyle,
     orientationDots,
     safePolygonMm,
     cornerExclusionZonesMm,

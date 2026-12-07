@@ -180,6 +180,8 @@ function buildRegMarksStreamOps({
   strokeMm = 1.0,
   orientationDots = false,
   orientationDotsCount = null,
+  orientationDotStyle = null,
+  layerScheme = LAYER_SCHEMES.DEFAULT,
   markColorMode = MARK_COLOR_MODES.STANDARD_K100,
 }) {
   if (!pontType || pontType === 'none') return '';
@@ -240,11 +242,30 @@ function buildRegMarksStreamOps({
     }
   } else if (pontType === 'graphtec' || pontType === 'graphtecType2') {
     const isType2 = pontType === 'graphtecType2';
-    const rawArmMm = Math.max(5, Math.min(20, markSizeMm >= 8 ? markSizeMm : markSizeMm * 1.8));
+    const rawArmMm = Math.max(
+      5,
+      Math.min(20, markSizeMm >= 5 ? Number(markSizeMm) : Number(markSizeMm) * 1.8)
+    );
     const effArmMm = isType2 ? Math.min(rawArmMm, Math.max(3, markInsetMm - 1.2)) : rawArmMm;
     const armPt = effArmMm * MM_TO_PT;
     const resolvedStrokeMm = Number(strokeMm) > 0 ? Number(strokeMm) : 1.0;
     const strokePt = resolvedStrokeMm * MM_TO_PT;
+    const resolvedDotStyle =
+      orientationDotStyle === 'dash' || orientationDotStyle === 'circle'
+        ? orientationDotStyle
+        : layerScheme === LAYER_SCHEMES.AVITECH_VN
+          ? 'dash'
+          : 'circle';
+    const useButtCap =
+      resolvedDotStyle === 'dash' || layerScheme === LAYER_SCHEMES.AVITECH_VN;
+    const resolvedDotCount =
+      orientationDotsCount != null
+        ? Math.max(0, Math.floor(Number(orientationDotsCount) || 0))
+        : typeof orientationDots === 'number'
+          ? Math.max(0, Math.floor(orientationDots))
+          : orientationDots
+            ? 2
+            : 0;
 
     if (isHighContrast) {
       ops.push('0 0 0 1 k');
@@ -253,16 +274,21 @@ function buildRegMarksStreamOps({
         const cyPt = (sheetHeightMm - c.cy) * MM_TO_PT;
         const sx = (c.corner.includes('L') ? 1 : -1) * (isType2 ? -1 : 1);
         const syPdf = (c.corner.includes('T') ? -1 : 1) * (isType2 ? -1 : 1);
-        const xMin = Math.min(cxPt, cxPt + sx * armPt) - padMarginPt;
+        let xMin = Math.min(cxPt, cxPt + sx * armPt) - padMarginPt;
         const xMax = Math.max(cxPt, cxPt + sx * armPt) + padMarginPt;
         const yMin = Math.min(cyPt, cyPt + syPdf * armPt) - padMarginPt;
         const yMax = Math.max(cyPt, cyPt + syPdf * armPt) + padMarginPt;
+        if (resolvedDotCount > 0 && !isType2 && c.corner === 'BR' && resolvedDotStyle === 'dash') {
+          const leftMostDashXPt =
+            (c.cx - effArmMm - 2.0 - 0.5 - (resolvedDotCount - 1) * 2.5) * MM_TO_PT;
+          xMin = Math.min(xMin, leftMostDashXPt - padMarginPt);
+        }
         ops.push(`${fmt(xMin)} ${fmt(yMin)} ${fmt(xMax - xMin)} ${fmt(yMax - yMin)} re`, 'f');
       }
     }
 
     setMarkColor();
-    ops.push(`${fmt(strokePt)} w`, '0 j', '2 J');
+    ops.push(`${fmt(strokePt)} w`, '0 j', useButtCap ? '0 J' : '2 J');
     for (const c of corners) {
       const cxPt = c.cx * MM_TO_PT;
       const cyPt = (sheetHeightMm - c.cy) * MM_TO_PT;
@@ -275,20 +301,22 @@ function buildRegMarksStreamOps({
         'S'
       );
 
-      // Optional horizontal orientation dots next to bottom-right L-mark (...┘)
-      const resolvedDotCount =
-        orientationDotsCount != null
-          ? Math.max(0, Math.floor(Number(orientationDotsCount) || 0))
-          : typeof orientationDots === 'number'
-            ? Math.max(0, Math.floor(orientationDots))
-            : orientationDots
-              ? 2
-              : 0;
+      // Optional horizontal orientation marks next to bottom-right L-mark (..┘ / ...┘)
       if (resolvedDotCount > 0 && !isType2 && c.corner === 'BR') {
-        const dotRPt = Math.max(0.6, resolvedStrokeMm * 0.75) * MM_TO_PT;
-        for (let d = 0; d < resolvedDotCount; d++) {
-          const dotX = cxPt - (effArmMm + 2.2 * (d + 1)) * MM_TO_PT;
-          ops.push(buildCirclePathOps(dotX, cyPt, dotRPt), 'f');
+        if (resolvedDotStyle === 'dash') {
+          ops.push('0 J', `${fmt(strokePt)} w`);
+          const armTipXMm = c.cx - effArmMm;
+          for (let d = 0; d < resolvedDotCount; d++) {
+            const xRightPt = (armTipXMm - 2.0 - d * 2.5) * MM_TO_PT;
+            const xLeftPt = (armTipXMm - 2.5 - d * 2.5) * MM_TO_PT;
+            ops.push(`${fmt(xRightPt)} ${fmt(cyPt)} m ${fmt(xLeftPt)} ${fmt(cyPt)} l S`);
+          }
+        } else {
+          const dotRPt = Math.max(0.6, resolvedStrokeMm * 0.75) * MM_TO_PT;
+          for (let d = 0; d < resolvedDotCount; d++) {
+            const dotX = cxPt - (effArmMm + 2.2 * (d + 1)) * MM_TO_PT;
+            ops.push(buildCirclePathOps(dotX, cyPt, dotRPt), 'f');
+          }
         }
       }
     }
@@ -542,6 +570,7 @@ export async function exportLayeredAiFiles({
   markStrokeMm = 1.0,
   orientationDots = false,
   orientationDotsCount = null,
+  orientationDotStyle = null,
   markColorMode = MARK_COLOR_MODES.STANDARD_K100,
   straightGridCutlines = null,
   safePolygonMm = null,
@@ -608,6 +637,19 @@ export async function exportLayeredAiFiles({
               : resolvedLayerScheme === LAYER_SCHEMES.AVITECH_VN
                 ? 2
                 : 0;
+
+  const resolvedOrientationDotStyle =
+    orientationDotStyle === 'dash' || orientationDotStyle === 'circle'
+      ? orientationDotStyle
+      : imp.productionProfile?.orientationDotStyle === 'dash' ||
+          imp.productionProfile?.orientationDotStyle === 'circle'
+        ? imp.productionProfile.orientationDotStyle
+        : v1PlanState?.uiParams?.orientationDotStyle === 'dash' ||
+            v1PlanState?.uiParams?.orientationDotStyle === 'circle'
+          ? v1PlanState.uiParams.orientationDotStyle
+          : resolvedLayerScheme === LAYER_SCHEMES.AVITECH_VN
+            ? 'dash'
+            : 'circle';
 
   const jobMap = new Map(jobs.map((j) => [j.jobId, j]));
   const safeBase = (baseFileName || 'tem').replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_\-. ]+/g, '_');
@@ -772,6 +814,8 @@ export async function exportLayeredAiFiles({
       strokeMm: markStrokeMm,
       orientationDots,
       orientationDotsCount: resolvedOrientationDotsCount,
+      orientationDotStyle: resolvedOrientationDotStyle,
+      layerScheme: resolvedLayerScheme,
       markColorMode: resolvedColorMode,
     });
     const regOps = [
@@ -818,6 +862,7 @@ export async function exportLayeredAiFiles({
       hasSpotCutContour: Boolean(spotCsTag),
       hasVungInLayer: hasVungIn,
       orientationDotsCount: resolvedOrientationDotsCount,
+      orientationDotStyle: resolvedOrientationDotStyle,
       placementCount: (sheet.placements || []).length,
     });
   }
@@ -854,9 +899,11 @@ export async function exportSopPrintAndCutPair(opts = {}) {
       opts.pontType ||
       (layerScheme === LAYER_SCHEMES.GRAPHTEC_VN ? 'graphtecType2' : 'graphtec'),
     markStrokeMm:
-      opts.markStrokeMm ?? (layerScheme === LAYER_SCHEMES.AVITECH_VN ? 0.45 : 1.0),
+      opts.markStrokeMm ?? (layerScheme === LAYER_SCHEMES.AVITECH_VN ? 0.40 : 1.0),
     orientationDotsCount:
       opts.orientationDotsCount ?? (layerScheme === LAYER_SCHEMES.AVITECH_VN ? 2 : null),
+    orientationDotStyle:
+      opts.orientationDotStyle ?? (layerScheme === LAYER_SCHEMES.AVITECH_VN ? 'dash' : null),
   };
 
   const rawPrintFiles = await exportLayeredAiFiles({

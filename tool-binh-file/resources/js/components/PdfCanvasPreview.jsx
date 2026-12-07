@@ -792,16 +792,17 @@ export default function PdfCanvasPreview({
           ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
         } else if (pm.type === 'graphtec' || pm.type === 'graphtecType2') {
           const isType2 = pm.type === 'graphtecType2';
-          const rawArmMm = Math.max(5, (pm.size || 5) * 1.8);
+          const sizeMm = Number(pm.size) || 5;
+          const rawArmMm = Math.max(5, Math.min(20, sizeMm >= 5 ? sizeMm : sizeMm * 1.8));
           const insetMm = Math.min(pm.cx, pm.cy, (activeSheet.widthMm || 320) - pm.cx, (activeSheet.heightMm || 330) - pm.cy);
           const armMm = isType2 ? Math.min(rawArmMm, Math.max(3, insetMm - 1.2)) : rawArmMm;
           const arm = armMm * scale;
           const sx = (pm.corner.includes('L') ? 1 : -1) * (isType2 ? -1 : 1);
           const sy = (pm.corner.includes('T') ? 1 : -1) * (isType2 ? -1 : 1);
           ctx.strokeStyle = pontMarkColor;
-          ctx.lineWidth = Math.max(1.5, (parametricMarkLayout?.strokeMm || 0.6) * scale);
+          ctx.lineWidth = Math.max(1.2, (parametricMarkLayout?.strokeMm || 0.6) * scale);
           ctx.lineJoin = 'miter';
-          ctx.lineCap = 'square';
+          ctx.lineCap = 'butt';
           ctx.beginPath();
           ctx.moveTo(cx + sx * arm, cy);
           ctx.lineTo(cx, cy);
@@ -811,7 +812,7 @@ export default function PdfCanvasPreview({
         ctx.restore();
       }
 
-      // Draw 3 horizontal orientation dots (...┘) when provided by parametricMarkLayout
+      // Draw horizontal orientation marks (Avitech rectangular 0.50×0.40mm dashes ..┘ or 3 circular dots ...┘)
       if (
         parametricMarkLayout &&
         Array.isArray(parametricMarkLayout.orientationDots) &&
@@ -819,14 +820,44 @@ export default function PdfCanvasPreview({
       ) {
         ctx.save();
         ctx.fillStyle = pontMarkColor;
+        ctx.strokeStyle = pontMarkColor;
         for (const dot of parametricMarkLayout.orientationDots) {
-          const dx = (dot.cxMm ?? dot.cx ?? dot.x ?? 0) * scale;
-          const dy = (dot.cyMm ?? dot.cy ?? dot.y ?? 0) * scale;
-          const drMm = dot.radiusMm ?? dot.r ?? (dot.diameterMm ? dot.diameterMm / 2 : 0.75);
-          const dr = Math.max(1.2, drMm * scale);
-          ctx.beginPath();
-          ctx.arc(dx, dy, dr, 0, Math.PI * 2);
-          ctx.fill();
+          if (dot.kind === 'dash' || (dot.wMm && dot.hMm)) {
+            const wMm = Number(dot.wMm) || 0.5;
+            const hMm = Number(dot.hMm) || Number(parametricMarkLayout?.strokeMm) || 0.4;
+            const hasCx = Number.isFinite(dot.cxMm ?? dot.cx);
+            const hasCy = Number.isFinite(dot.cyMm ?? dot.cy);
+            const cxVal = Number(dot.cxMm ?? dot.cx ?? 0);
+            const cyVal = Number(dot.cyMm ?? dot.cy ?? 0);
+            const leftMm = Number.isFinite(dot.xMm)
+              ? hasCx && Math.abs(dot.xMm + wMm / 2 - cxVal) > 0.05
+                ? cxVal - wMm / 2
+                : dot.xMm
+              : hasCx
+                ? cxVal - wMm / 2
+                : Number(dot.x) || 0;
+            const topMm = Number.isFinite(dot.yMm)
+              ? hasCy && Math.abs(dot.yMm + hMm / 2 - cyVal) > 0.05
+                ? cyVal - hMm / 2
+                : dot.yMm
+              : hasCy
+                ? cyVal - hMm / 2
+                : (Number(dot.y) || 0) - hMm / 2;
+            ctx.fillRect(
+              leftMm * scale,
+              topMm * scale,
+              Math.max(1.2, wMm * scale),
+              Math.max(1.0, hMm * scale)
+            );
+          } else {
+            const dx = (dot.cxMm ?? dot.cx ?? dot.x ?? 0) * scale;
+            const dy = (dot.cyMm ?? dot.cy ?? dot.y ?? 0) * scale;
+            const drMm = dot.radiusMm ?? dot.rMm ?? dot.r ?? (dot.diameterMm ? dot.diameterMm / 2 : 0.75);
+            const dr = Math.max(1.2, drMm * scale);
+            ctx.beginPath();
+            ctx.arc(dx, dy, dr, 0, Math.PI * 2);
+            ctx.fill();
+          }
         }
         ctx.restore();
       }
@@ -985,21 +1016,37 @@ export default function PdfCanvasPreview({
         ctx.restore();
       }
 
-      if (layerFilter !== 'cutOnly' && activeSheet.slugText) {
+      const v1SheetSlug = activeSheet.slug || null;
+      const resolvedSlugText = v1SheetSlug?.text || activeSheet.slugText || '';
+      if (layerFilter !== 'cutOnly' && resolvedSlugText) {
         ctx.save();
         if (activeSheet.isV1Authoritative) {
           ctx.fillStyle = '#0f172a';
           ctx.font = `${Math.max(8, Math.round(2.6 * scale))}px Helvetica, Arial, sans-serif`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          const slugY = (Number.isFinite(activeSheet.slugYmm) ? activeSheet.slugYmm : 8.5) * scale;
-          ctx.fillText(activeSheet.slugText, canvasWidth / 2, slugY);
+          if (v1SheetSlug?.rotationDeg === 90 && Number.isFinite(v1SheetSlug.xMm)) {
+            const slugX = v1SheetSlug.xMm * scale;
+            const slugY = (Number.isFinite(v1SheetSlug.yMm) ? v1SheetSlug.yMm : sheetDim.height / 2) * scale;
+            ctx.translate(slugX, slugY);
+            ctx.rotate(-Math.PI / 2);
+            ctx.fillText(resolvedSlugText, 0, 0);
+          } else {
+            const slugX = Number.isFinite(v1SheetSlug?.xMm) ? v1SheetSlug.xMm * scale : canvasWidth / 2;
+            const slugY =
+              (Number.isFinite(v1SheetSlug?.yMm)
+                ? v1SheetSlug.yMm
+                : Number.isFinite(activeSheet.slugYmm)
+                  ? activeSheet.slugYmm
+                  : 8.5) * scale;
+            ctx.fillText(resolvedSlugText, slugX, slugY);
+          }
         } else {
           ctx.fillStyle = '#334155';
           ctx.font = `${Math.max(8, Math.round(2.4 * scale))}px monospace`;
           ctx.textAlign = 'left';
           ctx.textBaseline = 'bottom';
-          ctx.fillText(activeSheet.slugText, 6 * scale, canvasHeight - 2 * scale);
+          ctx.fillText(resolvedSlugText, 6 * scale, canvasHeight - 2 * scale);
         }
         ctx.restore();
       }

@@ -216,7 +216,7 @@ test('SOP-02: Avitech VN exportSopPrintAndCutPair serializes UTF-16BE Vietnamese
     printPdfBytes,
     layerScheme: LAYER_SCHEMES.AVITECH_VN,
     pontType: 'graphtec',
-    markStrokeMm: 0.45,
+    markStrokeMm: 0.40,
     orientationDotsCount: 2,
     straightGridCutlines: grid,
     baseFileName: 'DecalGiay_Avitech',
@@ -247,10 +247,15 @@ test('SOP-02: Avitech VN exportSopPrintAndCutPair serializes UTF-16BE Vietnamese
   assert.ok(printOcg.nameObjByLayer['NỘI DUNG'].asString().toUpperCase().startsWith('FEFF'));
 
   const rawPrint = Buffer.from(pf.bytes).toString('latin1');
-  // 0.45 mm stroke = 1.2756 pt
-  assert.ok(rawPrint.includes('1.2756 w'), 'Avitech Bon L-marks use 0.45mm (1.2756pt) stroke');
-  // 2 orientation dots ..┘ = 2 * 4 = 8 cubic bezier `c` segments
-  assert.equal((rawPrint.match(/\bc\b/g) || []).length, 8, 'Must render exact 2 orientation dots (..┘)');
+  // 0.40 mm stroke = 1.1339 pt with Butt Cap (0 J)
+  assert.ok(rawPrint.includes('1.1339 w'), 'Avitech Bon L-marks use 0.40mm (1.1339pt) stroke');
+  assert.ok(rawPrint.includes('0 J'), 'Avitech Bon L-marks & dashes use Butt Cap (0 J)');
+  // 2 horizontal orientation dashes ..┘ (0.50 x 0.40 mm) at BR cx=312 -> [304.5, 305.0] & [302.0, 302.5] mm
+  const mmToPt = 72 / 25.4;
+  const cyPt = (8 * mmToPt).toFixed(4);
+  const d0Line = `${(305.0 * mmToPt).toFixed(4)} ${cyPt} m ${(304.5 * mmToPt).toFixed(4)} ${cyPt} l S`;
+  const d1Line = `${(302.5 * mmToPt).toFixed(4)} ${cyPt} m ${(302.0 * mmToPt).toFixed(4)} ${cyPt} l S`;
+  assert.ok(rawPrint.includes(d0Line) && rawPrint.includes(d1Line), 'Must render exact 2 orientation dashes (..┘)');
 
   // 2. Verify Cut .ai (SOP: "Xóa layer để nội dung, bật layer khuôn bế")
   const cf = pair.cutFiles[0];
@@ -270,7 +275,7 @@ test('SOP-02: Avitech VN exportSopPrintAndCutPair serializes UTF-16BE Vietnamese
   const rawCut = Buffer.from(cf.bytes).toString('latin1');
   assert.ok(!rawCut.includes('/XObj_DesignPage Do'), 'Cut .ai must NOT embed design artwork');
   assert.ok(rawCut.includes('/CS_CutContour CS'), 'Cut .ai must include Spot CutContour');
-  assert.equal((rawCut.match(/\bc\b/g) || []).length, 8, 'Cut .ai Bon layer retains 2 orientation dots (..┘)');
+  assert.ok(rawCut.includes(d0Line) && rawCut.includes(d1Line), 'Cut .ai Bon layer retains 2 orientation dashes (..┘)');
 });
 
 test('SOP-03: registerOcgLayers /Locked array, graphtec_vn without safePolygonMm, and strict default backward compatibility', async () => {
