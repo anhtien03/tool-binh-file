@@ -21,6 +21,12 @@ import {
   flipPdfPages,
   applyShuffleToPdf,
 } from '../engine/pdfSnakeUtilities';
+import {
+  COLOR_TARGET_MODES,
+  DEFAULT_HAIRLINE_MIN_PT,
+  analyzePdfColorsAndStrokes,
+  transformPdfColorsAndStrokes,
+} from '../engine/pdfColorEngine';
 
 function hexToPdfRgb(hex) {
   const clean = String(hex || '#DC2626').replace('#', '').trim();
@@ -115,6 +121,13 @@ const FILEPREP_SUBTABS = [
     badge: 'LẬT GƯƠNG & SHUFFLE NHANH',
     title: 'LẬT GƯƠNG & SHUFFLE NHANH',
     subtitle: 'Lật gương vector trang Chẵn/Lẻ hoặc sắp xếp nhanh theo biểu thức',
+  },
+  {
+    id: 'colorManage',
+    shortLabel: 'Màu & Nét',
+    badge: 'QUẢN LÝ MÀU & NÉT MẢNH',
+    title: 'QUẢN LÝ MÀU & NÉT MẢNH',
+    subtitle: 'Rich Black → K100, chuyển CMYK/Grayscale, thay màu Swatch & sửa nét mảnh < 0.25pt',
   },
 ];
 
@@ -318,6 +331,29 @@ export default function FilePrepStudio({
   const [flipAxis, setFlipAxis] = useState('horizontal'); // 'horizontal' | 'vertical'
   const [shuffleExpr, setShuffleExpr] = useState('1-5, 3* all, >2, ^4');
 
+  // 11. Color Management & Hairline Preflight state ('colorManage')
+  const [colorAnalysis, setColorAnalysis] = useState(null);
+  const [colorRichBlackToK100, setColorRichBlackToK100] = useState(true);
+  const [colorTargetMode, setColorTargetMode] = useState(COLOR_TARGET_MODES.KEEP);
+  const [colorFixHairlines, setColorFixHairlines] = useState(true);
+  const [colorHairlineMinPt, setColorHairlineMinPt] = useState(DEFAULT_HAIRLINE_MIN_PT);
+  const [colorSwatchRemap, setColorSwatchRemap] = useState({});
+
+  useEffect(() => {
+    if (currentTool !== 'colorManage' || !pdfBytes) return;
+    let cancelled = false;
+    analyzePdfColorsAndStrokes(pdfBytes, { hairlineMinPt: colorHairlineMinPt })
+      .then((res) => {
+        if (!cancelled) setColorAnalysis(res);
+      })
+      .catch(() => {
+        if (!cancelled) setColorAnalysis(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentTool, pdfBytes, colorHairlineMinPt]);
+
   const viewportRef = useRef(null);
 
   useEffect(() => {
@@ -518,6 +554,17 @@ export default function FilePrepStudio({
         });
       }
       const res = await applyShuffleToPdf(pdfBytes, shuffleExpr || 'all');
+      return res.pdfBytes;
+    }
+
+    if (currentTool === 'colorManage') {
+      const res = await transformPdfColorsAndStrokes(pdfBytes, {
+        richBlackToK100: colorRichBlackToK100,
+        colorMode: colorTargetMode,
+        swatchMap: colorSwatchRemap,
+        fixHairlines: colorFixHairlines,
+        hairlineMinPt: colorHairlineMinPt,
+      });
       return res.pdfBytes;
     }
 
@@ -2620,6 +2667,166 @@ export default function FilePrepStudio({
             </div>
           );
         })()}
+
+        {/* 11. COLOR MANAGEMENT & HAIRLINE PREFLIGHT PANEL */}
+        {currentTool === 'colorManage' && (
+          <div data-testid="color-manage-panel" className="flex flex-col gap-3">
+            {/* Live Color & Hairline Audit Summary */}
+            <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-2.5 flex flex-col gap-1.5">
+              <div className="text-[11px] font-extrabold text-slate-800">
+                Kiểm tra Màu &amp; Nét mảnh ({colorAnalysis?.pageCount || rawPages.length} trang)
+              </div>
+              {colorAnalysis ? (
+                <div className="grid grid-cols-3 gap-1.5 text-center">
+                  <div className="bg-white rounded-lg p-1.5 border border-slate-200">
+                    <div className={`text-sm font-mono font-extrabold ${colorAnalysis.richBlackCount > 0 ? 'text-amber-600' : 'text-[#087F5B]'}`}>
+                      {colorAnalysis.richBlackCount}
+                    </div>
+                    <div className="text-[9.5px] text-slate-500">Đen pha (Rich Black)</div>
+                  </div>
+                  <div className="bg-white rounded-lg p-1.5 border border-slate-200">
+                    <div className={`text-sm font-mono font-extrabold ${colorAnalysis.rgbOpCount > 0 ? 'text-amber-600' : 'text-[#087F5B]'}`}>
+                      {colorAnalysis.rgbOpCount}
+                    </div>
+                    <div className="text-[9.5px] text-slate-500">Màu RGB vector</div>
+                  </div>
+                  <div className="bg-white rounded-lg p-1.5 border border-slate-200">
+                    <div className={`text-sm font-mono font-extrabold ${colorAnalysis.hairlineCount > 0 ? 'text-rose-600' : 'text-[#087F5B]'}`}>
+                      {colorAnalysis.hairlineCount}
+                    </div>
+                    <div className="text-[9.5px] text-slate-500">Nét &lt; {colorHairlineMinPt}pt</div>
+                  </div>
+                </div>
+              ) : (
+                <div className="text-[11px] text-slate-400">Tải file PDF để tự động quét màu &amp; nét mảnh...</div>
+              )}
+              <div className="text-[10px] text-[#064E3B] bg-[#DDF5EC]/60 rounded px-2 py-1">
+                Bảo toàn 100% màu pha <strong>Spot CutContour</strong> — không làm hỏng đường bế.
+              </div>
+            </div>
+
+            {/* 1-Click Prepress Color Switches */}
+            <div className="flex flex-col gap-2 bg-white rounded-xl border border-slate-200 p-2.5">
+              <label className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                <span>Đen pha (Rich Black) → K100</span>
+                <input
+                  type="checkbox"
+                  className="accent-[#087F5B]"
+                  checked={colorRichBlackToK100}
+                  onChange={(e) => setColorRichBlackToK100(e.target.checked)}
+                />
+              </label>
+
+              <div className="flex flex-col gap-1">
+                <span className="text-[10.5px] font-semibold text-slate-500">Hệ màu đích (Vector):</span>
+                <div className="grid grid-cols-3 gap-1">
+                  {[
+                    { id: COLOR_TARGET_MODES.KEEP, label: 'Màu gốc' },
+                    { id: COLOR_TARGET_MODES.CMYK, label: 'CMYK' },
+                    { id: COLOR_TARGET_MODES.GRAYSCALE, label: 'Thang xám' },
+                  ].map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setColorTargetMode(m.id)}
+                      className={`py-1 px-1.5 rounded-lg text-[11px] font-bold border cursor-pointer transition-colors ${
+                        colorTargetMode === m.id
+                          ? 'bg-[#087F5B] text-white border-[#087F5B]'
+                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-emerald-300'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100">
+                <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    className="accent-[#087F5B]"
+                    checked={colorFixHairlines}
+                    onChange={(e) => setColorFixHairlines(e.target.checked)}
+                  />
+                  <span>Nâng nét mảnh tối thiểu</span>
+                </label>
+                <div className="flex items-center gap-1">
+                  <input
+                    type="number"
+                    min="0.1"
+                    max="1"
+                    step="0.05"
+                    value={colorHairlineMinPt}
+                    onChange={(e) => setColorHairlineMinPt(Math.max(0.1, parseFloat(e.target.value) || 0.25))}
+                    className="w-16 bg-slate-50 border border-slate-200 rounded px-1.5 py-0.5 text-xs font-mono text-right"
+                  />
+                  <span className="text-[10px] text-slate-500">pt</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Interactive Swatch Remap */}
+            {colorAnalysis?.swatches?.length > 0 && (
+              <div className="flex flex-col gap-1.5 bg-white rounded-xl border border-slate-200 p-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-slate-800">
+                    Thay màu trực tiếp ({colorAnalysis.swatches.length} màu)
+                  </span>
+                  {Object.keys(colorSwatchRemap).length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setColorSwatchRemap({})}
+                      className="text-[10px] font-semibold text-rose-600 hover:underline cursor-pointer"
+                    >
+                      Đặt lại
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-col gap-1 max-h-36 overflow-y-auto pr-0.5">
+                  {colorAnalysis.swatches.slice(0, 20).map((sw) => {
+                    const mappedHex = colorSwatchRemap[sw.hex] || sw.hex;
+                    const isChanged = mappedHex !== sw.hex;
+                    return (
+                      <div
+                        key={sw.key}
+                        className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-slate-50 border border-slate-100 text-[10.5px]"
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className="w-4 h-4 rounded border border-slate-300 shrink-0"
+                            style={{ backgroundColor: sw.hex }}
+                          />
+                          <span className="font-mono font-bold text-slate-700">{sw.hex}</span>
+                          <span className="text-[9.5px] px-1 rounded bg-white border border-slate-200 text-slate-500">
+                            {sw.space}
+                          </span>
+                          {sw.isRichBlack && (
+                            <span className="text-[9px] px-1 rounded bg-amber-100 text-amber-800 font-bold">
+                              Rich Black
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {isChanged && <span className="text-[9.5px] text-[#087F5B] font-bold">→</span>}
+                          <input
+                            type="color"
+                            value={mappedHex}
+                            title={`Đổi màu ${sw.hex}`}
+                            onChange={(e) =>
+                              setColorSwatchRemap((prev) => ({ ...prev, [sw.hex]: e.target.value.toLowerCase() }))
+                            }
+                            className="w-6 h-5 p-0 border-0 bg-transparent cursor-pointer"
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* ACTION BUTTONS */}
         <div className="mt-auto pt-3 border-t border-slate-100 flex flex-col gap-2">

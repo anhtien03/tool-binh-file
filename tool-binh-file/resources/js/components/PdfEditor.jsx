@@ -208,6 +208,7 @@ export default function PdfEditor() {
           { id: 'insertPages', label: 'Chèn / Gộp trang PDF', description: 'Chèn thêm trang từ file PDF khác vào vị trí bất kỳ' },
           { id: 'pdfOverlay', label: 'Chồng lớp PDF (Overlay)', description: 'Chồng nền / mẫu biểu PDF (Background / Stamp)' },
           { id: 'flipShuffle', label: 'Đảo mặt & Lật trang', description: 'Đảo ngược thứ tự, trộn Chẵn/Lẻ, lật gương' },
+          { id: 'colorManage', label: 'Quản lý màu & Nét mảnh', description: 'Rich Black → K100, CMYK/Grayscale, thay màu Swatch, nâng nét <0.25pt' },
         ],
       },
       {
@@ -2608,6 +2609,7 @@ export default function PdfEditor() {
         )}
 
         {(['headerFooter', 'split', 'insertPages', 'pdfOverlay', 'flipShuffle'].includes(activeStudio) ||
+          activeStudio === 'colorManage' ||
           activeStudio === 'organizer' ||
           activeStudio === 'resize' ||
           activeStudio === 'crop' ||
