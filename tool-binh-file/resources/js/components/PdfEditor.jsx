@@ -1,12 +1,13 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import PdfCanvasPreview from './PdfCanvasPreview';
-import DielineStudio from './DielineStudio';
-import Book3DViewer from './Book3DViewer';
-import FilePrepStudio from './FilePrepStudio';
-import PrepressToolsStudio from './PrepressToolsStudio';
-import TemplateLibrary from './TemplateLibrary';
-import BleedAndContourStudio from './BleedAndContourStudio';
 import OptimizationProgressCard from './OptimizationProgressCard';
+
+const DielineStudio = React.lazy(() => import('./DielineStudio'));
+const Book3DViewer = React.lazy(() => import('./Book3DViewer'));
+const FilePrepStudio = React.lazy(() => import('./FilePrepStudio'));
+const PrepressToolsStudio = React.lazy(() => import('./PrepressToolsStudio'));
+const TemplateLibrary = React.lazy(() => import('./TemplateLibrary'));
+const BleedAndContourStudio = React.lazy(() => import('./BleedAndContourStudio'));
 import {
   FlowPatternPicker,
   BookBindingPicker,
@@ -115,6 +116,27 @@ import {
   exportPdfBytesAsRaster,
   RASTER_DPI_OPTIONS,
 } from '../engine/rasterSheetExporter';
+import {
+  cancelActiveComputeWorker,
+  isComputeAbortError,
+} from '../engine/workerComputeClient';
+
+function StudioSuspenseFallback() {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      data-testid="studio-suspense-fallback"
+      className="flex-1 min-w-0 h-full flex flex-col items-center justify-center gap-2.5 bg-[#F3F5F7] text-[#17212F] select-none"
+    >
+      <span
+        aria-hidden="true"
+        className="w-7 h-7 rounded-full border-2 border-[#DDF5EC] border-t-[#087F5B] animate-spin"
+      />
+      <span className="text-xs font-bold text-[#087F5B]">Đang mở công cụ...</span>
+    </div>
+  );
+}
 
 export default function PdfEditor() {
   // --- Top-Level Navigation ('viewer' | 'library' | 'dieline' | 'namecard' | 'sticker' | 'booklet' | 'bleed' | 'resize' | 'organizer' | 'crop' | 'trimShift' | 'overlay' | 'headerFooter' | 'split' | 'insertPages' | 'pdfOverlay' | 'flipShuffle') ---
@@ -273,6 +295,11 @@ export default function PdfEditor() {
   // --- PrintKit V1 Authoritative Sticker Handoff State (from BleedAndContourStudio) ---
   const [v1StickerPayload, setV1StickerPayload] = useState(null);
   const [v1PlanState, setV1PlanState] = useState(null);
+  const [v1PlanLoading, setV1PlanLoading] = useState(false);
+  const [v1PlanProgressPct, setV1PlanProgressPct] = useState(0);
+  const [v1ComputeCanceledMsg, setV1ComputeCanceledMsg] = useState(null);
+  const v1ComputeAbortRef = useRef(null);
+  const keepCanceledMsgOnceRef = useRef(false);
   const [v1LastExport, setV1LastExport] = useState(null);
   const [v1BleedPolicy, setV1BleedPolicy] = useState('strict');
   const [v1BleedOverlapConfirmed, setV1BleedOverlapConfirmed] = useState(false);
@@ -458,6 +485,19 @@ export default function PdfEditor() {
     }, 320);
     return () => clearInterval(id);
   }, [exporting, rasterExporting]);
+
+  // Smooth progress indicator while V1 sticker plan / True-Shape nesting Web Worker is computing
+  useEffect(() => {
+    if (!v1PlanLoading) {
+      setV1PlanProgressPct(0);
+      return undefined;
+    }
+    setV1PlanProgressPct(22);
+    const id = setInterval(() => {
+      setV1PlanProgressPct((prev) => (prev >= 90 ? 90 : Math.min(90, prev + 9)));
+    }, 220);
+    return () => clearInterval(id);
+  }, [v1PlanLoading]);
 
   // 1-Click Auto-Fix handler for humanized PrintKit V1/H.2 error & warning cards
   const handlePrintKitAutoFix = useCallback((action) => {
@@ -1191,8 +1231,23 @@ export default function PdfEditor() {
     setSelectedImpositionOptionId(null);
   }, [v1StickerPayload]);
 
+  const handleCancelV1Compute = useCallback(() => {
+    v1ComputeAbortRef.current?.abort();
+    cancelActiveComputeWorker();
+    setV1PlanLoading(false);
+    setV1ComputeCanceledMsg('Đã hủy lồng khớp nền — đã chuyển về Xếp tối ưu (Lưới) tức thì.');
+    if (stickerLayout === 'nesting') {
+      keepCanceledMsgOnceRef.current = true;
+      setStickerLayout('optimal');
+    }
+  }, [stickerLayout]);
+
   useEffect(() => {
     if (!isV1StickerActive) {
+      v1ComputeAbortRef.current?.abort();
+      v1ComputeAbortRef.current = null;
+      setV1PlanLoading(false);
+      setV1ComputeCanceledMsg(null);
       setV1PlanState(null);
       setV1ParityCheck(null);
       return;
@@ -1202,6 +1257,15 @@ export default function PdfEditor() {
       setError(null);
       return;
     }
+    v1ComputeAbortRef.current?.abort();
+    const controller = new AbortController();
+    v1ComputeAbortRef.current = controller;
+    if (keepCanceledMsgOnceRef.current) {
+      keepCanceledMsgOnceRef.current = false;
+    } else {
+      setV1ComputeCanceledMsg(null);
+    }
+    setV1PlanLoading(true);
     let cancelled = false;
     (async () => {
       try {
@@ -1226,6 +1290,12 @@ export default function PdfEditor() {
             markStrokeMm: sopMachineId === 'avitech_sop' ? 0.40 : (activeMachineProfile?.strokeMm || 1.0),
             orientationDotsCount: sopMachineId === 'avitech_sop' ? 2 : (activeMachineProfile?.orientationDotsCount || 0),
             customSlugText,
+            abortSignal: controller.signal,
+            onComputeProgress: (ev) => {
+              if (!controller.signal.aborted && Number.isFinite(Number(ev?.percent))) {
+                setV1PlanProgressPct((prev) => Math.max(prev, Number(ev.percent)));
+              }
+            },
           },
           bleedPolicy: v1BleedPolicy,
           bleedOverlapConfirmed: v1BleedOverlapConfirmed,
@@ -1236,8 +1306,9 @@ export default function PdfEditor() {
           fillSpareSlots: v1FillSpareSlots,
           pipelineCache: v1PipelineCacheRef.current,
         });
-        if (!cancelled) {
+        if (!cancelled && !controller.signal.aborted) {
           setV1PlanState(res);
+          setV1PlanLoading(false);
           if (!res.supported && res.unsupportedReasons?.length) {
             setError(res.unsupportedReasons[0]);
           } else {
@@ -1245,7 +1316,14 @@ export default function PdfEditor() {
           }
         }
       } catch (err) {
+        if (isComputeAbortError(err) || controller.signal.aborted) {
+          if (v1ComputeAbortRef.current === controller) {
+            setV1PlanLoading(false);
+          }
+          return;
+        }
         if (!cancelled) {
+          setV1PlanLoading(false);
           setV1PlanState({
             supported: false,
             unsupportedReasons: [err?.message || 'Không thể lập kế hoạch bình tem V1/H.2.'],
@@ -1259,6 +1337,7 @@ export default function PdfEditor() {
     })();
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [
     isV1StickerActive,
@@ -3144,6 +3223,7 @@ export default function PdfEditor() {
 
       {/* EDGE-TO-EDGE 4-ZONE DESKTOP SHELL: [LEFT PAGES] | [CENTER WORKSPACE] | [RIGHT SETTINGS] | [FAR-RIGHT TOOLS] */}
       <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden bg-[#F3F5F7]">
+        <React.Suspense fallback={<StudioSuspenseFallback />}>
         {activeStudio === 'library' && (
           <div className="flex-1 min-w-0 h-full overflow-y-auto p-4">
             <TemplateLibrary
@@ -3379,6 +3459,7 @@ export default function PdfEditor() {
             imposeSheetDim={plan?.sheetDim}
           />
         )}
+        </React.Suspense>
 
         {(activeStudio === 'viewer' ||
           activeStudio === 'namecard' ||
@@ -4180,15 +4261,29 @@ export default function PdfEditor() {
                   }
                   percent={exportProgressPct || (rasterExporting ? 68 : 60)}
                 />
+                <OptimizationProgressCard
+                  visible={Boolean(isV1StickerActive && v1PlanLoading && !exporting && !rasterExporting)}
+                  floating={true}
+                  title={
+                    stickerLayout === 'nesting'
+                      ? 'Đang lồng khớp hình thật (Web Worker)...'
+                      : 'Đang tối ưu bố cục dàn trang...'
+                  }
+                  subtitle="Đang tính toán xếp tem trên luồng nền 60fps — bấm Hủy để chuyển về lưới tức thì."
+                  percent={v1PlanProgressPct || 35}
+                  onCancel={handleCancelV1Compute}
+                />
               </div>
               {showBook3D && mode === 'booklet' && (
-                <Book3DViewer
-                  pages={pdfPages}
-                  bleedMm={bleedMm}
-                  binding={bookletBinding}
-                  bookletStyle={bookletStyle}
-                  onClose={() => setShowBook3D(false)}
-                />
+                <React.Suspense fallback={<StudioSuspenseFallback />}>
+                  <Book3DViewer
+                    pages={pdfPages}
+                    bleedMm={bleedMm}
+                    binding={bookletBinding}
+                    bookletStyle={bookletStyle}
+                    onClose={() => setShowBook3D(false)}
+                  />
+                </React.Suspense>
               )}
             </main>
 
@@ -5281,6 +5376,24 @@ export default function PdfEditor() {
                     </option>
                   </select>
                 </div>
+
+                {v1ComputeCanceledMsg && (
+                  <div
+                    role="status"
+                    data-testid="v1-compute-canceled-banner"
+                    className="rounded-lg border border-[#087F5B]/35 bg-[#DDF5EC]/75 px-2.5 py-1.5 text-[10.5px] font-semibold text-[#064E3B] flex items-start justify-between gap-2"
+                  >
+                    <span>{v1ComputeCanceledMsg}</span>
+                    <button
+                      type="button"
+                      onClick={() => setV1ComputeCanceledMsg(null)}
+                      aria-label="Đóng thông báo hủy"
+                      className="text-[#087F5B] hover:text-[#064E3B] font-bold leading-none cursor-pointer shrink-0"
+                    >
+                      ×
+                    </button>
+                  </div>
+                )}
 
                 {v1PlanState?.trueShapeInterlockMeta?.active && (() => {
                   const meta = v1PlanState.trueShapeInterlockMeta;

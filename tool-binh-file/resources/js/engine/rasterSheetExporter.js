@@ -7,6 +7,9 @@
  * - Uses a pure-JS store-mode ZIP builder with IEEE CRC32 for multi-page downloads
  */
 
+import 'data:text/javascript,globalThis.DOMMatrix??=class{constructor(){this.a=1;this.b=0;this.c=0;this.d=1;this.e=0;this.f=0;}};';
+import * as pdfjsLib from 'pdfjs-dist';
+
 export const RASTER_DPI_OPTIONS = [150, 300, 600];
 
 const MM_PER_INCH = 25.4;
@@ -263,7 +266,6 @@ export async function exportPdfBytesAsRaster({
   const safeBaseName = sanitizeBaseName(baseName);
   const scale = safeDpi / PT_PER_INCH;
 
-  const pdfjsLib = await import('pdfjs-dist');
   if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
     pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.mjs';
   }

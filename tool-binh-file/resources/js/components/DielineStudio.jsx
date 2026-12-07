@@ -4,8 +4,25 @@ import { DIELINE_TEMPLATES, generateDieline, exportDielineSvg } from '../engine/
 import { exportDielinePdf, exportImposedDielinePdf } from '../engine/dielinePdfExporter';
 import { PAPER_SIZES, solveDutchCut, solveSimpleGrid } from '../engine/impositionEngine';
 import { useDragPan } from '../hooks/useDragPan';
-import Box3DViewer, { PAPER_MATERIALS, FINISH_MODES } from './Box3DViewer';
 import { PkIcon } from './PrintKitUI';
+
+const Box3DViewer = React.lazy(() => import('./Box3DViewer'));
+
+export const PAPER_MATERIALS = {
+  ivory: { name: 'Ivory Trắng (300gsm)', outer: 0xf8fafc, inner: 0xe2e8f0, edge: 0xe2e8f0, roughness: 0.55 },
+  bristol: { name: 'Bristol Mịn (350gsm)', outer: 0xffffff, inner: 0xf1f5f9, edge: 0xe2e8f0, roughness: 0.45 },
+  duplex: { name: 'Duplex Trắng/Xám', outer: 0xf8fafc, inner: 0x94a3b8, edge: 0x94a3b8, roughness: 0.65 },
+  kraft: { name: 'Kraft Nâu (320gsm)', outer: 0xc29b6e, inner: 0xa67c52, edge: 0x8b6239, roughness: 0.85 },
+  matteBlack: { name: 'Đen Nhám Cao Cấp', outer: 0x1e293b, inner: 0x0f172a, edge: 0x1e293b, roughness: 0.75 },
+};
+
+export const FINISH_MODES = {
+  standard: { name: 'Giấy tự nhiên', roughnessMul: 1.0, metalness: 0.02 },
+  matte: { name: 'Cán mờ (Matte)', roughnessMul: 1.15, metalness: 0.01 },
+  gloss: { name: 'Cán bóng (Gloss)', roughnessMul: 0.25, metalness: 0.1 },
+  foilGold: { name: 'Ép kim Vàng (Foil)', roughnessMul: 0.22, metalness: 0.72, tint: 0xfbbf24 },
+  foilSilver: { name: 'Ép kim Bạc (Foil)', roughnessMul: 0.2, metalness: 0.78, tint: 0xe2e8f0 },
+};
 
 const PANEL_VI_LABELS = {
   back: 'Mặt sau',
@@ -657,7 +674,7 @@ export default function DielineStudio({
                       key={k}
                       onClick={() => setCameraPreset(k)}
                       className={`px-2 py-0.5 rounded-full cursor-pointer ${
-                        cameraPreset === k ? 'bg-[#146C53] text-white' : 'text-slate-600 hover:bg-slate-100'
+                        cameraPreset === k ? 'bg-[#087F5B] text-white' : 'text-slate-600 hover:bg-slate-100'
                       }`}
                     >
                       {label}
@@ -667,7 +684,7 @@ export default function DielineStudio({
                   <button
                     onClick={() => setAutoRotate((v) => !v)}
                     className={`px-2 py-0.5 rounded-full cursor-pointer ${
-                      autoRotate ? 'bg-[#E6F4EF] text-[#146C53]' : 'text-slate-500'
+                      autoRotate ? 'bg-[#E6F4EF] text-[#087F5B]' : 'text-slate-500'
                     }`}
                   >
                     Tự xoay
@@ -706,27 +723,29 @@ export default function DielineStudio({
                 </div>
               </div>
 
-              <Box3DViewer
-                ref={box3DRef}
-                dieline={dieline}
-                foldProgress={foldProgress}
-                materialKey={materialKey}
-                finishMode={finishMode}
-                artworkDataUrl={artworkDataUrl}
-                innerArtworkDataUrl={innerArtworkDataUrl}
-                cameraPreset={cameraPreset}
-                autoRotate={autoRotate}
-                showEdges={showEdges3D}
-                showLabels3D={showLabels3D}
-                hoveredPanelId={hoveredPanelId}
-                onHoverPanel={setHoveredPanelId}
-              />
+              <React.Suspense fallback={<div className="flex items-center justify-center h-full text-xs text-slate-500">Đang tải mô hình 3D...</div>}>
+                <Box3DViewer
+                  ref={box3DRef}
+                  dieline={dieline}
+                  foldProgress={foldProgress}
+                  materialKey={materialKey}
+                  finishMode={finishMode}
+                  artworkDataUrl={artworkDataUrl}
+                  innerArtworkDataUrl={innerArtworkDataUrl}
+                  cameraPreset={cameraPreset}
+                  autoRotate={autoRotate}
+                  showEdges={showEdges3D}
+                  showLabels3D={showLabels3D}
+                  hoveredPanelId={hoveredPanelId}
+                  onHoverPanel={setHoveredPanelId}
+                />
+              </React.Suspense>
 
               {/* Floating Bottom Pill (Fold Playback) */}
               <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 bg-white/95 backdrop-blur border border-slate-200 rounded-full px-4 py-1.5 flex items-center gap-3 shadow-md max-w-[95%]">
                 <button
                   onClick={() => setIsAnimating((v) => !v)}
-                  className="px-3 py-1 rounded-full bg-[#146C53] text-white text-xs font-bold cursor-pointer shrink-0"
+                  className="px-3 py-1 rounded-full bg-[#087F5B] text-white text-xs font-bold cursor-pointer shrink-0"
                 >
                   {isAnimating ? '⏸ Dừng' : '▶ Chạy'}
                 </button>
@@ -749,9 +768,9 @@ export default function DielineStudio({
                     setIsAnimating(false);
                     setFoldProgress(parseFloat(e.target.value));
                   }}
-                  className="w-32 sm:w-44 accent-[#146C53] cursor-pointer"
+                  className="w-32 sm:w-44 accent-[#087F5B] cursor-pointer"
                 />
-                <span className="text-xs font-mono font-bold text-[#146C53] min-w-[38px] text-right">
+                <span className="text-xs font-mono font-bold text-[#087F5B] min-w-[38px] text-right">
                   {Math.round(foldProgress * 100)}%
                 </span>
               </div>
@@ -797,14 +816,14 @@ export default function DielineStudio({
                   />
                 </div>
                 <label className="flex items-center gap-1.5 text-slate-700 cursor-pointer">
-                  <input type="checkbox" className="accent-[#146C53]" checked={imposeDutchCut} onChange={(e) => setImposeDutchCut(e.target.checked)} />
+                  <input type="checkbox" className="accent-[#087F5B]" checked={imposeDutchCut} onChange={(e) => setImposeDutchCut(e.target.checked)} />
                   Trộn 0°+90°
                 </label>
                 <label className="flex items-center gap-1.5 text-slate-700 cursor-pointer">
-                  <input type="checkbox" className="accent-[#146C53]" checked={imposeFlip180} onChange={(e) => setImposeFlip180(e.target.checked)} />
+                  <input type="checkbox" className="accent-[#087F5B]" checked={imposeFlip180} onChange={(e) => setImposeFlip180(e.target.checked)} />
                   Đối đầu 180°
                 </label>
-                <span className="ml-auto px-2.5 py-1 rounded-full bg-[#E6F4EF] text-[#146C53] font-mono font-bold">
+                <span className="ml-auto px-2.5 py-1 rounded-full bg-[#E6F4EF] text-[#087F5B] font-mono font-bold">
                   {dielineSheetPlan.count} khuôn/tờ · {dielineSheetPlan.utilPct}%
                 </span>
               </div>
@@ -930,7 +949,7 @@ export default function DielineStudio({
           <div className="rounded-xl border border-slate-200 bg-[#FAFBF9] p-3">
             <div className="flex items-center justify-between mb-1">
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">MẪU ĐANG CHỌN</span>
-              <span className="px-1.5 py-0.5 rounded bg-[#E6F4EF] text-[#146C53] text-[10px] font-mono font-bold">
+              <span className="px-1.5 py-0.5 rounded bg-[#E6F4EF] text-[#087F5B] text-[10px] font-mono font-bold">
                 {tpl.code}
               </span>
             </div>
@@ -941,7 +960,7 @@ export default function DielineStudio({
               </div>
               <button
                 onClick={onOpenLibrary}
-                className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:border-[#146C53] text-xs font-semibold text-[#146C53] cursor-pointer shrink-0"
+                className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:border-[#087F5B] text-xs font-semibold text-[#087F5B] cursor-pointer shrink-0"
               >
                 Đổi
               </button>
@@ -973,7 +992,7 @@ export default function DielineStudio({
                     key={k}
                     onClick={() => setDimensionMode(k)}
                     className={`px-2 py-0.5 rounded cursor-pointer ${
-                      dimensionMode === k ? 'bg-white text-[#146C53] shadow-xs font-bold' : 'text-slate-500'
+                      dimensionMode === k ? 'bg-white text-[#087F5B] shadow-xs font-bold' : 'text-slate-500'
                     }`}
                   >
                     {label}
@@ -994,7 +1013,7 @@ export default function DielineStudio({
                     min="10"
                     value={params[key]}
                     onChange={(e) => updateParam(key, e.target.value)}
-                    className="bg-white border border-slate-200 focus:border-[#146C53] rounded-lg px-2 py-1 text-xs font-mono font-semibold"
+                    className="bg-white border border-slate-200 focus:border-[#087F5B] rounded-lg px-2 py-1 text-xs font-mono font-semibold"
                   />
                 </div>
               ))}
@@ -1122,7 +1141,7 @@ export default function DielineStudio({
             </div>
             <div className="py-1.5 flex justify-between gap-2">
               <span className="text-slate-500">Xếp tờ ({sheetStats.sheetLabel})</span>
-              <span className="font-mono font-bold text-[#146C53]">{sheetStats.count} khuôn/tờ</span>
+              <span className="font-mono font-bold text-[#087F5B]">{sheetStats.count} khuôn/tờ</span>
             </div>
             <div className="py-1.5 flex justify-between gap-2">
               <span className="text-slate-500">Hao phí tờ</span>
@@ -1135,7 +1154,7 @@ export default function DielineStudio({
           <button
             onClick={handleExportPdf}
             disabled={exporting}
-            className="w-full py-2.5 rounded-xl bg-[#146C53] hover:bg-[#0f5440] text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
+            className="w-full py-2.5 rounded-xl bg-[#087F5B] hover:bg-[#0f5440] text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
           >
             {exporting
               ? 'Đang xuất PDF...'
@@ -1145,7 +1164,7 @@ export default function DielineStudio({
           </button>
           <button
             onClick={handleExportSvg}
-            className="w-full py-2 rounded-xl bg-[#E6F4EF] hover:bg-[#d5ece4] text-[#146C53] text-xs font-bold transition-colors cursor-pointer"
+            className="w-full py-2 rounded-xl bg-[#E6F4EF] hover:bg-[#d5ece4] text-[#087F5B] text-xs font-bold transition-colors cursor-pointer"
           >
             🧩 Xuất SVG Vector (AI / Corel)
           </button>

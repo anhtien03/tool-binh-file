@@ -6,6 +6,7 @@ export default function OptimizationProgressCard({
   subtitle = 'Hệ thống đang thử nhiều cách xếp để tiết kiệm giấy nhất – vui lòng chờ giây lát.',
   percent = 0,
   onCancel = null,
+  cancelLabel = 'Hủy',
   floating = true,
   className = '',
 }) {
@@ -41,10 +42,11 @@ export default function OptimizationProgressCard({
           {typeof onCancel === 'function' && (
             <button
               type="button"
+              data-testid="cancel-optimization-btn"
               onClick={onCancel}
-              className="px-2 py-0.5 rounded-md bg-white hover:bg-blue-100 border border-blue-200 text-[10.5px] font-bold text-blue-800 transition-colors cursor-pointer"
+              className="px-2.5 py-0.5 rounded-md bg-white hover:bg-[#DDF5EC] border border-slate-300 hover:border-[#087F5B] text-[10.5px] font-bold text-slate-700 hover:text-[#087F5B] shadow-2xs transition-colors cursor-pointer"
             >
-              Hủy
+              {cancelLabel}
             </button>
           )}
         </div>

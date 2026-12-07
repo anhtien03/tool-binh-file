@@ -49,7 +49,13 @@ import {
   formatVietnameseYieldSummary,
 } from './smartImpositionPlanner.js';
 import { computeParametricMarkLayout, SAFE_ZONE_CORNER_STYLES } from './parametricMarkGeometry.js';
-import { packTrueShapeInterlock } from './trueShapeInterlockPacker.js';
+import {
+  runTrueShapeInterlockAsync,
+  createComputeAbortError,
+  isComputeAbortError,
+} from './workerComputeClient.js';
+
+export { isComputeAbortError };
 
 const EXTRA_V1_PAPER_SIZES = {
   D320x330: { width: 320, height: 330 },
@@ -1121,7 +1127,7 @@ function computeSourceBatchKey(payloadPages, baseName) {
  */
 export async function buildV1StickerTabPlan({
   v1Payload,
-  config,
+  config = {},
   bleedPolicy = 'strict',
   bleedOverlapConfirmed = false,
   bleedOverlapJustification = null,
@@ -1133,6 +1139,16 @@ export async function buildV1StickerTabPlan({
   resourceStore = null,
   pipelineCache = null,
 } = {}) {
+  const abortSignal = config?.abortSignal || null;
+  const onComputeProgress =
+    typeof config?.onComputeProgress === 'function' ? config.onComputeProgress : null;
+  const customWorkerFactory =
+    typeof config?.workerFactory === 'function' ? config.workerFactory : null;
+
+  if (abortSignal?.aborted) {
+    throw createComputeAbortError();
+  }
+
   const payloadPages = normalizePayloadPages(v1Payload);
   if (payloadPages.length === 0) {
     return {
@@ -1278,6 +1294,9 @@ export async function buildV1StickerTabPlan({
     let maxBleedOutset = 0;
 
     for (let pIdx = 0; pIdx < payloadPages.length; pIdx++) {
+      if (abortSignal?.aborted) {
+        throw createComputeAbortError();
+      }
       const pg = payloadPages[pIdx];
       const selectedContours = pg.contoursMm || [];
       if (selectedContours.length === 0) continue;
@@ -1334,6 +1353,9 @@ export async function buildV1StickerTabPlan({
       });
     }
 
+    if (abortSignal?.aborted) {
+      throw createComputeAbortError();
+    }
     jobSetEntry = {
       pageEntries,
       resourceStore: store,
@@ -1462,19 +1484,30 @@ export async function buildV1StickerTabPlan({
       left: Math.max(0, Number(config.marginLeft ?? 6)),
     };
 
-    const interlockRes = packTrueShapeInterlock({
-      contourMm: baseJob0.productionGeometry.cutTargetMm,
-      bleedContourMm: baseJob0.productionGeometry.bleedTargetMm,
-      targetSizeMm: baseJob0.order.targetSizeMm,
-      sheetWidthMm,
-      sheetHeightMm,
-      cutGapMm,
-      bleedOutsetMm: entry0.effectiveBleedMm,
-      safePolygonMm: resolvedSafePolygonMm,
-      marginsMm: rawInterlockMarginsMm,
-      quietZoneRectsMm: interlockQuietZoneRectsMm,
-      allowSameJobBleedOverlap: true,
-    });
+    const interlockRes = await runTrueShapeInterlockAsync(
+      {
+        contourMm: baseJob0.productionGeometry.cutTargetMm,
+        bleedContourMm: baseJob0.productionGeometry.bleedTargetMm,
+        targetSizeMm: baseJob0.order.targetSizeMm,
+        sheetWidthMm,
+        sheetHeightMm,
+        cutGapMm,
+        bleedOutsetMm: entry0.effectiveBleedMm,
+        safePolygonMm: resolvedSafePolygonMm,
+        marginsMm: rawInterlockMarginsMm,
+        quietZoneRectsMm: interlockQuietZoneRectsMm,
+        allowSameJobBleedOverlap: true,
+      },
+      {
+        signal: abortSignal,
+        onProgress: onComputeProgress,
+        ...(customWorkerFactory ? { workerFactory: customWorkerFactory } : {}),
+      }
+    );
+
+    if (abortSignal?.aborted) {
+      throw createComputeAbortError();
+    }
 
     if (interlockRes && interlockRes.count >= 1) {
       const rawPageRun = runCountByPage?.[entry0.pageNum];
@@ -1926,6 +1959,10 @@ export async function buildV1StickerTabPlan({
     orientationDotStyle: resolvedOrientationDotStyle,
     customSlugText,
   };
+
+  if (abortSignal?.aborted) {
+    throw createComputeAbortError();
+  }
 
   const checkpoint = await createCheckpointKBatch({
     jobs: allJobs,
