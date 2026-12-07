@@ -10,9 +10,20 @@
  *   5. Design   — Embedded print artwork page aligned to 0.000mm with CutLine & Bleed
  */
 
-import { PDFDocument, PDFName, PDFString, PDFArray, PDFDict, PDFRawStream, PDFNumber } from 'pdf-lib';
+import { PDFDocument, PDFName, PDFString, PDFHexString, PDFArray, PDFDict, PDFRawStream, PDFNumber } from 'pdf-lib';
 import { transformContourByRigidMatrixMm } from './cutVectorExporter.js';
 import { LAYER_ROLES, MARK_COLOR_MODES } from './machineCompatibilityProfiles.js';
+
+export const LAYER_SCHEMES = Object.freeze({
+  DEFAULT: 'default',
+  GRAPHTEC_VN: 'graphtec_vn',
+  AVITECH_VN: 'avitech_vn',
+});
+
+function encodePdfText(value) {
+  const text = String(value ?? '');
+  return /[^\x00-\x7F]/.test(text) ? PDFHexString.fromText(text) : PDFString.of(text);
+}
 
 const MM_TO_PT = 72 / 25.4;
 
@@ -52,11 +63,12 @@ export function ensureSpotCutContourColorSpace(doc, page, spotName = 'CutContour
   return 'CS_CutContour';
 }
 
-function registerOcgLayers(doc, page, layerNames, offLayerNames = []) {
+export function registerOcgLayers(doc, page, layerNames, offLayerNames = [], lockedLayerNames = []) {
   const ctx = doc.context;
   const ocgRefs = [];
   const tagByName = {};
   const offSet = new Set(offLayerNames || []);
+  const lockedSet = new Set(lockedLayerNames || []);
 
   const res = page.node.Resources();
   let props = res.lookup(PDFName.of('Properties'));
@@ -69,9 +81,10 @@ function registerOcgLayers(doc, page, layerNames, offLayerNames = []) {
     const name = layerNames[i];
     const tag = `OC_${i}`;
     const isOff = offSet.has(name);
+    const isLocked = lockedSet.has(name);
     const ocgDictObj = {
       Type: PDFName.of('OCG'),
-      Name: PDFString.of(name),
+      Name: encodePdfText(name),
     };
     if (isOff) {
       ocgDictObj.Usage = ctx.obj({
@@ -81,7 +94,7 @@ function registerOcgLayers(doc, page, layerNames, offLayerNames = []) {
     }
     const ocgDict = ctx.obj(ocgDictObj);
     const ocgRef = ctx.register(ocgDict);
-    ocgRefs.push({ name, ref: ocgRef, isOff });
+    ocgRefs.push({ name, ref: ocgRef, isOff, isLocked });
     props.set(PDFName.of(tag), ocgRef);
     tagByName[name] = tag;
   }
@@ -90,6 +103,7 @@ function registerOcgLayers(doc, page, layerNames, offLayerNames = []) {
   const orderArr = PDFArray.withContext(ctx);
   const onArr = PDFArray.withContext(ctx);
   const offArr = PDFArray.withContext(ctx);
+  const lockedArr = PDFArray.withContext(ctx);
   for (const item of ocgRefs) {
     ocgsArr.push(item.ref);
     orderArr.push(item.ref);
@@ -97,6 +111,9 @@ function registerOcgLayers(doc, page, layerNames, offLayerNames = []) {
       offArr.push(item.ref);
     } else {
       onArr.push(item.ref);
+    }
+    if (item.isLocked) {
+      lockedArr.push(item.ref);
     }
   }
 
@@ -108,6 +125,9 @@ function registerOcgLayers(doc, page, layerNames, offLayerNames = []) {
   };
   if (offArr.size() > 0) {
     defaultConfigObj.OFF = offArr;
+  }
+  if (lockedArr.size() > 0) {
+    defaultConfigObj.Locked = lockedArr;
   }
   const defaultConfig = ctx.obj(defaultConfigObj);
 
@@ -300,9 +320,216 @@ function appendRawContentStream(doc, page, streamStr) {
   }
 }
 
+function resolveLayerSchemeConfig({
+  layerScheme,
+  exportMode,
+  includeBleedOutline,
+  includeVungInLayer,
+  safePolygonMm,
+}) {
+  const hasValidSafePolygon = Array.isArray(safePolygonMm) && safePolygonMm.length >= 3;
+
+  if (layerScheme === LAYER_SCHEMES.GRAPHTEC_VN) {
+    const saInfoName = 'SA info 0 0';
+    const regMarkName = 'SA regmark';
+    const cutLineName = 'Khuon Be';
+    const designName = 'Noi dung';
+    const vungInName = 'Vung In';
+
+    if (exportMode === 'cut_only') {
+      return {
+        saInfoName,
+        regMarkName,
+        cutLineName,
+        creaseName: null,
+        bleedName: null,
+        designName: null,
+        vungInName: null,
+        includeSaInfo: true,
+        includeCutLine: true,
+        includeCrease: false,
+        includeBleed: false,
+        includeDesign: false,
+        hasVungIn: false,
+        layerNames: [saInfoName, regMarkName, cutLineName],
+        offLayerNames: [],
+        lockedLayerNames: [saInfoName, regMarkName],
+      };
+    }
+
+    if (exportMode === 'print_only') {
+      return {
+        saInfoName,
+        regMarkName,
+        cutLineName: null,
+        creaseName: null,
+        bleedName: null,
+        designName,
+        vungInName: null,
+        includeSaInfo: true,
+        includeCutLine: false,
+        includeCrease: false,
+        includeBleed: false,
+        includeDesign: true,
+        hasVungIn: false,
+        layerNames: [saInfoName, regMarkName, designName],
+        offLayerNames: [],
+        lockedLayerNames: [saInfoName, regMarkName],
+      };
+    }
+
+    // 'full' or 'print_layered_pdf'
+    const hasVungIn = hasValidSafePolygon && includeVungInLayer !== false;
+    const layerNames = [saInfoName, regMarkName, cutLineName, designName];
+    if (hasVungIn) layerNames.push(vungInName);
+
+    const offLayerNames = [];
+    if (exportMode === 'print_layered_pdf') offLayerNames.push(cutLineName);
+    if (hasVungIn) offLayerNames.push(vungInName);
+
+    const lockedLayerNames = [saInfoName, regMarkName];
+    if (hasVungIn) lockedLayerNames.push(vungInName);
+
+    return {
+      saInfoName,
+      regMarkName,
+      cutLineName,
+      creaseName: null,
+      bleedName: null,
+      designName,
+      vungInName: hasVungIn ? vungInName : null,
+      includeSaInfo: true,
+      includeCutLine: true,
+      includeCrease: false,
+      includeBleed: false,
+      includeDesign: true,
+      hasVungIn,
+      layerNames,
+      offLayerNames,
+      lockedLayerNames,
+    };
+  }
+
+  if (layerScheme === LAYER_SCHEMES.AVITECH_VN) {
+    const regMarkName = 'Bon';
+    const cutLineName = 'khuôn bế';
+    const designName = 'NỘI DUNG';
+
+    if (exportMode === 'cut_only') {
+      return {
+        saInfoName: null,
+        regMarkName,
+        cutLineName,
+        creaseName: null,
+        bleedName: null,
+        designName: null,
+        vungInName: null,
+        includeSaInfo: false,
+        includeCutLine: true,
+        includeCrease: false,
+        includeBleed: false,
+        includeDesign: false,
+        hasVungIn: false,
+        layerNames: [regMarkName, cutLineName],
+        offLayerNames: [],
+        lockedLayerNames: [regMarkName],
+      };
+    }
+
+    if (exportMode === 'print_only') {
+      return {
+        saInfoName: null,
+        regMarkName,
+        cutLineName: null,
+        creaseName: null,
+        bleedName: null,
+        designName,
+        vungInName: null,
+        includeSaInfo: false,
+        includeCutLine: false,
+        includeCrease: false,
+        includeBleed: false,
+        includeDesign: true,
+        hasVungIn: false,
+        layerNames: [regMarkName, designName],
+        offLayerNames: [],
+        lockedLayerNames: [regMarkName],
+      };
+    }
+
+    // 'full' or 'print_layered_pdf'
+    const layerNames = [regMarkName, cutLineName, designName];
+    const offLayerNames = exportMode === 'print_layered_pdf' ? [cutLineName] : [];
+    const lockedLayerNames = [regMarkName];
+
+    return {
+      saInfoName: null,
+      regMarkName,
+      cutLineName,
+      creaseName: null,
+      bleedName: null,
+      designName,
+      vungInName: null,
+      includeSaInfo: false,
+      includeCutLine: true,
+      includeCrease: false,
+      includeBleed: false,
+      includeDesign: true,
+      hasVungIn: false,
+      layerNames,
+      offLayerNames,
+      lockedLayerNames,
+    };
+  }
+
+  // 'default' scheme (100% backward compatible)
+  const isFullLike = exportMode === 'full' || exportMode === 'print_layered_pdf';
+  const includeDesign = isFullLike || exportMode === 'print_only';
+  const includeCutLine = isFullLike || exportMode === 'cut_only';
+  const includeCrease = isFullLike;
+  const includeBleed = isFullLike && Boolean(includeBleedOutline);
+  const hasVungIn = isFullLike && Boolean(includeVungInLayer) && hasValidSafePolygon;
+
+  const layerNames = [LAYER_ROLES.REGMARK];
+  if (includeCutLine) layerNames.push(LAYER_ROLES.CUTLINE);
+  if (includeCrease) layerNames.push(LAYER_ROLES.CREASE);
+  if (includeBleed) layerNames.push(LAYER_ROLES.BLEED);
+  if (includeDesign) layerNames.push(LAYER_ROLES.DESIGN);
+  if (hasVungIn) layerNames.push('Vung In');
+
+  const offLayerNames = [];
+  if (exportMode === 'print_layered_pdf' && includeCutLine) {
+    offLayerNames.push(LAYER_ROLES.CUTLINE);
+  }
+  if (hasVungIn) {
+    offLayerNames.push('Vung In');
+  }
+
+  return {
+    saInfoName: null,
+    regMarkName: LAYER_ROLES.REGMARK,
+    cutLineName: includeCutLine ? LAYER_ROLES.CUTLINE : null,
+    creaseName: includeCrease ? LAYER_ROLES.CREASE : null,
+    bleedName: includeBleed ? LAYER_ROLES.BLEED : null,
+    designName: includeDesign ? LAYER_ROLES.DESIGN : null,
+    vungInName: hasVungIn ? 'Vung In' : null,
+    includeSaInfo: false,
+    includeCutLine,
+    includeCrease,
+    includeBleed,
+    includeDesign,
+    hasVungIn,
+    layerNames,
+    offLayerNames,
+    lockedLayerNames: [],
+  };
+}
+
 /**
- * Export per-page layered `.ai` files (PDF-compatible with Illustrator OCG layers):
- *   RegMark | CutLine (Spot CutContour) | Crease | Bleed | Design
+ * Export per-page layered `.ai` / `.pdf` files (PDF-compatible with Illustrator OCG layers):
+ *   - `layerScheme = 'default'`: RegMark | CutLine | Crease | Bleed | Design | Vung In
+ *   - `layerScheme = 'graphtec_vn'`: SA info 0 0 | SA regmark | Khuon Be | Noi dung | Vung In
+ *   - `layerScheme = 'avitech_vn'`: Bon | khuôn bế | NỘI DUNG (UTF-16BE Vietnamese OCG names)
  */
 export async function exportLayeredAiFiles({
   v1PlanState,
@@ -318,8 +545,9 @@ export async function exportLayeredAiFiles({
   markColorMode = MARK_COLOR_MODES.STANDARD_K100,
   straightGridCutlines = null,
   safePolygonMm = null,
-  includeVungInLayer = false,
+  includeVungInLayer,
   exportMode = 'full',
+  layerScheme = 'default',
 } = {}) {
   const imp = v1PlanState?.checkpoint?.batchPlan?.impositionPlan;
   const jobs = v1PlanState?.jobs || [];
@@ -327,17 +555,44 @@ export async function exportLayeredAiFiles({
     throw new Error('Không có kế hoạch V1/H.2 hợp lệ để xuất file AI phân lớp.');
   }
 
+  const resolvedLayerScheme =
+    layerScheme === LAYER_SCHEMES.GRAPHTEC_VN || layerScheme === LAYER_SCHEMES.AVITECH_VN
+      ? layerScheme
+      : LAYER_SCHEMES.DEFAULT;
+
   const resolvedExportMode =
-    exportMode === 'print_only' || exportMode === 'cut_only' ? exportMode : 'full';
-  const includeDesign = resolvedExportMode === 'full' || resolvedExportMode === 'print_only';
-  const includeCutLine = resolvedExportMode === 'full' || resolvedExportMode === 'cut_only';
-  const includeCrease = resolvedExportMode === 'full';
-  const includeBleed = resolvedExportMode === 'full' && Boolean(includeBleedOutline);
-  const hasVungIn =
-    resolvedExportMode === 'full' &&
-    Boolean(includeVungInLayer) &&
-    Array.isArray(safePolygonMm) &&
-    safePolygonMm.length >= 3;
+    exportMode === 'print_only' ||
+    exportMode === 'cut_only' ||
+    exportMode === 'print_layered_pdf'
+      ? exportMode
+      : 'full';
+
+  const schemeCfg = resolveLayerSchemeConfig({
+    layerScheme: resolvedLayerScheme,
+    exportMode: resolvedExportMode,
+    includeBleedOutline,
+    includeVungInLayer,
+    safePolygonMm,
+  });
+
+  const {
+    saInfoName,
+    regMarkName,
+    cutLineName,
+    creaseName,
+    bleedName,
+    designName,
+    vungInName,
+    includeSaInfo,
+    includeCutLine,
+    includeCrease,
+    includeBleed,
+    includeDesign,
+    hasVungIn,
+    layerNames,
+    offLayerNames,
+    lockedLayerNames,
+  } = schemeCfg;
 
   const resolvedOrientationDotsCount =
     orientationDotsCount != null
@@ -350,7 +605,9 @@ export async function exportLayeredAiFiles({
             ? Math.max(0, Math.floor(orientationDots))
             : orientationDots
               ? 2
-              : 0;
+              : resolvedLayerScheme === LAYER_SCHEMES.AVITECH_VN
+                ? 2
+                : 0;
 
   const jobMap = new Map(jobs.map((j) => [j.jobId, j]));
   const safeBase = (baseFileName || 'tem').replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_\-. ]+/g, '_');
@@ -369,45 +626,47 @@ export async function exportLayeredAiFiles({
     const page = aiDoc.addPage([wPt, hPt]);
     page.setCropBox(0, 0, wPt, hPt);
 
-    const layerNames = [LAYER_ROLES.REGMARK];
-    if (includeCutLine) layerNames.push(LAYER_ROLES.CUTLINE);
-    if (includeCrease) layerNames.push(LAYER_ROLES.CREASE);
-    if (includeBleed) layerNames.push(LAYER_ROLES.BLEED);
-    if (includeDesign) layerNames.push(LAYER_ROLES.DESIGN);
-    if (hasVungIn) layerNames.push('Vung In');
-
-    const offLayerNames = hasVungIn ? ['Vung In'] : [];
-    const tagByName = registerOcgLayers(aiDoc, page, layerNames, offLayerNames);
+    const tagByName = registerOcgLayers(aiDoc, page, layerNames, offLayerNames, lockedLayerNames);
     const spotCsTag =
       includeCutLine && requireSpotCutContour
         ? ensureSpotCutContourColorSpace(aiDoc, page, spotColorName)
         : null;
 
     // 1. Design Layer (bottom-most artwork from PRINT.pdf embedded at 0,0 -> 0.000mm registration)
-    if (includeDesign && printSrcDoc && sIdx < printSrcDoc.getPageCount()) {
-      const [embeddedPrint] = await aiDoc.embedPages([printSrcDoc.getPage(sIdx)]);
-      const xObjName = 'XObj_DesignPage';
-      const res = page.node.Resources();
-      let xObjDict = res.lookup(PDFName.of('XObject'));
-      if (!xObjDict) {
-        xObjDict = aiDoc.context.obj({});
-        res.set(PDFName.of('XObject'), xObjDict);
+    if (includeDesign && designName) {
+      if (printSrcDoc && sIdx < printSrcDoc.getPageCount()) {
+        const [embeddedPrint] = await aiDoc.embedPages([printSrcDoc.getPage(sIdx)]);
+        const xObjName = 'XObj_DesignPage';
+        const res = page.node.Resources();
+        let xObjDict = res.lookup(PDFName.of('XObject'));
+        if (!xObjDict) {
+          xObjDict = aiDoc.context.obj({});
+          res.set(PDFName.of('XObject'), xObjDict);
+        }
+        xObjDict.set(PDFName.of(xObjName), embeddedPrint.ref);
+        const designOps = [
+          `/OC /${tagByName[designName]} BDC`,
+          'q',
+          `/${xObjName} Do`,
+          'Q',
+          'EMC',
+        ].join('\n');
+        appendRawContentStream(aiDoc, page, designOps);
+      } else if (resolvedLayerScheme !== LAYER_SCHEMES.DEFAULT) {
+        const emptyDesignOps = [
+          `/OC /${tagByName[designName]} BDC`,
+          'q',
+          'Q',
+          'EMC',
+        ].join('\n');
+        appendRawContentStream(aiDoc, page, emptyDesignOps);
       }
-      xObjDict.set(PDFName.of(xObjName), embeddedPrint.ref);
-      const designOps = [
-        `/OC /${tagByName[LAYER_ROLES.DESIGN]} BDC`,
-        'q',
-        `/${xObjName} Do`,
-        'Q',
-        'EMC',
-      ].join('\n');
-      appendRawContentStream(aiDoc, page, designOps);
     }
 
-    // 2. Optional Bleed Outline Layer (OFF by default so cutter software never mistakes it for a cut path)
-    if (includeBleed) {
+    // 2. Optional Bleed Outline Layer
+    if (includeBleed && bleedName) {
       const bleedOps = [
-        `/OC /${tagByName[LAYER_ROLES.BLEED]} BDC`,
+        `/OC /${tagByName[bleedName]} BDC`,
         'q',
         '1 0 0 0 K',
         '0.35 w',
@@ -426,9 +685,9 @@ export async function exportLayeredAiFiles({
     }
 
     // 3. Crease Layer (clean empty layer ready for creasing tools if needed)
-    if (includeCrease) {
+    if (includeCrease && creaseName) {
       const creaseOps = [
-        `/OC /${tagByName[LAYER_ROLES.CREASE]} BDC`,
+        `/OC /${tagByName[creaseName]} BDC`,
         'q',
         '0 0.5 1 0 K',
         '0.5 w',
@@ -439,9 +698,9 @@ export async function exportLayeredAiFiles({
     }
 
     // 4. CutLine Layer (exact original Bézier CUT or 1-dao straight grid cutlines, stroke-only, 0 fill, Spot Color CutContour)
-    if (includeCutLine) {
+    if (includeCutLine && cutLineName) {
       const cutOps = [
-        `/OC /${tagByName[LAYER_ROLES.CUTLINE]} BDC`,
+        `/OC /${tagByName[cutLineName]} BDC`,
         'q',
         spotCsTag ? `/${spotCsTag} CS\n1 SCN` : '0 1 0 0 K',
         '0.25 w',
@@ -481,9 +740,9 @@ export async function exportLayeredAiFiles({
     }
 
     // 4.5. Optional non-printing Vung In safe-zone guide layer (OFF by default in /D)
-    if (hasVungIn) {
+    if (hasVungIn && vungInName) {
       const polyOps = [
-        `/OC /${tagByName['Vung In']} BDC`,
+        `/OC /${tagByName[vungInName]} BDC`,
         'q',
         '0 1 0 0 K',
         '0.35 w',
@@ -516,25 +775,45 @@ export async function exportLayeredAiFiles({
       markColorMode: resolvedColorMode,
     });
     const regOps = [
-      `/OC /${tagByName[LAYER_ROLES.REGMARK]} BDC`,
+      `/OC /${tagByName[regMarkName]} BDC`,
       markBody,
       'EMC',
     ].join('\n');
     appendRawContentStream(aiDoc, page, regOps);
 
-    const modePrefix =
-      resolvedExportMode === 'cut_only'
-        ? 'PrintKitV1_CutOnly'
-        : resolvedExportMode === 'print_only'
-          ? 'PrintKitV1_PrintOnly'
-          : 'PrintKitV1_KhuonBe';
+    // 6. Optional Graphtec SA info 0 0 locked metadata layer
+    if (includeSaInfo && saInfoName) {
+      const saInfoOps = [
+        `/OC /${tagByName[saInfoName]} BDC`,
+        'q',
+        'Q',
+        'EMC',
+      ].join('\n');
+      appendRawContentStream(aiDoc, page, saInfoOps);
+    }
+
+    let fileName;
+    if (resolvedExportMode === 'print_layered_pdf') {
+      fileName = `File_In_${safeBase}_TRANG_${sIdx + 1}.pdf`;
+    } else {
+      const modePrefix =
+        resolvedExportMode === 'cut_only'
+          ? 'PrintKitV1_CutOnly'
+          : resolvedExportMode === 'print_only'
+            ? 'PrintKitV1_PrintOnly'
+            : 'PrintKitV1_KhuonBe';
+      fileName = `${modePrefix}_${safeBase}_TRANG_${sIdx + 1}.ai`;
+    }
 
     const bytes = await aiDoc.save({ useObjectStreams: false });
     aiFiles.push({
       pageNumber: sIdx + 1,
-      fileName: `${modePrefix}_${safeBase}_TRANG_${sIdx + 1}.ai`,
+      fileName,
       bytes,
       layers: layerNames,
+      offLayers: offLayerNames,
+      lockedLayers: lockedLayerNames,
+      layerScheme: resolvedLayerScheme,
       exportMode: resolvedExportMode,
       hasSpotCutContour: Boolean(spotCsTag),
       hasVungInLayer: hasVungIn,
@@ -544,4 +823,73 @@ export async function exportLayeredAiFiles({
   }
 
   return aiFiles;
+}
+
+/**
+ * SOP 1-Click Pair Exporter ("Xuất Cặp File Chuẩn Xưởng"):
+ *   - `printFiles`: `.pdf` preserving layers with cut layer (`Khuon Be` / `khuôn bế`) & `Vung In` turned `/OFF`
+ *   - `cutFiles`: `.ai` deleting artwork (`Noi dung` / `NỘI DUNG`) & `Vung In`, turning cut layer ON with Spot `CutContour`
+ */
+export async function exportSopPrintAndCutPair(opts = {}) {
+  const layerScheme =
+    opts.layerScheme === LAYER_SCHEMES.GRAPHTEC_VN || opts.layerScheme === LAYER_SCHEMES.AVITECH_VN
+      ? opts.layerScheme
+      : LAYER_SCHEMES.DEFAULT;
+
+  const machineTag =
+    layerScheme === LAYER_SCHEMES.GRAPHTEC_VN
+      ? 'Graphtec'
+      : layerScheme === LAYER_SCHEMES.AVITECH_VN
+        ? 'Avitech'
+        : 'KTS';
+
+  const safeBase = (opts.baseFileName || 'tem')
+    .replace(/\.[^.]+$/, '')
+    .replace(/[^a-zA-Z0-9_\-. ]+/g, '_');
+
+  const resolvedOpts = {
+    ...opts,
+    layerScheme,
+    pontType:
+      opts.pontType ||
+      (layerScheme === LAYER_SCHEMES.GRAPHTEC_VN ? 'graphtecType2' : 'graphtec'),
+    markStrokeMm:
+      opts.markStrokeMm ?? (layerScheme === LAYER_SCHEMES.AVITECH_VN ? 0.45 : 1.0),
+    orientationDotsCount:
+      opts.orientationDotsCount ?? (layerScheme === LAYER_SCHEMES.AVITECH_VN ? 2 : null),
+  };
+
+  const rawPrintFiles = await exportLayeredAiFiles({
+    ...resolvedOpts,
+    exportMode: 'print_layered_pdf',
+    includeVungInLayer: layerScheme === LAYER_SCHEMES.GRAPHTEC_VN,
+  });
+
+  const rawCutFiles = await exportLayeredAiFiles({
+    ...resolvedOpts,
+    exportMode: 'cut_only',
+    includeVungInLayer: false,
+  });
+
+  const printFiles = rawPrintFiles.map((f, idx) => {
+    const p = f.pageNumber ?? idx + 1;
+    return {
+      ...f,
+      fileName: `File_In_${machineTag}_${safeBase}_TRANG_${p}.pdf`,
+    };
+  });
+
+  const cutFiles = rawCutFiles.map((f, idx) => {
+    const p = f.pageNumber ?? idx + 1;
+    return {
+      ...f,
+      fileName: `File_KhuonBe_${machineTag}_${safeBase}_TRANG_${p}.ai`,
+    };
+  });
+
+  return {
+    printFiles,
+    cutFiles,
+    layerScheme,
+  };
 }

@@ -40,7 +40,19 @@ import {
   generateStraightGridCutlines,
   buildStraightGridCutSvg,
 } from '../engine/straightGridCutlineExtension';
-import { exportLayeredAiFiles } from '../engine/layeredAiExporter';
+import {
+  exportLayeredAiFiles,
+  exportSopPrintAndCutPair,
+} from '../engine/layeredAiExporter';
+import {
+  SOP_CONSTANTS,
+  SOP_MACHINE_IDS,
+  SOP_MACHINE_PRESETS,
+  DECAL_SUBSTRATE_PRESETS,
+  getSopMachinePreset,
+  getDecalSubstratePreset,
+  resolveSopRules,
+} from '../engine/digitalDieCutSopEngine';
 import {
   SAFE_ZONE_CORNER_STYLES,
   GRAPHTEC_MARGIN_PRESETS,
@@ -343,6 +355,11 @@ export default function PdfEditor() {
   const [avoidCornerMarks, setAvoidCornerMarks] = useState(true);
   const [singleCut1Dao, setSingleCut1Dao] = useState(true);
   const [straightGridCutlines1Dao, setStraightGridCutlines1Dao] = useState(false);
+  // --- Chuẩn Xưởng Bế KTS (Graphtec / Avitech SOP) State ---
+  const [sopMachineId, setSopMachineId] = useState('custom'); // 'graphtec_sop' | 'avitech_sop' | 'custom'
+  const [decalSubstrateId, setDecalSubstrateId] = useState('decal_giay');
+  const [sopSameBgOrWhiteBg, setSopSameBgOrWhiteBg] = useState(true);
+  const [sopHasBorderNearCut, setSopHasBorderNearCut] = useState(false);
   const [splitStickerPreview, setSplitStickerPreview] = useState(false);
   // --- Phase 3: PrynX-style PRINT/CUT Pair Viewer & Overlay Inspection State ---
   const [pairViewMode, setPairViewMode] = useState(PAIR_VIEW_MODES.SIDE_BY_SIDE);
@@ -1253,6 +1270,72 @@ export default function PdfEditor() {
     [machineProfileId]
   );
 
+  const activeSopPreset = useMemo(
+    () => getSopMachinePreset(sopMachineId),
+    [sopMachineId]
+  );
+
+  const activeDecalPreset = useMemo(
+    () => getDecalSubstratePreset(decalSubstrateId),
+    [decalSubstrateId]
+  );
+
+  const applySopMachinePreset = useCallback(
+    (nextSopId) => {
+      if (nextSopId === SOP_MACHINE_IDS.GRAPHTEC) {
+        const gp = SOP_MACHINE_PRESETS.graphtec_sop;
+        setSopMachineId('graphtec_sop');
+        setMachineProfileId(gp?.machineProfileId || 'graphtec_arms_t2');
+        setPontType(gp?.pontType || 'graphtecType2');
+        setPontMarginMm(gp?.markInsetMm ?? 10);
+        setPontSizeMm(gp?.markSizeMm ?? 10);
+        setGraphtecMarginPreset(GRAPHTEC_MARGIN_PRESETS.COMPACT_ECONOMY);
+        setSafeZoneCornerStyle(SAFE_ZONE_CORNER_STYLES.CHAMFER_45);
+        setMarginTop(gp?.safeMarginsMm?.top ?? 15);
+        setMarginBottom(gp?.safeMarginsMm?.bottom ?? 25);
+        setMarginLeft(gp?.safeMarginsMm?.left ?? 15);
+        setMarginRight(gp?.safeMarginsMm?.right ?? 15);
+        if (getDecalSubstratePreset(decalSubstrateId)?.requiresHighContrastMark) {
+          setMarkColorMode(MARK_COLOR_MODES.HIGH_CONTRAST_RED_ON_BLACK);
+        }
+      } else if (nextSopId === SOP_MACHINE_IDS.AVITECH) {
+        const ap = SOP_MACHINE_PRESETS.avitech_sop;
+        setSopMachineId('avitech_sop');
+        setMachineProfileId(ap?.machineProfileId || 'sheet_l_inward');
+        setPontType(ap?.pontType || 'graphtec');
+        setPontMarginMm(ap?.markInsetMm ?? 8);
+        setPontSizeMm(ap?.markSizeMm ?? 5);
+        setSafeZoneCornerStyle(SAFE_ZONE_CORNER_STYLES.RECT);
+        setMarkColorMode(MARK_COLOR_MODES.STANDARD_K100);
+        setMarginTop(ap?.safeMarginsMm?.top ?? 8);
+        setMarginBottom(ap?.safeMarginsMm?.bottom ?? 8);
+        setMarginLeft(ap?.safeMarginsMm?.left ?? 8);
+        setMarginRight(ap?.safeMarginsMm?.right ?? 8);
+      } else {
+        setSopMachineId('custom');
+      }
+    },
+    [decalSubstrateId]
+  );
+
+  const handleDecalSubstrateChange = useCallback(
+    (nextDecalId) => {
+      setDecalSubstrateId(nextDecalId);
+      const preset = getDecalSubstratePreset(nextDecalId);
+      if (preset?.requiresGraphtec) {
+        applySopMachinePreset('graphtec_sop');
+        setMarkColorMode(MARK_COLOR_MODES.HIGH_CONTRAST_RED_ON_BLACK);
+      }
+      if (preset?.preferSingleKnife) {
+        setSingleCut1Dao(true);
+        setStraightGridCutlines1Dao(true);
+        setGutterX(0);
+        setGutterY(0);
+      }
+    },
+    [applySopMachinePreset]
+  );
+
   const parametricMarkLayout = useMemo(() => {
     if (mode !== 'sticker' || pontType === 'none') return null;
     const activeSheet = plan?.sheets?.[currentSheetIndex] || plan?.sheets?.[0];
@@ -1266,13 +1349,15 @@ export default function PdfEditor() {
       pontType,
       markInsetMm: pontMarginMm,
       markSizeMm: pontSizeMm,
-      strokeMm: activeMachineProfile?.strokeMm ?? 1.0,
+      strokeMm: sopMachineId === 'avitech_sop' ? 0.45 : activeMachineProfile?.strokeMm ?? 1.0,
       quietZoneMm: activeMachineProfile?.quietZoneMm ?? 4.0,
       cornerStyle: safeZoneCornerStyle,
       marginPreset: graphtecMarginPreset,
       orientationDotsCount:
-        activeMachineProfile?.orientationDotsCount ??
-        (activeMachineProfile?.orientationDots ? 3 : undefined),
+        sopMachineId === 'avitech_sop'
+          ? 2
+          : activeMachineProfile?.orientationDotsCount ??
+            (activeMachineProfile?.orientationDots ? 3 : undefined),
       markColorMode,
     });
   }, [
@@ -1287,6 +1372,7 @@ export default function PdfEditor() {
     safeZoneCornerStyle,
     graphtecMarginPreset,
     markColorMode,
+    sopMachineId,
   ]);
 
   const parametricSafeZoneStats = useMemo(() => {
@@ -1294,7 +1380,7 @@ export default function PdfEditor() {
     const activeSheet = plan?.sheets?.[currentSheetIndex] || plan?.sheets?.[0];
     const placements = activeSheet?.placements || [];
     if (placements.length === 0) {
-      return { total: 0, safeCount: 0, clashingCount: 0 };
+      return { total: 0, safeCount: 0, clashingCount: 0, quietZoneClashCount: 0 };
     }
     const normalizedPlacements = placements.map((p) => ({
       ...p,
@@ -1308,12 +1394,101 @@ export default function PdfEditor() {
       : Array.isArray(filtered?.excluded)
         ? filtered.excluded.length
         : Math.max(0, placements.length - safeList.length);
+    const cornerZones = Array.isArray(parametricMarkLayout.cornerExclusionZonesMm)
+      ? parametricMarkLayout.cornerExclusionZonesMm
+      : [];
+    let quietZoneClashCount = 0;
+    for (const p of normalizedPlacements) {
+      const px0 = Number(p.xMm ?? p.x ?? 0);
+      const py0 = Number(p.yMm ?? p.y ?? 0);
+      const pw = Number(p.wMm ?? p.w ?? 0);
+      const ph = Number(p.hMm ?? p.h ?? 0);
+      if (pw > 0 && ph > 0) {
+        const px1 = px0 + pw;
+        const py1 = py0 + ph;
+        const hitsCorner = cornerZones.some(
+          (z) => px0 < z.x1Mm && px1 > z.x0Mm && py0 < z.y1Mm && py1 > z.y0Mm
+        );
+        if (hitsCorner) quietZoneClashCount += 1;
+      }
+    }
     return {
       total: placements.length,
       safeCount: safeList.length,
       clashingCount,
+      quietZoneClashCount,
     };
   }, [parametricMarkLayout, plan, currentSheetIndex]);
+
+  const sopEvaluation = useMemo(() => {
+    const activeSheet = plan?.sheets?.[currentSheetIndex] || plan?.sheets?.[0];
+    const firstPl = activeSheet?.placements?.[0];
+    const v1FirstBbox = v1SelectedPages?.[0]?.contoursMm?.[0]?.bboxMm;
+    const fp = pdfPages?.[0];
+    const labelWidthMm =
+      Number(plan?.summary?.trimW) > 0
+        ? Number(plan.summary.trimW)
+        : Number(firstPl?.trimW || firstPl?.w) > 0
+          ? Number(firstPl.trimW || firstPl.w)
+          : Number(v1FirstBbox?.w) > 0
+            ? Number(v1FirstBbox.w)
+            : Number(fp?.trimWmm || fp?.mediaWmm) > 0
+              ? Number(fp.trimWmm || fp.mediaWmm)
+              : 50;
+    const labelHeightMm =
+      Number(plan?.summary?.trimH) > 0
+        ? Number(plan.summary.trimH)
+        : Number(firstPl?.trimH || firstPl?.h) > 0
+          ? Number(firstPl.trimH || firstPl.h)
+          : Number(v1FirstBbox?.h) > 0
+            ? Number(v1FirstBbox.h)
+            : Number(fp?.trimHmm || fp?.mediaHmm) > 0
+              ? Number(fp.trimHmm || fp.mediaHmm)
+              : 50;
+    const activeGutterMm = Math.min(Number(gutterX) || 0, Number(gutterY) || 0);
+    const activeBleedMm =
+      isV1StickerActive && Number(v1StickerPayload?.bleedOffsetMm ?? v1SelectedPages?.[0]?.bleedOffsetMm) > 0
+        ? Number(v1StickerPayload?.bleedOffsetMm ?? v1SelectedPages?.[0]?.bleedOffsetMm)
+        : Number(bleedMm) || 0;
+    const isRectStraightCut = Boolean(
+      (stickerShape === 'rect' && Number(cornerRadiusMm) === 0) || straightGridCutlines1Dao
+    );
+    return resolveSopRules({
+      sopMachineId,
+      decalId: decalSubstrateId,
+      labelWidthMm,
+      labelHeightMm,
+      isRectStraightCut,
+      sameBgOrWhiteBg: sopSameBgOrWhiteBg,
+      hasBorderNearCut: sopHasBorderNearCut,
+      singleCut1Dao,
+      gutterMm: activeGutterMm,
+      bleedMm: activeBleedMm,
+      markColorMode,
+      outsideSafeZoneCount: parametricSafeZoneStats?.clashingCount ?? 0,
+      quietZoneClashCount: parametricSafeZoneStats?.quietZoneClashCount ?? 0,
+    });
+  }, [
+    plan,
+    currentSheetIndex,
+    v1SelectedPages,
+    pdfPages,
+    gutterX,
+    gutterY,
+    isV1StickerActive,
+    v1StickerPayload,
+    bleedMm,
+    stickerShape,
+    cornerRadiusMm,
+    straightGridCutlines1Dao,
+    sopMachineId,
+    decalSubstrateId,
+    sopSameBgOrWhiteBg,
+    sopHasBorderNearCut,
+    singleCut1Dao,
+    markColorMode,
+    parametricSafeZoneStats,
+  ]);
 
   const straightGridSummary = useMemo(() => {
     if (mode !== 'sticker' || !singleCut1Dao || !straightGridCutlines1Dao) return null;
@@ -1389,6 +1564,12 @@ export default function PdfEditor() {
         pontSizeMm,
         requireSpotCutContour,
         straightGridCutlines1Dao,
+        sopMachineId,
+        decalSubstrateId,
+        sopSameBgOrWhiteBg,
+        sopHasBorderNearCut,
+        safeZoneCornerStyle,
+        graphtecMarginPreset,
         stickerTrimMarks,
         showPaperGuides,
         showSlugLine,
@@ -1431,6 +1612,12 @@ export default function PdfEditor() {
     if (Number.isFinite(Number(s.pontSizeMm))) setPontSizeMm(Number(s.pontSizeMm));
     if (typeof s.requireSpotCutContour === 'boolean') setRequireSpotCutContour(s.requireSpotCutContour);
     if (typeof s.straightGridCutlines1Dao === 'boolean') setStraightGridCutlines1Dao(s.straightGridCutlines1Dao);
+    if (s.sopMachineId) setSopMachineId(s.sopMachineId);
+    if (s.decalSubstrateId) setDecalSubstrateId(s.decalSubstrateId);
+    if (typeof s.sopSameBgOrWhiteBg === 'boolean') setSopSameBgOrWhiteBg(s.sopSameBgOrWhiteBg);
+    if (typeof s.sopHasBorderNearCut === 'boolean') setSopHasBorderNearCut(s.sopHasBorderNearCut);
+    if (s.safeZoneCornerStyle) setSafeZoneCornerStyle(s.safeZoneCornerStyle);
+    if (s.graphtecMarginPreset) setGraphtecMarginPreset(s.graphtecMarginPreset);
     if (s.stickerTrimMarks) setStickerTrimMarks(s.stickerTrimMarks);
     if (typeof s.showPaperGuides === 'boolean') setShowPaperGuides(s.showPaperGuides);
     if (typeof s.showSlugLine === 'boolean') setShowSlugLine(s.showSlugLine);
@@ -1603,6 +1790,123 @@ export default function PdfEditor() {
     setTimeout(() => window.URL.revokeObjectURL(url), 5000);
   };
 
+  const handleExportSopPair = async () => {
+    if (!isV1StickerActive || !v1PlanState?.supported || !v1PlanState?.checkpoint) {
+      setError(
+        v1PlanState?.unsupportedReasons?.[0] ||
+          'Cần trích xuất đường bế V1 (tại công cụ Bù xén & Tạo đường cắt) trước khi xuất cặp File In .PDF giữ layer + Khuôn Bế .AI.'
+      );
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    setSuccess(false);
+    try {
+      const base = (v1StickerPayload?.sourceFileName || 'tem').replace(/\.[^.]+$/, '');
+      const resolvedLayerScheme = sopMachineId === 'avitech_sop' ? 'avitech_vn' : 'graphtec_vn';
+      const resolvedStrokeMm =
+        sopMachineId === 'avitech_sop' ? 0.45 : activeMachineProfile?.strokeMm ?? 1.0;
+      const resolvedOrientationDots =
+        sopMachineId === 'avitech_sop' ? true : Boolean(activeMachineProfile?.orientationDots);
+      const resolvedOrientationDotsCount =
+        sopMachineId === 'avitech_sop'
+          ? 2
+          : activeMachineProfile?.orientationDotsCount ??
+            (activeMachineProfile?.orientationDots ? 3 : 0);
+
+      const bundle = await exportV1StickerBatchBundle({
+        v1PlanState,
+        baseName: base,
+        verifyEachCutPage: true,
+        includeLayeredAi: false,
+        markColorMode,
+        straightGridCutlines: singleCut1Dao && straightGridCutlines1Dao ? straightGridSummary : null,
+      });
+
+      let printPdfBytes = bundle.printPdfBytes;
+      if (stickerDuplexMirror && printPdfBytes) {
+        const duplexRes = await buildDuplexMirrorStickerPdf({
+          frontPdfBytes: printPdfBytes,
+          mirrorAxis: stickerMirrorAxis,
+        });
+        printPdfBytes = duplexRes.pdfBytes;
+      }
+
+      const pairRes = await exportSopPrintAndCutPair({
+        v1PlanState,
+        printPdfBytes,
+        layerScheme: resolvedLayerScheme,
+        pontType:
+          sopMachineId === 'avitech_sop'
+            ? 'graphtec'
+            : sopMachineId === 'graphtec_sop'
+              ? 'graphtecType2'
+              : pontType,
+        requireSpotCutContour,
+        spotColorName: 'CutContour',
+        baseFileName: base,
+        markColorMode,
+        markStrokeMm: resolvedStrokeMm,
+        strokeMm: resolvedStrokeMm,
+        orientationDots: resolvedOrientationDots,
+        orientationDotsCount: resolvedOrientationDotsCount,
+        safePolygonMm: parametricMarkLayout?.safePolygonMm || null,
+        straightGridCutlines: singleCut1Dao && straightGridCutlines1Dao ? straightGridSummary : null,
+      });
+
+      const printFiles = Array.isArray(pairRes?.printFiles) ? pairRes.printFiles : [];
+      const cutFiles = Array.isArray(pairRes?.cutFiles) ? pairRes.cutFiles : [];
+      const allPairFiles = [...printFiles, ...cutFiles];
+      if (allPairFiles.length === 0) {
+        throw new Error('Không tạo được cặp File In (.pdf giữ layer) và Khuôn Bế (.ai).');
+      }
+
+      const pairLinks = [];
+      for (let i = 0; i < allPairFiles.length; i++) {
+        const pf = allPairFiles[i];
+        const blob = new Blob([pf.bytes], { type: 'application/pdf' });
+        const url = window.URL.createObjectURL(blob);
+        pairLinks.push({
+          pageNumber: pf.pageNumber || i + 1,
+          fileName: pf.fileName,
+          bytes: pf.bytes,
+          url,
+          sizeKb: Math.max(1, Math.round((pf.bytes?.byteLength || 0) / 1024)),
+        });
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = pf.fileName;
+        a.rel = 'noopener';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        if (i < allPairFiles.length - 1) {
+          await new Promise((r) => setTimeout(r, 320));
+        }
+      }
+
+      setV1LastExport({
+        status: bundle.finalCheck?.status || 'PASS',
+        finalCheck: bundle.finalCheck || null,
+        postExportVerification: bundle.postExportVerification || null,
+        geometryReport: bundle.geometryReport || null,
+        machineReport: bundle.machineReport || null,
+        previewParitySignature: bundle.previewParitySignature || v1PlanState.previewParitySignature || null,
+        previewParity: bundle.previewParity || null,
+        cutSplitCount: cutFiles.length,
+        aiDownloadLinks: pairLinks,
+        exportKind: 'sop_pair',
+        warnings: bundle.finalCheck?.warnings || [],
+      });
+      setSuccess(true);
+    } catch (err) {
+      console.error(err);
+      setError(err?.message || 'Xuất cặp File Chuẩn Xưởng (.PDF + .AI) bị chặn.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleDownload = async (stickerRole = 'print') => {
     if (isV1StickerActive) {
       if (!v1PlanState?.supported || !v1PlanState?.checkpoint) {
@@ -1633,10 +1937,11 @@ export default function PdfEditor() {
             spotColorName: 'CutContour',
             baseFileName: base,
             markColorMode,
-            markStrokeMm: activeMachineProfile?.strokeMm ?? 1.0,
-            strokeMm: activeMachineProfile?.strokeMm ?? 1.0,
-            orientationDots: Boolean(activeMachineProfile?.orientationDots),
+            markStrokeMm: sopMachineId === 'avitech_sop' ? 0.45 : activeMachineProfile?.strokeMm ?? 1.0,
+            strokeMm: sopMachineId === 'avitech_sop' ? 0.45 : activeMachineProfile?.strokeMm ?? 1.0,
+            orientationDots: sopMachineId === 'avitech_sop' ? true : Boolean(activeMachineProfile?.orientationDots),
             orientationDotsCount: 3,
+            ...(sopMachineId === 'avitech_sop' ? { orientationDotsCount: 2 } : {}),
             exportMode: isCutOnlyAi ? 'cut_only' : 'full',
             safePolygonMm: parametricMarkLayout?.safePolygonMm || null,
             straightGridCutlines: singleCut1Dao && straightGridCutlines1Dao ? straightGridSummary : null,
@@ -2181,6 +2486,13 @@ export default function PdfEditor() {
         avoidCornerMarks,
         singleCut1Dao,
         straightGridCutlines1Dao,
+        sopMachineId,
+        decalSubstrateId,
+        sopSameBgOrWhiteBg,
+        sopHasBorderNearCut,
+        safeZoneCornerStyle,
+        graphtecMarginPreset,
+        showSafeZoneOverlay,
         allowRotationMode,
         smartClusterMode,
         v1FillSpareSlots,
@@ -2289,6 +2601,13 @@ export default function PdfEditor() {
       if (typeof s.avoidCornerMarks === 'boolean') setAvoidCornerMarks(s.avoidCornerMarks);
       if (typeof s.singleCut1Dao === 'boolean') setSingleCut1Dao(s.singleCut1Dao);
       if (typeof s.straightGridCutlines1Dao === 'boolean') setStraightGridCutlines1Dao(s.straightGridCutlines1Dao);
+      if (s.sopMachineId) setSopMachineId(s.sopMachineId);
+      if (s.decalSubstrateId) setDecalSubstrateId(s.decalSubstrateId);
+      if (typeof s.sopSameBgOrWhiteBg === 'boolean') setSopSameBgOrWhiteBg(s.sopSameBgOrWhiteBg);
+      if (typeof s.sopHasBorderNearCut === 'boolean') setSopHasBorderNearCut(s.sopHasBorderNearCut);
+      if (s.safeZoneCornerStyle) setSafeZoneCornerStyle(s.safeZoneCornerStyle);
+      if (s.graphtecMarginPreset) setGraphtecMarginPreset(s.graphtecMarginPreset);
+      if (typeof s.showSafeZoneOverlay === 'boolean') setShowSafeZoneOverlay(s.showSafeZoneOverlay);
       if (s.allowRotationMode) setAllowRotationMode(s.allowRotationMode);
       if (s.smartClusterMode) setSmartClusterMode(s.smartClusterMode);
       if (typeof s.v1FillSpareSlots === 'boolean') setV1FillSpareSlots(s.v1FillSpareSlots);
@@ -4288,6 +4607,293 @@ export default function PdfEditor() {
                   <span className="px-2 py-0.5 rounded-full bg-[#E6F4EF] text-[#087F5B] text-[10px] font-bold">
                     {stickerUnit === 'sheet' ? 'Nguyên tấm decal' : 'Từng tem'}
                   </span>
+                </div>
+
+                {/* CHUẨN XƯỞNG BẾ KTS (GRAPHTEC / AVITECH SOP) */}
+                <div
+                  data-testid="diecut-sop-card"
+                  className="rounded-xl border border-[#087F5B]/30 bg-gradient-to-b from-[#DDF5EC]/55 to-white p-2.5 flex flex-col gap-2 shadow-2xs"
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[10.5px] font-extrabold tracking-wide text-[#064E3B] uppercase">
+                      CHUẨN XƯỞNG BẾ KTS (GRAPHTEC / AVITECH)
+                    </span>
+                    {activeSopPreset ? (
+                      <span className="px-1.5 py-0.5 rounded bg-[#087F5B] text-white text-[9.5px] font-bold shrink-0">
+                        {activeSopPreset.shortLabelVi}
+                      </span>
+                    ) : (
+                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9.5px] font-semibold shrink-0">
+                        Tùy chỉnh
+                      </span>
+                    )}
+                  </div>
+
+                  {/* 2 Nút Chọn Máy Chuẩn Xưởng */}
+                  <div className="grid grid-cols-1 gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="sop-btn-graphtec"
+                      onClick={() => applySopMachinePreset('graphtec_sop')}
+                      className={`w-full px-2.5 py-1.5 rounded-lg border text-left text-[11px] font-bold transition-all cursor-pointer flex items-center justify-between gap-1.5 ${
+                        sopMachineId === 'graphtec_sop'
+                          ? 'bg-[#087F5B] text-white border-[#087F5B] shadow-2xs'
+                          : 'bg-white hover:bg-[#DDF5EC]/60 text-slate-800 border-slate-200 hover:border-[#087F5B]/50'
+                      }`}
+                    >
+                      <span className="truncate">Máy Graphtec (15/15/15/25mm · Vát 45°)</span>
+                      <span
+                        className={`text-[9.5px] font-mono px-1.5 py-0.5 rounded shrink-0 ${
+                          sopMachineId === 'graphtec_sop'
+                            ? 'bg-white/20 text-white'
+                            : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        5 layer
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="sop-btn-avitech"
+                      onClick={() => applySopMachinePreset('avitech_sop')}
+                      className={`w-full px-2.5 py-1.5 rounded-lg border text-left text-[11px] font-bold transition-all cursor-pointer flex items-center justify-between gap-1.5 ${
+                        sopMachineId === 'avitech_sop'
+                          ? 'bg-[#087F5B] text-white border-[#087F5B] shadow-2xs'
+                          : 'bg-white hover:bg-[#DDF5EC]/60 text-slate-800 border-slate-200 hover:border-[#087F5B]/50'
+                      }`}
+                    >
+                      <span className="truncate">Máy Avitech (Lề 8mm · Bon L ..┘)</span>
+                      <span
+                        className={`text-[9.5px] font-mono px-1.5 py-0.5 rounded shrink-0 ${
+                          sopMachineId === 'avitech_sop'
+                            ? 'bg-white/20 text-white'
+                            : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        ≥ {SOP_CONSTANTS.AVITECH_MIN_AREA_CM2} cm²
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* Chất liệu Decal + Diện tích nhãn + Checkboxes */}
+                  <div className="flex flex-col gap-1.5 pt-1 border-t border-[#087F5B]/15">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <label className="text-[10.5px] font-bold text-slate-700">Chất liệu Decal</label>
+                      <span
+                        data-testid="sop-label-area-pill"
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${
+                          sopMachineId === 'avitech_sop' &&
+                          sopEvaluation.labelAreaCm2 < SOP_CONSTANTS.AVITECH_MIN_AREA_CM2
+                            ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                            : 'bg-[#DDF5EC] text-[#064E3B]'
+                        }`}
+                      >
+                        Diện tích nhãn: {sopEvaluation.labelAreaCm2} cm²
+                      </span>
+                    </div>
+                    <select
+                      data-testid="sop-decal-select"
+                      value={decalSubstrateId}
+                      onChange={(e) => handleDecalSubstrateChange(e.target.value)}
+                      className="w-full bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs font-semibold text-slate-800"
+                    >
+                      {DECAL_SUBSTRATE_PRESETS.map((dec) => (
+                        <option key={dec.id} value={dec.id}>
+                          {dec.labelVi}
+                        </option>
+                      ))}
+                    </select>
+                    {activeDecalPreset?.requiresWhiteUnderbaseHint && (
+                      <div className="text-[10px] text-sky-900 bg-sky-50 border border-sky-200 rounded-md px-2 py-1">
+                        💡 <strong>{activeDecalPreset.labelVi}:</strong> Lưu ý kiểm tra lớp lót mực trắng (White Underbase) cho vùng thiết kế cần giữ màu chuẩn.
+                      </div>
+                    )}
+                    <label className="flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        className="accent-[#087F5B]"
+                        checked={sopHasBorderNearCut}
+                        onChange={(e) => setSopHasBorderNearCut(e.target.checked)}
+                      />
+                      <span>Nhãn có viền sát đường bế</span>
+                    </label>
+                    {(singleCut1Dao || stickerShape === 'rect') && (
+                      <label className="flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          className="accent-[#087F5B]"
+                          checked={sopSameBgOrWhiteBg}
+                          onChange={(e) => setSopSameBgOrWhiteBg(e.target.checked)}
+                        />
+                        <span>Cùng 1 màu nền / nền trắng</span>
+                      </label>
+                    )}
+                  </div>
+
+                  {/* Live Rule Warnings & 1-Click Auto-Fix Buttons */}
+                  {Array.isArray(sopEvaluation.warnings) && sopEvaluation.warnings.length > 0 && (
+                    <div
+                      data-testid="sop-warnings-box"
+                      className="rounded-lg border border-amber-300 bg-amber-50/95 p-2 flex flex-col gap-1.5 text-[10.5px] text-amber-950"
+                    >
+                      {sopEvaluation.warnings.map((w, wIdx) => {
+                        const msgText =
+                          typeof w === 'string'
+                            ? w
+                            : w?.messageVi || w?.message || w?.detailVi || String(w);
+                        return (
+                          <div key={w?.code || `sop-warn-${wIdx}`} className="flex items-start gap-1.5 leading-snug">
+                            <span className="font-bold text-amber-700 shrink-0">⚠</span>
+                            <span className="font-medium">{msgText}</span>
+                          </div>
+                        );
+                      })}
+                      <div className="flex flex-wrap gap-1.5 pt-0.5">
+                        {sopMachineId === 'avitech_sop' &&
+                          (sopEvaluation.labelAreaCm2 < SOP_CONSTANTS.AVITECH_MIN_AREA_CM2 ||
+                            sopHasBorderNearCut ||
+                            sopEvaluation.mustForceGraphtec) && (
+                            <button
+                              type="button"
+                              data-testid="sop-autofix-graphtec-btn"
+                              onClick={() => {
+                                applySopMachinePreset('graphtec_sop');
+                                if (sopEvaluation.mustForceHighContrastMark) {
+                                  setMarkColorMode(MARK_COLOR_MODES.HIGH_CONTRAST_RED_ON_BLACK);
+                                }
+                              }}
+                              className="px-2.5 py-1 rounded-md bg-[#087F5B] hover:bg-[#064E3B] text-white text-[10.5px] font-bold cursor-pointer shadow-2xs transition-colors"
+                            >
+                              Chuyển sang Máy Graphtec
+                            </button>
+                          )}
+                        {sopEvaluation.mustForceHighContrastMark &&
+                          markColorMode !== MARK_COLOR_MODES.HIGH_CONTRAST_RED_ON_BLACK && (
+                            <button
+                              type="button"
+                              onClick={() => setMarkColorMode(MARK_COLOR_MODES.HIGH_CONTRAST_RED_ON_BLACK)}
+                              className="px-2.5 py-1 rounded-md bg-[#087F5B] hover:bg-[#064E3B] text-white text-[10.5px] font-bold cursor-pointer shadow-2xs transition-colors"
+                            >
+                              Bật Nền đen – Boong đỏ
+                            </button>
+                          )}
+                        {!singleCut1Dao &&
+                          Math.min(Number(gutterX) || 0, Number(gutterY) || 0) <
+                            SOP_CONSTANTS.MIN_TWO_KNIFE_GUTTER_MM && (
+                            <button
+                              type="button"
+                              data-testid="sop-autofix-gutter-btn"
+                              onClick={() => {
+                                setGutterX(SOP_CONSTANTS.MIN_TWO_KNIFE_GUTTER_MM);
+                                setGutterY(SOP_CONSTANTS.MIN_TWO_KNIFE_GUTTER_MM);
+                              }}
+                              className="px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-[10.5px] font-bold cursor-pointer shadow-2xs transition-colors"
+                            >
+                              Đặt khe 2 dao = 2 mm
+                            </button>
+                          )}
+                        {decalSubstrateId === 'decal_vo' && !singleCut1Dao && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSingleCut1Dao(true);
+                              setStraightGridCutlines1Dao(true);
+                              setGutterX(0);
+                              setGutterY(0);
+                            }}
+                            className="px-2.5 py-1 rounded-md bg-[#087F5B] hover:bg-[#064E3B] text-white text-[10.5px] font-bold cursor-pointer shadow-2xs transition-colors"
+                          >
+                            Bật bế 1 dao (khe 0 mm)
+                          </button>
+                        )}
+                        {singleCut1Dao && !sopSameBgOrWhiteBg && decalSubstrateId !== 'decal_vo' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSingleCut1Dao(false);
+                              setStraightGridCutlines1Dao(false);
+                              setGutterX(SOP_CONSTANTS.MIN_TWO_KNIFE_GUTTER_MM);
+                              setGutterY(SOP_CONSTANTS.MIN_TWO_KNIFE_GUTTER_MM);
+                            }}
+                            className="px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-[10.5px] font-bold cursor-pointer shadow-2xs transition-colors"
+                          >
+                            Chuyển sang 2 dao (khe 2 mm)
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Checklist 5 Điểm Chuẩn Bế KTS */}
+                  {Array.isArray(sopEvaluation.checklist) && sopEvaluation.checklist.length > 0 && (
+                    <div
+                      data-testid="sop-5point-checklist"
+                      className="rounded-lg border border-slate-200 bg-white/95 p-2 flex flex-col gap-1"
+                    >
+                      <div className="text-[10px] font-extrabold text-slate-600 uppercase tracking-wide">
+                        Checklist 5 Điểm Chuẩn Bế KTS
+                      </div>
+                      {sopEvaluation.checklist.map((item) => {
+                        const icon =
+                          item.status === 'pass' ? '✓' : item.status === 'fail' ? '✕' : '⚠';
+                        const toneCls =
+                          item.status === 'pass'
+                            ? 'text-[#087F5B] bg-[#DDF5EC]'
+                            : item.status === 'fail'
+                              ? 'text-rose-700 bg-rose-100'
+                              : 'text-amber-700 bg-amber-100';
+                        return (
+                          <div
+                            key={item.id}
+                            title={item.detailVi || ''}
+                            className="flex items-center justify-between gap-1.5 text-[10.5px] py-0.5"
+                          >
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                className={`w-4 h-4 rounded-full font-extrabold text-[9.5px] flex items-center justify-center shrink-0 ${toneCls}`}
+                              >
+                                {icon}
+                              </span>
+                              <span className="text-slate-700 font-medium truncate">
+                                {item.labelVi}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* 1-Click Xuất Cặp File Chuẩn Xưởng */}
+                  <button
+                    type="button"
+                    data-testid="export-sop-pair-btn"
+                    onClick={handleExportSopPair}
+                    disabled={
+                      loading ||
+                      !isV1StickerActive ||
+                      !v1PlanState?.supported ||
+                      !v1PlanState?.checkpoint
+                    }
+                    title={
+                      !isV1StickerActive
+                        ? 'Cần qua Bù xén & Tạo đường cắt để chuyển sang kế hoạch V1 trước khi xuất cặp PDF + AI giữ layer'
+                        : 'Xuất đồng thời File In (.PDF giữ layer, tắt Khuon Be & Vung In) và File Khuôn Bế (.AI, xóa Noi dung & Vung In)'
+                    }
+                    className={`w-full py-2 px-2.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                      loading ||
+                      !isV1StickerActive ||
+                      !v1PlanState?.supported ||
+                      !v1PlanState?.checkpoint
+                        ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                        : 'bg-[#087F5B] hover:bg-[#064E3B] text-white shadow-xs'
+                    }`}
+                  >
+                    <PkIcon name="layers" className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">
+                      Xuất Cặp File Chuẩn Xưởng (File In .PDF giữ layer + Khuôn Bế .AI)
+                    </span>
+                  </button>
                 </div>
 
                 {/* ĐƠN VỊ BÌNH: Từng tem vs Nguyên tấm decal */}
@@ -6545,6 +7151,16 @@ export default function PdfEditor() {
                       ...(mode === 'sticker'
                         ? [
                             {
+                              id: 'sop_pair_export',
+                              label: 'Xuất Cặp File Chuẩn Xưởng (File In .PDF giữ layer + Khuôn Bế .AI)',
+                              disabled:
+                                loading ||
+                                !isV1StickerActive ||
+                                !v1PlanState?.supported ||
+                                !v1PlanState?.checkpoint,
+                              onClick: handleExportSopPair,
+                            },
+                            {
                               id: 'ai_cut_only',
                               label: 'Xuất File Cắt sạch (.ai — chỉ Boong + Khuôn bế)',
                               disabled:
@@ -6772,7 +7388,9 @@ export default function PdfEditor() {
                                     }}
                                     className="px-2 py-1 rounded bg-white hover:bg-indigo-100 border border-indigo-300 text-indigo-800 font-bold cursor-pointer"
                                   >
-                                    ⬇️ T{lnk.pageNumber}.ai ({lnk.sizeKb}KB)
+                                    {lnk.fileName?.toLowerCase().endsWith('.pdf')
+                                      ? `⬇️ In T${lnk.pageNumber}.pdf (${lnk.sizeKb}KB)`
+                                      : `⬇️ T${lnk.pageNumber}.ai (${lnk.sizeKb}KB)`}
                                   </button>
                                 ))}
                               </div>
