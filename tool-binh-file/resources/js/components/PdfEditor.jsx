@@ -5548,29 +5548,19 @@ export default function PdfEditor() {
                     {bookletStyle === 'saddleStitch' ? (
                       <div className="flex flex-col gap-0.5">
                         <label className="text-[10px] text-slate-500 font-semibold">Bù đẩy trang (Creep)</label>
-                        <div className="flex items-center gap-1">
-                          <div className="relative flex-1">
-                            <input
-                              type="number"
-                              min="0"
-                              step="0.05"
-                              value={bookletCreep}
-                              onChange={(e) => setBookletCreep(Math.max(0, parseFloat(e.target.value) || 0))}
-                              className="w-full bg-white border border-slate-200 rounded-lg pl-2 pr-7 py-1 text-xs font-mono"
-                            />
-                            <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-slate-400 pointer-events-none">
-                              mm
-                            </span>
-                          </div>
-                          <select
-                            value={bookletCreepDirection}
-                            onChange={(e) => setBookletCreepDirection(e.target.value)}
-                            title="Chiều đẩy Creep"
-                            className="bg-white border border-slate-200 rounded-lg px-1.5 py-1 text-[10px] font-semibold text-slate-700"
-                          >
-                            <option value={CREEP_DIRECTIONS.INWARD}>Vào gáy</option>
-                            <option value={CREEP_DIRECTIONS.OUTWARD}>Ra ngoài</option>
-                          </select>
+                        <div className="relative">
+                          <input
+                            type="number"
+                            min="0"
+                            max="5"
+                            step="0.05"
+                            value={bookletCreep}
+                            onChange={(e) => setBookletCreep(Math.min(5, Math.max(0, parseFloat(e.target.value) || 0)))}
+                            className="w-full bg-white border border-slate-200 rounded-lg pl-2 pr-8 py-1 text-xs font-mono"
+                          />
+                          <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-slate-400 pointer-events-none">
+                            mm
+                          </span>
                         </div>
                       </div>
                     ) : (
@@ -5598,6 +5588,32 @@ export default function PdfEditor() {
                       </div>
                     )}
                   </div>
+
+                  {/* Chiều đẩy Creep (Ghim giữa) */}
+                  {bookletStyle === 'saddleStitch' && (
+                    <div className="flex items-center justify-between gap-2 text-[10px]">
+                      <span className="text-slate-500 font-semibold">Chiều đẩy Creep:</span>
+                      <div className="grid grid-cols-2 gap-1 w-36">
+                        {[
+                          { id: CREEP_DIRECTIONS.INWARD, label: 'Vào gáy' },
+                          { id: CREEP_DIRECTIONS.OUTWARD, label: 'Ra ngoài' },
+                        ].map((dir) => (
+                          <button
+                            key={dir.id}
+                            type="button"
+                            onClick={() => setBookletCreepDirection(dir.id)}
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold border cursor-pointer transition-colors ${
+                              bookletCreepDirection === dir.id
+                                ? 'bg-[#DDF5EC] text-[#064E3B] border-[#087F5B]/45'
+                                : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300'
+                            }`}
+                          >
+                            {dir.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {/* 3-way Booklet Bleed Mode selector */}
                   <div className="grid grid-cols-3 gap-1">

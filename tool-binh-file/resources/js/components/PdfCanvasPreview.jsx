@@ -377,9 +377,9 @@ export default function PdfCanvasPreview({
 
   const sheetDim = inspectedPage
     ? {
-        width: Math.max(10, Math.round(inspectedPage.mediaWmm * 10) / 10),
-        height: Math.max(10, Math.round(inspectedPage.mediaHmm * 10) / 10),
-      }
+      width: Math.max(10, Math.round(inspectedPage.mediaWmm * 10) / 10),
+      height: Math.max(10, Math.round(inspectedPage.mediaHmm * 10) / 10),
+    }
     : plan?.sheetDim || { width: 420, height: 297 };
   const sheets = plan?.sheets || [];
   const safeIndex = Math.min(currentSheetIndex, Math.max(0, sheets.length - 1));
@@ -482,23 +482,23 @@ export default function PdfCanvasPreview({
         const tLeft = useInk
           ? inspectedPage.inkBox.offsetLeftMm
           : inspectedPage.hasExplicitTrimBox
-          ? inspectedPage.trimOffsetLeftMm
-          : bleedMm;
+            ? inspectedPage.trimOffsetLeftMm
+            : bleedMm;
         const tTop = useInk
           ? inspectedPage.inkBox.offsetTopMm
           : inspectedPage.hasExplicitTrimBox
-          ? inspectedPage.trimOffsetTopMm
-          : bleedMm;
+            ? inspectedPage.trimOffsetTopMm
+            : bleedMm;
         const tW = useInk
           ? inspectedPage.inkBox.trimWmm
           : inspectedPage.hasExplicitTrimBox
-          ? inspectedPage.trimWmm
-          : Math.max(1, inspectedPage.mediaWmm - 2 * bleedMm);
+            ? inspectedPage.trimWmm
+            : Math.max(1, inspectedPage.mediaWmm - 2 * bleedMm);
         const tH = useInk
           ? inspectedPage.inkBox.trimHmm
           : inspectedPage.hasExplicitTrimBox
-          ? inspectedPage.trimHmm
-          : Math.max(1, inspectedPage.mediaHmm - 2 * bleedMm);
+            ? inspectedPage.trimHmm
+            : Math.max(1, inspectedPage.mediaHmm - 2 * bleedMm);
 
         ctx.save();
         ctx.strokeStyle = useInk ? '#16a34a' : '#2563eb';
@@ -577,23 +577,23 @@ export default function PdfCanvasPreview({
           const srcTrimW = customBox
             ? customBox.trimW
             : pageInfo.hasExplicitTrimBox
-            ? pageInfo.trimWmm
-            : Math.max(1, pageInfo.mediaWmm - 2 * declaredB);
+              ? pageInfo.trimWmm
+              : Math.max(1, pageInfo.mediaWmm - 2 * declaredB);
           const srcTrimH = customBox
             ? customBox.trimH
             : pageInfo.hasExplicitTrimBox
-            ? pageInfo.trimHmm
-            : Math.max(1, pageInfo.mediaHmm - 2 * declaredB);
+              ? pageInfo.trimHmm
+              : Math.max(1, pageInfo.mediaHmm - 2 * declaredB);
           const offLeft = customBox
             ? customBox.offsetLeft
             : pageInfo.hasExplicitTrimBox
-            ? pageInfo.trimOffsetLeftMm
-            : declaredB;
+              ? pageInfo.trimOffsetLeftMm
+              : declaredB;
           const offTop = customBox
             ? customBox.offsetTop
             : pageInfo.hasExplicitTrimBox
-            ? pageInfo.trimOffsetTopMm
-            : declaredB;
+              ? pageInfo.trimOffsetTopMm
+              : declaredB;
 
           const rot = ((p.rotate % 360) + 360) % 360;
           const isRot90 = rot === 90 || rot === 270;
@@ -1125,8 +1125,8 @@ export default function PdfCanvasPreview({
               {autoCropInk && inspectedPage.inkBox
                 ? ` → Vùng mực: ${inspectedPage.inkBox.trimWmm.toFixed(1)}×${inspectedPage.inkBox.trimHmm.toFixed(1)} mm`
                 : inspectedPage.hasExplicitTrimBox
-                ? ` → Thành phẩm: ${inspectedPage.trimWmm.toFixed(1)}×${inspectedPage.trimHmm.toFixed(1)} mm`
-                : ''}
+                  ? ` → Thành phẩm: ${inspectedPage.trimWmm.toFixed(1)}×${inspectedPage.trimHmm.toFixed(1)} mm`
+                  : ''}
             </span>
           </div>
           {onExitInspectPage && (
@@ -1143,11 +1143,10 @@ export default function PdfCanvasPreview({
       {/* PREVIEW-VS-EXPORT PARITY WARNING BANNER (Phase 3) */}
       {!pdfLoading && !inspectedPage && parityCheck && !(parityCheck.summaryMessage || '').includes('Chưa có kế hoạch Preview V1 hợp lệ') && (parityCheck.status === PARITY_STATUS.MISMATCH || parityCheck.status === PARITY_STATUS.WARNING) && (
         <div
-          className={`w-full px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold border-b shrink-0 ${
-            parityCheck.status === PARITY_STATUS.MISMATCH
+          className={`w-full px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold border-b shrink-0 ${parityCheck.status === PARITY_STATUS.MISMATCH
               ? 'bg-rose-600 text-white border-rose-700'
               : 'bg-amber-500 text-slate-950 border-amber-600'
-          }`}
+            }`}
         >
           <div className="flex items-center gap-2 min-w-0">
             <span className="px-1.5 py-0.5 rounded bg-black/15 font-mono text-[10px] font-extrabold shrink-0">
@@ -1168,19 +1167,18 @@ export default function PdfCanvasPreview({
         <div className="w-full px-3 py-1.5 bg-[#1E293B] text-slate-100 border-b border-slate-700 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
           <div className="flex items-center gap-2 flex-wrap">
             <span
-              className={`px-2 py-0.5 rounded font-mono font-extrabold text-[10px] ${
-                overlayAnalysis.status === 'PASS'
+              className={`px-2 py-0.5 rounded font-mono font-extrabold text-[10px] ${overlayAnalysis.status === 'PASS'
                   ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
                   : overlayAnalysis.status === 'WARNING'
-                  ? 'bg-amber-500/20 text-amber-200 border border-amber-500/40'
-                  : 'bg-rose-500/25 text-rose-200 border border-rose-500/50'
-              }`}
+                    ? 'bg-amber-500/20 text-amber-200 border border-amber-500/40'
+                    : 'bg-rose-500/25 text-rose-200 border border-rose-500/50'
+                }`}
             >
               {overlayAnalysis.status === 'PASS'
                 ? '✓ CHỒNG LỚP KHỚP'
                 : overlayAnalysis.status === 'WARNING'
-                ? '⚠ CẢNH BÁO CHỒNG LỚP'
-                : '⛔ LỆCH ARTWORK ↔ CUT'}
+                  ? '⚠ CẢNH BÁO CHỒNG LỚP'
+                  : '⛔ LỆCH ARTWORK ↔ CUT'}
             </span>
             <span className="font-mono text-slate-300">
               Lệch tâm: <strong className="text-white">{overlayAnalysis.maxCenterDeltaMm.toFixed(3)} mm</strong>
@@ -1260,9 +1258,8 @@ export default function PdfCanvasPreview({
                   onMouseDown={handlePrintMouseDown}
                   onMouseLeave={() => setCursorMm(null)}
                   title="Cuộn chuột để Zoom đồng bộ · Kéo chuột trái để cuộn đồng bộ PRINT & CUT"
-                  className={`flex-1 overflow-auto p-5 select-none flex bg-[#4B5058] ${
-                    isPrintPanning ? 'cursor-grabbing' : 'cursor-grab'
-                  }`}
+                  className={`flex-1 overflow-auto p-5 select-none flex bg-[#4B5058] ${isPrintPanning ? 'cursor-grabbing' : 'cursor-grab'
+                    }`}
                 >
                   <div
                     className="relative m-auto shrink-0"
@@ -1329,9 +1326,8 @@ export default function PdfCanvasPreview({
                   onMouseDown={handleCutMouseDown}
                   onMouseLeave={() => setCursorMm(null)}
                   title="Cuộn chuột để Zoom đồng bộ · Kéo chuột trái để cuộn đồng bộ PRINT & CUT"
-                  className={`flex-1 overflow-auto p-5 select-none flex bg-[#4B5058] ${
-                    isCutPanning ? 'cursor-grabbing' : 'cursor-grab'
-                  }`}
+                  className={`flex-1 overflow-auto p-5 select-none flex bg-[#4B5058] ${isCutPanning ? 'cursor-grabbing' : 'cursor-grab'
+                    }`}
                 >
                   <div
                     className="relative m-auto shrink-0"
@@ -1398,9 +1394,8 @@ export default function PdfCanvasPreview({
                 setCursorMm(null);
               }}
               title="Cuộn chuột để Zoom (tối đa 1000%) · Kéo chuột trái để di chuyển bàn vẽ"
-              className={`flex-1 h-full overflow-auto p-6 select-none flex bg-[#52565E] ${
-                isPanning ? 'cursor-grabbing' : 'cursor-grab'
-              }`}
+              className={`flex-1 h-full overflow-auto p-6 select-none flex bg-[#52565E] ${isPanning ? 'cursor-grabbing' : 'cursor-grab'
+                }`}
             >
               <div
                 ref={paperBoxRef}
@@ -1469,8 +1464,8 @@ export default function PdfCanvasPreview({
                 {activeSheet.side === 'Front'
                   ? 'Mặt trước'
                   : activeSheet.side === 'Back'
-                  ? 'Mặt sau (Lật gương)'
-                  : '1 Mặt'}{' '}
+                    ? 'Mặt sau (Lật gương)'
+                    : '1 Mặt'}{' '}
                 · {activeSheet.placements.length} con
               </span>
             </div>
@@ -1515,10 +1510,10 @@ export default function PdfCanvasPreview({
           {((Array.isArray(activeSheet?.quietZoneRectsMm) && activeSheet.quietZoneRectsMm.length > 0) ||
             (Array.isArray(activeSheet?.pontMarks) && activeSheet.pontMarks.length > 0) ||
             (Array.isArray(activeSheet?.marks?.registrations) && activeSheet.marks.registrations.length > 0)) && (
-            <span className="flex items-center gap-1.5 whitespace-nowrap">
-              <span className="w-3.5 border-t-[1.5px] border-dashed border-amber-500 inline-block" /> Vùng trống mắt đọc boong
-            </span>
-          )}
+              <span className="flex items-center gap-1.5 whitespace-nowrap">
+                <span className="w-3.5 border-t-[1.5px] border-dashed border-amber-500 inline-block" /> Vùng trống mắt đọc boong
+              </span>
+            )}
           {showSafeArea && (
             <span className="flex items-center gap-1.5 whitespace-nowrap">
               <span className="w-3.5 border-t-[1.5px] border-dashed border-[#087F5B] inline-block" /> Lề an toàn ({safeInsetMm}mm)
