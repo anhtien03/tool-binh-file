@@ -3542,109 +3542,22 @@ export default function PdfEditor() {
         </div>
       </header>
 
-      {/* NON-BREAKING 2-STEP GUIDED WORKFLOW HEADER: Bước 1: Chế bản → Bước 2: Bình trang */}
-      {!isFocusMode && (() => {
-        const step1Tools = [
-          { id: 'bleed', label: 'Bù xén & Bế' },
-          { id: 'splitSheet', label: 'Tách tờ tem' },
-          { id: 'organizer', label: 'Xáo trang' },
-          { id: 'resize', label: 'Co giãn' },
-          { id: 'crop', label: 'Cắt khổ' },
-          { id: 'trimShift', label: 'Trim & Shift' },
-          { id: 'overlay', label: 'Đóng dấu / Watermark' },
-          { id: 'colorManage', label: 'Màu & Nét' },
-          { id: 'numbering', label: 'Số nhảy' },
-          { id: 'vdp', label: 'Trộn VDP' },
-          { id: 'preflight', label: 'Preflight' },
-        ];
-        const step2Tools = [
-          { id: 'namecard', label: 'Bình Lưới / Card' },
-          { id: 'sticker', label: 'Bình Tem Bế' },
-          { id: 'booklet', label: 'Bình Sách & Tờ gấp' },
-          { id: 'dieline', label: 'Khuôn Bế' },
-          { id: 'library', label: 'Thư viện ECMA' },
-          { id: 'quote', label: 'Báo giá' },
-        ];
-        const extraStep1Tools = [
-          { id: 'headerFooter', label: 'Đánh số trang' },
-          { id: 'split', label: 'Tách PDF' },
-          { id: 'insertPages', label: 'Chèn trang' },
-          { id: 'pdfOverlay', label: 'Chồng Vector' },
-          { id: 'flipShuffle', label: 'Lật / Xáo mặt' },
-        ];
-        const allStep1Tools = [...step1Tools, ...extraStep1Tools];
-        const isStep1Active = allStep1Tools.some((t) => t.id === activeStudio);
-        const isStep2Active = step2Tools.some((t) => t.id === activeStudio);
-        const activeStep1Tool = allStep1Tools.find((t) => t.id === activeStudio);
-        const activeStep2Tool = step2Tools.find((t) => t.id === activeStudio);
-        return (
-          <nav
-            aria-label="Quy trình 2 bước Chế bản và Bình trang"
-            data-testid="guided-workflow-bar"
-            className="bg-[#F8FAFC] border-b border-[#E2E8F0] px-3.5 py-1 flex items-center gap-2 shrink-0 select-none text-[11px]"
+      {projectStatusNote && (
+        <div
+          role="status"
+          className="bg-[#DDF5EC]/75 border-b border-[#087F5B]/25 px-3.5 py-1 flex items-center justify-between gap-2 shrink-0 text-[11px] font-medium text-[#064E3B]"
+        >
+          <span>{projectStatusNote}</span>
+          <button
+            type="button"
+            onClick={() => setProjectStatusNote('')}
+            aria-label="Đóng thông báo dự án"
+            className="text-[#087F5B] hover:text-[#064E3B] font-bold leading-none cursor-pointer px-1"
           >
-            <button
-              type="button"
-              onClick={() => {
-                setActiveStudio(isStep1Active ? activeStudio : 'bleed');
-                setShowSettingsPanel(true);
-                setCurrentSheetIndex(0);
-              }}
-              className={`flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border font-bold cursor-pointer transition-colors ${
-                isStep1Active
-                  ? 'bg-[#DDF5EC]/80 border-[#087F5B]/40 text-[#064E3B]'
-                  : 'bg-white border-[#E2E8F0] text-[#475569] hover:bg-[#F1F5F9]'
-              }`}
-            >
-              <span>Bước 1: Chế bản</span>
-              {activeStep1Tool && (
-                <span className="px-1.5 py-0.2 rounded bg-[#087F5B] text-white text-[10px] font-semibold">
-                  {activeStep1Tool.label}
-                </span>
-              )}
-            </button>
-
-            <span className="text-[#94A3B8] font-bold shrink-0" aria-hidden="true">
-              →
-            </span>
-
-            <button
-              type="button"
-              onClick={() => {
-                setActiveStudio(isStep2Active ? activeStudio : (v1StickerPayload ? 'sticker' : 'namecard'));
-                setShowSettingsPanel(true);
-                setCurrentSheetIndex(0);
-              }}
-              className={`flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border font-bold cursor-pointer transition-colors ${
-                isStep2Active
-                  ? 'bg-[#DDF5EC]/80 border-[#087F5B]/40 text-[#064E3B]'
-                  : 'bg-white border-[#E2E8F0] text-[#475569] hover:bg-[#F1F5F9]'
-              }`}
-            >
-              <span>Bước 2: Bình trang</span>
-              {activeStep2Tool && (
-                <span className="px-1.5 py-0.2 rounded bg-[#087F5B] text-white text-[10px] font-semibold">
-                  {activeStep2Tool.label}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setStudioMenuOpen(true)}
-              className="text-[10.5px] font-semibold text-[#64748B] hover:text-[#087F5B] px-2 py-0.5 rounded hover:bg-[#E2E8F0]/50 cursor-pointer transition-colors"
-            >
-              Đổi công cụ (Ctrl+K) ▾
-            </button>
-
-            {projectStatusNote && (
-              <span className="ml-auto text-[10.5px] font-medium text-[#087F5B] whitespace-nowrap shrink-0">
-                {projectStatusNote}
-              </span>
-            )}
-          </nav>
-        );
-      })()}
+            ×
+          </button>
+        </div>
+      )}
 
       {/* EDGE-TO-EDGE 4-ZONE DESKTOP SHELL: [LEFT PAGES] | [CENTER WORKSPACE] | [RIGHT SETTINGS] | [FAR-RIGHT TOOLS] */}
       <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden bg-[#F3F5F7]">

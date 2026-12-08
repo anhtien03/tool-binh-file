@@ -186,10 +186,9 @@ test('PdfEditor.jsx wires .printkit Project Save/Load toolbar controls and round
   assert.deepEqual(unpacked.assets[0].bytes, samplePdf);
 });
 
-test('PdfEditor.jsx renders non-breaking 2-Step Guided Workflow bar and preserves existing studios & V1 handoff', () => {
-  assert.ok(pdfEditorSrc.includes('data-testid="guided-workflow-bar"'), 'Missing guided-workflow-bar');
-  assert.ok(pdfEditorSrc.includes('Bước 1: Chế bản'), 'Missing Bước 1: Chế bản label');
-  assert.ok(pdfEditorSrc.includes('Bước 2: Bình trang'), 'Missing Bước 2: Bình trang label');
+test('PdfEditor.jsx preserves all studios in StudioSwitcher / tool rail and preserves V1 handoff', () => {
+  assert.ok(!pdfEditorSrc.includes('data-testid="guided-workflow-bar"'), 'Redundant guided-workflow-bar must be removed');
+  assert.ok(pdfEditorSrc.includes('StudioSwitcherMenu'), 'Top-bar StudioSwitcherMenu must remain intact');
 
   const step1Ids = ['bleed', 'organizer', 'resize', 'crop', 'trimShift', 'numbering', 'vdp', 'preflight'];
   const step2Ids = ['namecard', 'sticker', 'booklet', 'dieline', 'library', 'quote'];

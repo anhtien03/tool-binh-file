@@ -103,12 +103,12 @@ test('PdfEditor.jsx wires 1-Click Auto-Fix actions, friendly status header, and 
   );
 });
 
-test('PdfEditor.jsx wires overlay (Đóng dấu / Watermark) in Bước 1 quick bar, studio rail, and FilePrepStudio mount', () => {
-  // 1. In Bước 1: Chế bản quick bar (step1Tools)
+test('PdfEditor.jsx wires overlay (Đóng dấu / Watermark) in StudioSwitcher, studio rail, and FilePrepStudio mount', () => {
+  // 1. In StudioSwitcherMenu (Chuẩn hóa File PDF)
   assert.match(
     pdfEditorSrc,
-    /const step1Tools = \[[\s\S]*?\{\s*id:\s*'overlay',\s*label:\s*'Đóng dấu \/ Watermark'\s*\}[\s\S]*?\];/,
-    'step1Tools must include overlay (Đóng dấu / Watermark)'
+    /title:\s*'Chuẩn hóa File PDF'[\s\S]*?id:\s*'overlay'[\s\S]*?label:\s*'Đóng dấu \/ Watermark'/,
+    'StudioSwitcherMenu must include overlay (Đóng dấu / Watermark)'
   );
 
   // 2. In studio navigation rail (XỬ LÝ FILE)
