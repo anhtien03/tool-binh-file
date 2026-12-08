@@ -2383,29 +2383,37 @@ export function resolvePairwiseContourCollisionsMm(
   const boxes = rings.map((r) => polyBoundsMm(r));
   const areas = rings.map((r) => polyAbsAreaMm2(r));
 
-  // 1. Detect true 100%-nested tiny inner duplicate artifacts (strictly inside a much larger contour)
+  // 1. Detect nested / heavily-swallowed inner contours (including 4-vertex forced-rect boxes whose vertices
+  // poke out slightly on one edge while >= 82% of their interior area lies inside a much larger contour)
   const droppedNested = new Set();
   for (let i = 0; i < contoursMm.length; i++) {
     if (droppedNested.has(i) || rings[i].length < 3) continue;
+    const bi = boxes[i];
+    if (!(bi.w > 0.05 && bi.h > 0.05)) continue;
     for (let j = 0; j < contoursMm.length; j++) {
       if (i === j || droppedNested.has(j) || rings[j].length < 3) continue;
-      if (areas[i] >= areas[j] * 0.25) continue;
-      if (
-        boxes[i].minX <= boxes[j].minX ||
-        boxes[i].maxX >= boxes[j].maxX ||
-        boxes[i].minY <= boxes[j].minY ||
-        boxes[i].maxY >= boxes[j].maxY
-      ) {
-        continue;
+      if (areas[i] >= areas[j] * 0.65) continue;
+      const bj = boxes[j];
+      const ix0 = Math.max(bi.minX, bj.minX);
+      const iy0 = Math.max(bi.minY, bj.minY);
+      const ix1 = Math.min(bi.maxX, bj.maxX);
+      const iy1 = Math.min(bi.maxY, bj.maxY);
+      if (ix1 <= ix0 || iy1 <= iy0) continue;
+      const boxOverlapRatio = ((ix1 - ix0) * (iy1 - iy0)) / Math.max(1e-6, bi.w * bi.h);
+      if (boxOverlapRatio < 0.82) continue;
+
+      let insideICnt = 0;
+      let totalICnt = 0;
+      for (let gy = 0; gy < 5; gy++) {
+        const sy = bi.minY + ((gy + 0.5) / 5) * bi.h;
+        for (let gx = 0; gx < 5; gx++) {
+          const sx = bi.minX + ((gx + 0.5) / 5) * bi.w;
+          if (!pointInPolygonMm(rings[i], sx, sy)) continue;
+          totalICnt++;
+          if (pointInPolygonMm(rings[j], sx, sy)) insideICnt++;
+        }
       }
-      let insideCnt = 0;
-      const step = Math.max(1, Math.floor(rings[i].length / 24));
-      let tested = 0;
-      for (let k = 0; k < rings[i].length; k += step) {
-        tested++;
-        if (pointInPolygonMm(rings[j], rings[i][k][0], rings[i][k][1])) insideCnt++;
-      }
-      if (tested > 0 && insideCnt === tested) {
+      if (totalICnt > 0 && insideICnt / totalICnt >= 0.82) {
         droppedNested.add(i);
         break;
       }
@@ -2472,6 +2480,7 @@ export function resolvePairwiseContourCollisionsMm(
 
   const outContours = [...workContours];
   const modifiedIndices = new Set();
+  const vanishedIndices = new Set();
 
   for (let k = 0; k < n; k++) {
     const nbrs = neighborsOf[k];
@@ -2523,9 +2532,15 @@ export function resolvePairwiseContourCollisionsMm(
     }
 
     const solid = keepLargestSolidComponent(parted, gw, gh);
-    if (!solid) continue;
+    if (!solid) {
+      vanishedIndices.add(k);
+      continue;
+    }
     const loopPx = traceSingleMaskLoopPx(solid, gw, gh);
-    if (!loopPx) continue;
+    if (!loopPx) {
+      vanishedIndices.add(k);
+      continue;
+    }
 
     const rawPtsMm = loopPx.map(([px, py]) => [x0 + (px + 0.5) / scale, y0 + (py + 0.5) / scale]);
     const fitted = fitCornerPreservingBezier(rawPtsMm, fitOpts);
@@ -2568,16 +2583,31 @@ export function resolvePairwiseContourCollisionsMm(
     }
   }
 
-  outContours.bleedContoursMm = outBleeds;
-  outContours.bleedReport = workBleedReport;
-  outContours.provenance = contoursMm.provenance;
-  outContours.groupingReport = contoursMm.groupingReport;
-  outContours.collisionResolvedCount = modifiedIndices.size + droppedNested.size;
-  outContours.validation = validateContoursGeometry(outContours, outBleeds, totalWidthMm, totalHeightMm, {
+  let finalContours = outContours;
+  let finalBleeds = outBleeds;
+  let finalReport = workBleedReport;
+  if (vanishedIndices.size > 0) {
+    finalContours = [];
+    finalBleeds = [];
+    finalReport = [];
+    for (let i = 0; i < n; i++) {
+      if (vanishedIndices.has(i)) continue;
+      finalContours.push(outContours[i]);
+      if (outBleeds[i]) finalBleeds.push(outBleeds[i]);
+      if (workBleedReport[i]) finalReport.push(workBleedReport[i]);
+    }
+  }
+
+  finalContours.bleedContoursMm = finalBleeds;
+  finalContours.bleedReport = finalReport;
+  finalContours.provenance = contoursMm.provenance;
+  finalContours.groupingReport = contoursMm.groupingReport;
+  finalContours.collisionResolvedCount = modifiedIndices.size + droppedNested.size + vanishedIndices.size;
+  finalContours.validation = validateContoursGeometry(finalContours, finalBleeds, totalWidthMm, totalHeightMm, {
     targetBleedMm: bleedOffsetMm > 0.05 ? bleedOffsetMm : null,
   });
 
-  return outContours;
+  return finalContours;
 }
 
 /**

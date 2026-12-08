@@ -21,6 +21,10 @@ import {
   computeEnhancedStickerImpositionPlan,
   buildStraightGridCutSvg,
 } from '../resources/js/engine/straightGridCutlineExtension.js';
+import {
+  buildContourFromTrimBoxMm,
+  resolvePairwiseContourCollisionsMm,
+} from '../resources/js/engine/contourEditHelpers.js';
 
 // Headless 2D canvas shim for Node tests (with multi-subpath even-odd fill & clip stack)
 function makeMockCanvas(w = 64, h = 64, initRgba = null) {
@@ -516,4 +520,48 @@ test('UFI-05: Avitech shop standard L2409.064 — 115x70mm Dutch-Cut (13/sheet, 
     pontMarks: sh50.pontMarks,
   });
   assert.ok(svg50.includes('M 15 10 L 10 10 L 10 15'), 'Expected exact 5mm Avitech L-mark arm in exported SVG');
+});
+
+test('UFI-06: Single-label Xén vuông góc (54x43mm PAGE_RECT_TRIM -> 1 clean rect) & swallowed forced-rect box collision cleanup (0 collisions)', () => {
+  // 1) "Xén vuông góc" on a 54x43mm single-label PDF without separate TrimBox produces 1 clean 54x43mm CUT + 1.5mm BLEED
+  const rectContours = buildContourFromTrimBoxMm(
+    {
+      hasExplicitTrimBox: true,
+      hasExistingBleed: false,
+      existingBleedMm: { top: 0, right: 0, bottom: 0, left: 0, min: 0 },
+      pageWidthMm: 54,
+      pageHeightMm: 43,
+      trimRectMm: { x: 0, y: 0, w: 54, h: 43 },
+    },
+    { offsetMm: 0, extraBleedMm: 1.5 }
+  );
+  assert.equal(rectContours.length, 1);
+  assert.equal(rectContours.bleedContoursMm.length, 1);
+  const vRect = validateContoursGeometry(rectContours, rectContours.bleedContoursMm, 54, 43, { targetBleedMm: 1.5 });
+  assert.equal(vRect.collisions.length, 0);
+  assert.equal(vRect.errors.length, 0);
+
+  // 2) Even if user forces "Tách nhiều tem" + "Ép Chữ nhật" on multi-paragraph text where Box #3 pokes out 0.7mm
+  //    on the right while 98% of Box #3 is swallowed inside Box #2, resolvePairwiseContourCollisionsMm absorbs Box #3
+  //    cleanly with ZERO CUT collisions!
+  const box1 = [[11, 2], [43, 2], [43, 7.2], [11, 7.2]];
+  const box2 = [[3.5, 6.8], [49.5, 6.8], [49.5, 40.5], [3.5, 40.5]];
+  const box3 = [[16, 24.5], [50.2, 24.5], [50.2, 33], [16, 33]];
+  const raw3 = [box1, box2, box3];
+  raw3.bleedContoursMm = [
+    [[9.5, 0.5], [44.5, 0.5], [44.5, 8.7], [9.5, 8.7]],
+    [[2, 5.3], [51, 5.3], [51, 42], [2, 42]],
+    [[14.5, 23], [51.7, 23], [51.7, 34.5], [14.5, 34.5]],
+  ];
+  const resolved = resolvePairwiseContourCollisionsMm(raw3, {
+    totalWidthMm: 54,
+    totalHeightMm: 43,
+    bleedOffsetMm: 1.5,
+  });
+  assert.equal(
+    resolved.validation.collisions.length,
+    0,
+    `Expected 0 CUT collisions after resolving swallowed forced-rect boxes, got ${JSON.stringify(resolved.validation.collisions)}`
+  );
+  assert.equal(resolved.validation.errors.length, 0, `Expected 0 validation errors, got ${JSON.stringify(resolved.validation.errors)}`);
 });
