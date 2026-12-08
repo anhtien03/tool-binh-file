@@ -558,3 +558,135 @@ export function buildBleedFilledExportCanvas(
   ctx.drawImage(transparentCanvas || rawCanvas, 0, 0, out.width, out.height);
   return out;
 }
+
+function shiftSingleContourMm(poly, dxMm, dyMm) {
+  if (!Array.isArray(poly)) return poly;
+  const shifted = poly.map(([x, y]) => [x + dxMm, y + dyMm]);
+  if (Array.isArray(poly.beziersMm)) {
+    shifted.beziersMm = poly.beziersMm.map((cmd) => {
+      if (cmd.type === 'M' || cmd.type === 'L') {
+        return { type: cmd.type, to: [cmd.to[0] + dxMm, cmd.to[1] + dyMm] };
+      }
+      if (cmd.type === 'C') {
+        return {
+          type: 'C',
+          c1: [cmd.c1[0] + dxMm, cmd.c1[1] + dyMm],
+          c2: [cmd.c2[0] + dxMm, cmd.c2[1] + dyMm],
+          to: [cmd.to[0] + dxMm, cmd.to[1] + dyMm],
+        };
+      }
+      return { ...cmd };
+    });
+  }
+  if (poly.closed !== undefined) shifted.closed = poly.closed;
+  if (poly.compIdx !== undefined) shifted.compIdx = poly.compIdx;
+  if (poly.provenance !== undefined) shifted.provenance = poly.provenance;
+  if (poly.cornerCount !== undefined) shifted.cornerCount = poly.cornerCount;
+  if (poly.winding !== undefined) shifted.winding = poly.winding;
+  if (poly.sourceMeta !== undefined) shifted.sourceMeta = poly.sourceMeta;
+  if (poly.mergedFrom !== undefined) shifted.mergedFrom = poly.mergedFrom;
+  return shifted;
+}
+
+/**
+ * Prepare a clean bleed-filled canvas + shifted contoursMm for V1 Imposition Handoff.
+ * When any sticker sits flush against the edge of the source image (so its +offsetMm CUT or +bleedOffsetMm BLEED
+ * extends < 0 or > sizeMm.w/h), adds a minimal outer margin `padMm` so 100% of outward bleed is painted
+ * and `cropBoxMm` in `buildStudioStickerJobsV1` never clamps at 0 (preserving 0.0000mm 1:1 PRINT/CUT alignment).
+ * When all contours already lie strictly inside `[0..sizeMm.w, 0..sizeMm.h]`, `padMm === 0` (zero change).
+ */
+export function buildPaddedHandoffCanvasAndContours(
+  rawCanvas,
+  transparentCanvas,
+  sizeMm,
+  contoursMm,
+  { applyBleedFill = true, mode = 'auto', solidColorHex = '#ffffff', bleedOffsetMm = 0 } = {}
+) {
+  if (!rawCanvas || !Array.isArray(contoursMm) || contoursMm.length === 0) {
+    return { canvas: rawCanvas, sizeMm, contoursMm };
+  }
+
+  const bleedList = Array.isArray(contoursMm.bleedContoursMm) ? contoursMm.bleedContoursMm : [];
+  let minX = 0;
+  let minY = 0;
+  let maxX = sizeMm.w;
+  let maxY = sizeMm.h;
+
+  const scanRing = (poly) => {
+    if (!Array.isArray(poly)) return;
+    for (const pt of poly) {
+      if (!Array.isArray(pt)) continue;
+      if (pt[0] < minX) minX = pt[0];
+      if (pt[1] < minY) minY = pt[1];
+      if (pt[0] > maxX) maxX = pt[0];
+      if (pt[1] > maxY) maxY = pt[1];
+    }
+  };
+  for (const c of contoursMm) scanRing(c);
+  for (const b of bleedList) scanRing(b);
+
+  const overhangMm = Math.max(0, -minX, -minY, maxX - sizeMm.w, maxY - sizeMm.h);
+  if (overhangMm <= 0.05) {
+    const clean = applyBleedFill
+      ? buildBleedFilledExportCanvas(rawCanvas, transparentCanvas, sizeMm, contoursMm, { mode, solidColorHex })
+      : rawCanvas;
+    return { canvas: clean, sizeMm: { w: sizeMm.w, h: sizeMm.h }, contoursMm };
+  }
+
+  const padMm = Math.ceil(overhangMm + Math.max(0.5, Number(bleedOffsetMm) || 0) + 0.5);
+  const scaleX = rawCanvas.width / Math.max(1, sizeMm.w);
+  const scaleY = rawCanvas.height / Math.max(1, sizeMm.h);
+  const newWmm = sizeMm.w + padMm * 2;
+  const newHmm = sizeMm.h + padMm * 2;
+
+  const out = document.createElement('canvas');
+  out.width = Math.max(16, Math.round(newWmm * scaleX));
+  out.height = Math.max(16, Math.round(newHmm * scaleY));
+  const ctx = out.getContext('2d');
+  ctx.clearRect(0, 0, out.width, out.height);
+
+  const x0 = padMm * scaleX;
+  const y0 = padMm * scaleY;
+
+  if (applyBleedFill && mode !== 'off' && bleedList.length > 0) {
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    for (let i = 0; i < bleedList.length; i++) {
+      paintStickerBleedZone(ctx, rawCanvas, contoursMm[i], bleedList[i], sizeMm, padMm, scaleX, scaleY, {
+        mode,
+        solidColorHex,
+        safetyStrokePx: 0.7 * scaleX,
+      });
+    }
+    compositeOriginalInsideCutContours(
+      ctx,
+      rawCanvas,
+      contoursMm,
+      padMm,
+      scaleX,
+      scaleY,
+      x0,
+      y0,
+      rawCanvas.width,
+      rawCanvas.height
+    );
+    ctx.drawImage(transparentCanvas || rawCanvas, x0, y0, rawCanvas.width, rawCanvas.height);
+  } else {
+    ctx.drawImage(rawCanvas, x0, y0, rawCanvas.width, rawCanvas.height);
+  }
+
+  const shiftedContours = contoursMm.map((c) => shiftSingleContourMm(c, padMm, padMm));
+  if (bleedList.length > 0) {
+    shiftedContours.bleedContoursMm = bleedList.map((b) => shiftSingleContourMm(b, padMm, padMm));
+  }
+  if (contoursMm.bleedReport !== undefined) shiftedContours.bleedReport = contoursMm.bleedReport;
+  if (contoursMm.provenance !== undefined) shiftedContours.provenance = contoursMm.provenance;
+  if (contoursMm.validation !== undefined) shiftedContours.validation = contoursMm.validation;
+  if (contoursMm.groupingReport !== undefined) shiftedContours.groupingReport = contoursMm.groupingReport;
+
+  return {
+    canvas: out,
+    sizeMm: { w: newWmm, h: newHmm },
+    contoursMm: shiftedContours,
+  };
+}

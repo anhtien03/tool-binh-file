@@ -12,6 +12,7 @@ import {
   buildPaperTransparentCanvas,
   drawContourBleedFillPreview,
   buildBleedFilledExportCanvas,
+  buildPaddedHandoffCanvasAndContours,
 } from '../engine/contourBleedFill.js';
 import { MM_TO_PT } from '../engine/impositionEngine.js';
 import {
@@ -737,12 +738,11 @@ export default function BleedAndContourStudio({
   useEffect(() => {
     if (!sourceFile) return;
     const cachedBleed = getCachedBleedStudioDoc(sourceFile);
-      if (!cachedBleed) return;
-      if (sourceType === 'pdf' && cachedBleed.sourceType === 'pdf') {
-        cachedBleed.activePdfPage = activePdfPage;
-        cachedBleed.pageStates = pageStates;
-      }
-    }, [sourceFile, sourceType, activePdfPage, pageStates]);
+    if (sourceType === 'pdf' && cachedBleed.sourceType === 'pdf') {
+      cachedBleed.activePdfPage = activePdfPage;
+      cachedBleed.pageStates = pageStates;
+    }
+  }, [sourceFile, sourceType, activePdfPage, pageStates]);
   if (sourceType === 'image' && cachedBleed.sourceType === 'image') {
     cachedBleed.sizeMm = sizeMm;
   }
@@ -764,6 +764,32 @@ export default function BleedAndContourStudio({
     brushStrokeCount,
   };
 }, [
+    if (!cachedBleed) return;
+if (sourceType === 'pdf' && cachedBleed.sourceType === 'pdf') {
+  cachedBleed.activePdfPage = activePdfPage;
+  cachedBleed.pageStates = pageStates;
+}
+if (sourceType === 'image' && cachedBleed.sourceType === 'image') {
+  cachedBleed.sizeMm = sizeMm;
+}
+cachedBleed.savedStudioState = {
+  sizeMm,
+  offsetMm,
+  bleedOffsetMm,
+  showBleedContour,
+  contourBleedFillMode,
+  contourBleedColorHex,
+  cornerRadiusMm,
+  minAreaMm2,
+  mergeGapMm,
+  cleanPrintedOutlines,
+  mergedGroups,
+  splitStrokesMm,
+  perStickerOverrides,
+  manualMaskCanvas: manualMaskCanvasRef.current,
+  brushStrokeCount,
+};
+  }, [
   sourceFile,
   sourceType,
   activePdfPage,
@@ -1463,6 +1489,7 @@ useEffect(() => {
   }
 }, [renderedCanvas, transparentArtworkCanvas, subMode, sizeMm, offsetMm, bleedOffsetMm, showBleedContour, contourBleedFillMode, contourBleedColorHex, contoursMm, bleedAllMm, bleedEdges, fillMode, solidColorHex, zoom, selectedStickerIdx]);
   }, [renderedCanvas, transparentArtworkCanvas, subMode, sizeMm, offsetMm, bleedOffsetMm, showBleedContour, contourBleedFillMode, contourBleedColorHex, contoursMm, bleedAllMm, bleedEdges, fillMode, solidColorHex, zoom, selectedStickerIdx, manualEditTool, selectedStickerIndices]);
+}, [renderedCanvas, transparentArtworkCanvas, subMode, sizeMm, offsetMm, bleedOffsetMm, showBleedContour, contourBleedFillMode, contourBleedColorHex, contoursMm, bleedAllMm, bleedEdges, fillMode, solidColorHex, zoom, selectedStickerIdx, manualEditTool, selectedStickerIndices]);
 
 // Direct Mouse Wheel Zoom (up to 1000%)
 useEffect(() => {
@@ -2096,10 +2123,10 @@ return (
             onPointerCancel={handleCanvasPointerUp}
             className={`bg-white block ${isBrushToolActive ? 'cursor-crosshair touch-none' : ''}`}
             className={`bg-white block ${isBrushToolActive
-                ? 'cursor-crosshair touch-none'
-                : manualEditTool === MANUAL_EDIT_TOOLS.MERGE_STICKER
-                  ? 'cursor-pointer'
-                  : ''
+              ? 'cursor-crosshair touch-none'
+              : manualEditTool === MANUAL_EDIT_TOOLS.MERGE_STICKER
+                ? 'cursor-pointer'
+                : ''
               }`}
             style={{ boxShadow: '0 14px 36px rgba(0,0,0,0.4)' }}
           />
@@ -2138,8 +2165,8 @@ return (
     {/* MIDDLE-RIGHT: PENPOT-REFINED SETTINGS & STICKY EXPORT PANEL (CSS-hidden on collapse to preserve scroll & state) */}
     <aside
       className={`${settingsCollapsed || isFocusMode
-          ? 'hidden'
-          : 'w-[288px] xl:w-[320px] flex'
+        ? 'hidden'
+        : 'w-[288px] xl:w-[320px] flex'
         } pk-panel-transition bg-white border-l border-[#E2E8F0] flex-col h-full shrink-0 overflow-hidden`}
     >
       {/* Sticky Inspector Header */}
@@ -2203,8 +2230,8 @@ return (
                 : 'Khôi phục thông số mặc định'
             }
             className={`h-7 px-1.5 rounded-md flex items-center justify-center gap-1 cursor-pointer transition-colors ${undoDepth > 0
-                ? 'bg-amber-50 border border-amber-300 text-amber-800 hover:bg-amber-100 font-bold text-[10px]'
-                : 'hover:bg-amber-50 text-[#64748B] hover:text-amber-600 w-7'
+              ? 'bg-amber-50 border border-amber-300 text-amber-800 hover:bg-amber-100 font-bold text-[10px]'
+              : 'hover:bg-amber-50 text-[#64748B] hover:text-amber-600 w-7'
               }`}
           >
             <PkIcon name="undo" className="w-3.5 h-3.5" />
@@ -2781,17 +2808,38 @@ return (
               <div className="flex items-center justify-between gap-1">
                 <span className="text-[11px] font-extrabold text-slate-800 tracking-wide">SỬA NHANH VÙNG TEM</span>
                 {(manualMaskRevision > 0 || mergedGroups.length > 0 || manualEditTool !== MANUAL_EDIT_TOOLS.NONE) && (
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-extrabold text-slate-800 tracking-wide">SỬA NHANH VÙNG TEM</span>
+              <div className="flex items-center gap-2">
+                {undoDepth > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleUndoLastEdit}
+                    title="Quay lại bước tách/gộp/vẽ vừa làm (Ctrl+Z)"
+                    className="px-1.5 py-0.5 rounded bg-amber-50 hover:bg-amber-100 border border-amber-300 text-[10px] font-bold text-amber-800 cursor-pointer"
+                  >
+                    ↩ Quay lại ({undoDepth})
+                  </button>
+                )}
+                {(brushStrokeCount > 0 || splitStrokesMm.length > 0 || mergedGroups.length > 0 || manualEditTool !== MANUAL_EDIT_TOOLS.NONE) && (
                   <button
                     type="button"
                     onClick={() => {
+                      pushEditUndoSnapshot();
                       setManualEditTool(MANUAL_EDIT_TOOLS.NONE);
                       manualMaskCanvasRef.current = null;
                       setManualMaskRevision(0);
+                      brushUndoStackRef.current = [];
+                      setBrushStrokeCount(0);
+                      setSplitStrokesMm([]);
                       setMergedGroups([]);
+                      setSelectedStickerIndices([]);
+                      setManualMaskRevision((r) => r + 1);
                     }}
                     className="text-[10px] font-bold text-rose-600 hover:underline cursor-pointer"
                   >
                     Xóa sửa thủ công
+                    Xóa hết
                   </button>
                 )}
                 <div className="flex items-center gap-2">
@@ -2826,6 +2874,7 @@ return (
                   )}
                 </div>
               </div>
+            </div>
 
               <div className="grid grid-cols-2 gap-1.5">
                 {[
@@ -2854,935 +2903,1062 @@ return (
               </div>
 
               {isBrushToolActive && (
-                <div className="flex flex-col gap-1 bg-purple-50/60 border border-purple-200 rounded-lg p-2">
-                  <div className="flex items-center justify-between text-[10px]">
-                    <span className="font-semibold text-purple-800">
-                      {manualEditTool === MANUAL_EDIT_TOOLS.ERASE_SHADOW
-                        ? '🖌️ Quét đỏ lên vùng bóng cần loại bỏ'
-                        : manualEditTool === MANUAL_EDIT_TOOLS.SPLIT_STICKER
-                          ? '✂️ Kéo nét xanh dương cắt ngang chỗ 2 tem dính nhau'
-                          : '🖌️ Quét xanh lên vùng chi tiết cần giữ lại'}
-                    </span>
-                    <span className="font-mono font-bold text-purple-700">
-                      {manualEditTool === MANUAL_EDIT_TOOLS.SPLIT_STICKER ? Math.min(brushRadiusMm, 2.0) : brushRadiusMm} mm
+                  <div className="flex flex-col gap-1 bg-purple-50/60 border border-purple-200 rounded-lg p-2">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="font-semibold text-purple-800">
+                        {manualEditTool === MANUAL_EDIT_TOOLS.ERASE_SHADOW
+                          ? '🖌️ Quét đỏ lên vùng bóng cần loại bỏ'
+                          : manualEditTool === MANUAL_EDIT_TOOLS.SPLIT_STICKER
+                            ? '✂️ Kéo nét xanh dương cắt ngang chỗ 2 tem dính nhau'
+                            : '🖌️ Quét xanh lên vùng chi tiết cần giữ lại'}
+                      </span>
+                      <span className="font-mono font-bold text-purple-700">
+                        {manualEditTool === MANUAL_EDIT_TOOLS.SPLIT_STICKER ? Math.min(brushRadiusMm, 2.0) : brushRadiusMm} mm
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0.5"
+                      max="10"
+                      step="0.5"
+                      value={brushRadiusMm}
+                      onChange={(e) => setBrushRadiusMm(parseFloat(e.target.value))}
+                      className="w-full accent-[#087F5B]"
+                    />
+                    <div className="flex items-center justify-between gap-1.5 pt-0.5">
+                      <button
+                        type="button"
+                        disabled={brushUndoStackRef.current.length === 0}
+                        disabled={undoDepth === 0}
+                        onClick={handleUndoBrushStroke}
+                        className="px-2 py-0.5 rounded bg-white border border-[#CBD5E1] hover:border-[#087F5B] text-[10px] font-semibold text-[#17212F] disabled:opacity-40 cursor-pointer"
+                      >
+                        Hoàn tác nét cọ
+                        ↩ Hoàn tác nét vừa vẽ
+                      </button>
+                      <span className="text-[10px] font-mono text-[#64748B]">
+                        {manualMaskRevision > 0 ? `Đã vẽ ${manualMaskRevision} nét` : 'Kéo chuột trên ảnh để vẽ'}
+                        {brushStrokeCount > 0 ? `Đã vẽ ${brushStrokeCount} nét` : 'Kéo chuột cắt xuyên qua tem'}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {/* White Background Threshold Slider (Card 12) */}
+                <div className="flex flex-col gap-1 pt-1.5 border-t border-[#F1F5F9]">
+                  <div className="flex items-center justify-between text-[10.5px]">
+                    <span className="font-semibold text-[#475569]">Ngưỡng xóa nền trắng</span>
+                    <span className="font-mono font-bold text-[#087F5B]">
+                      {whiteBgThreshold >= 255 ? 'Tự động' : `≥ ${whiteBgThreshold}`}
                     </span>
                   </div>
                   <input
                     type="range"
-                    min="0.5"
-                    max="10"
-                    step="0.5"
-                    value={brushRadiusMm}
-                    onChange={(e) => setBrushRadiusMm(parseFloat(e.target.value))}
+                    min="200"
+                    max="255"
+                    step="1"
+                    value={whiteBgThreshold}
+                    onChange={(e) => setWhiteBgThreshold(parseInt(e.target.value, 10))}
                     className="w-full accent-[#087F5B]"
                   />
-                  <div className="flex items-center justify-between gap-1.5 pt-0.5">
-                    <button
-                      type="button"
-                      disabled={brushUndoStackRef.current.length === 0}
-                      disabled={undoDepth === 0}
-                      onClick={handleUndoBrushStroke}
-                      className="px-2 py-0.5 rounded bg-white border border-[#CBD5E1] hover:border-[#087F5B] text-[10px] font-semibold text-[#17212F] disabled:opacity-40 cursor-pointer"
-                    >
-                      Hoàn tác nét cọ
-                      ↩ Hoàn tác nét vừa vẽ
-                    </button>
-                    <span className="text-[10px] font-mono text-[#64748B]">
-                      {manualMaskRevision > 0 ? `Đã vẽ ${manualMaskRevision} nét` : 'Kéo chuột trên ảnh để vẽ'}
-                      {brushStrokeCount > 0 ? `Đã vẽ ${brushStrokeCount} nét` : 'Kéo chuột cắt xuyên qua tem'}
-                    </span>
-                  </div>
                 </div>
-              )}
 
-              {/* White Background Threshold Slider (Card 12) */}
-              <div className="flex flex-col gap-1 pt-1.5 border-t border-[#F1F5F9]">
-                <div className="flex items-center justify-between text-[10.5px]">
-                  <span className="font-semibold text-[#475569]">Ngưỡng xóa nền trắng</span>
-                  <span className="font-mono font-bold text-[#087F5B]">
-                    {whiteBgThreshold >= 255 ? 'Tự động' : `≥ ${whiteBgThreshold}`}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min="200"
-                  max="255"
-                  step="1"
-                  value={whiteBgThreshold}
-                  onChange={(e) => setWhiteBgThreshold(parseInt(e.target.value, 10))}
-                  className="w-full accent-[#087F5B]"
-                />
-              </div>
-
-              {manualEditTool === MANUAL_EDIT_TOOLS.MERGE_STICKER && (
-                <div className="flex flex-col gap-1.5 bg-purple-50/60 border border-purple-200 rounded-lg p-2">
-                  <div className="text-[10px] text-purple-800 font-medium">
-                    Click chọn từ 2 tem trở lên trên ảnh rồi bấm Gộp ({selectedStickerIndices.length} tem đang chọn).
-                    <div className="flex flex-col gap-2 bg-purple-50/60 border border-purple-200 rounded-lg p-2">
-                      <div className="text-[10px] text-purple-800 font-medium leading-snug">
-                        Click trực tiếp vào các tem trên ảnh (hoặc bấm số bên dưới) để chọn 2+ tem cần gộp ({selectedStickerIndices.length} đang chọn):
-                      </div>
-                      {contoursMm.length > 1 && (
-                        <div className="flex flex-wrap gap-1 max-h-20 overflow-y-auto">
-                          {contoursMm.map((poly, idx) => {
-                            const cIdx = poly.compIdx !== undefined ? poly.compIdx : idx;
-                            const picked = selectedStickerIndices.includes(cIdx);
-                            return (
-                              <button
-                                key={`merge-chip-${cIdx}-${idx}`}
-                                type="button"
-                                onClick={() =>
-                                  setSelectedStickerIndices((prev) =>
-                                    prev.includes(cIdx) ? prev.filter((id) => id !== cIdx) : [...prev, cIdx]
-                                  )
-                                }
-                                className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold cursor-pointer transition-colors ${picked
+                {manualEditTool === MANUAL_EDIT_TOOLS.MERGE_STICKER && (
+                  <div className="flex flex-col gap-1.5 bg-purple-50/60 border border-purple-200 rounded-lg p-2">
+                    <div className="text-[10px] text-purple-800 font-medium">
+                      Click chọn từ 2 tem trở lên trên ảnh rồi bấm Gộp ({selectedStickerIndices.length} tem đang chọn).
+                      <div className="flex flex-col gap-2 bg-purple-50/60 border border-purple-200 rounded-lg p-2">
+                        <div className="text-[10px] text-purple-800 font-medium leading-snug">
+                          Click trực tiếp vào các tem trên ảnh (hoặc bấm số bên dưới) để chọn 2+ tem cần gộp ({selectedStickerIndices.length} đang chọn):
+                        </div>
+                        {contoursMm.length > 1 && (
+                          <div className="flex flex-wrap gap-1 max-h-20 overflow-y-auto">
+                            {contoursMm.map((poly, idx) => {
+                              const cIdx = poly.compIdx !== undefined ? poly.compIdx : idx;
+                              const picked = selectedStickerIndices.includes(cIdx);
+                              return (
+                                <button
+                                  key={`merge-chip-${cIdx}-${idx}`}
+                                  type="button"
+                                  onClick={() =>
+                                    setSelectedStickerIndices((prev) =>
+                                      prev.includes(cIdx) ? prev.filter((id) => id !== cIdx) : [...prev, cIdx]
+                                    )
+                                  }
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold cursor-pointer transition-colors ${picked
                                     ? 'bg-purple-600 text-white shadow-2xs'
                                     : 'bg-white border border-purple-200 text-slate-700 hover:bg-purple-100'
-                                  }`}
-                              >
-                                #{idx + 1}{picked ? ' ✓' : ''}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          disabled={selectedStickerIndices.length < 2}
-                          onClick={() => {
-                            if (selectedStickerIndices.length < 2) return;
-                            pushEditUndoSnapshot();
-                            setMergedGroups((prev) => [...prev, [...selectedStickerIndices]]);
-                            setSelectedStickerIndices([selectedStickerIndices[0]]);
-                            setSelectedStickerIndices([]);
-                          }}
-                          className="flex-1 py-1 px-2 rounded-lg bg-purple-600 hover:bg-purple-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-[10px] font-bold cursor-pointer"
-                        >
-                          Gộp {selectedStickerIndices.length} tem đã chọn
-                          🔗 Gộp {selectedStickerIndices.length} tem đã chọn
-                        </button>
-                        {mergedGroups.length > 0 && (
-                          {
-                            selectedStickerIndices.length > 0 && (
+                                    }`}
+                                >
+                                  #{idx + 1}{picked ? ' ✓' : ''}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={selectedStickerIndices.length < 2}
+                            onClick={() => {
+                              if (selectedStickerIndices.length < 2) return;
+                              pushEditUndoSnapshot();
+                              setMergedGroups((prev) => [...prev, [...selectedStickerIndices]]);
+                              setSelectedStickerIndices([selectedStickerIndices[0]]);
+                              setSelectedStickerIndices([]);
+                            }}
+                            className="flex-1 py-1 px-2 rounded-lg bg-purple-600 hover:bg-purple-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-[10px] font-bold cursor-pointer"
+                          >
+                            Gộp {selectedStickerIndices.length} tem đã chọn
+                            🔗 Gộp {selectedStickerIndices.length} tem đã chọn
+                          </button>
+                          {mergedGroups.length > 0 && (
+                            {
+                              selectedStickerIndices.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setMergedGroups([])}
+                                  onClick={() => setSelectedStickerIndices([])}
+                                  className="py-1 px-2 rounded-lg bg-white border border-slate-300 text-slate-600 text-[10px] font-bold cursor-pointer"
+                                >
+                                  Hủy gộp
+                                  Bỏ chọn
+                                </button>
+                              )
+                            }
+                    {mergedGroups.length > 0 && (
+                            <div className="flex flex-col gap-2 bg-purple-50/60 border border-purple-200 rounded-lg p-2">
+                              <div className="text-[10px] text-purple-800 font-medium leading-snug">
+                                Click trực tiếp vào các tem trên ảnh (hoặc bấm số bên dưới) để chọn 2+ tem cần gộp ({selectedStickerIndices.length} đang chọn):
+                              </div>
+                              {contoursMm.length > 1 && (
+                                <div className="flex flex-wrap gap-1 max-h-20 overflow-y-auto">
+                                  {contoursMm.map((poly, idx) => {
+                                    const cIdx = poly.compIdx !== undefined ? poly.compIdx : idx;
+                                    const picked = selectedStickerIndices.includes(cIdx);
+                                    return (
+                                      <button
+                                        key={`merge-chip-${cIdx}-${idx}`}
+                                        type="button"
+                                        onClick={() => {
+                                          pushEditUndoSnapshot();
+                                          setMergedGroups([]);
+                                        }}
+                                        className="py-1 px-2 rounded-lg bg-white border border-rose-300 text-rose-600 text-[10px] font-bold cursor-pointer"
+                                        onClick={() =>
+                                          setSelectedStickerIndices((prev) =>
+                                            prev.includes(cIdx) ? prev.filter((id) => id !== cIdx) : [...prev, cIdx]
+                                          )
+                                        }
+                                        className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold cursor-pointer transition-colors ${picked
+                                          ? 'bg-purple-600 text-white shadow-2xs'
+                                          : 'bg-white border border-purple-200 text-slate-700 hover:bg-purple-100'
+                                          }`}
+                                      >
+                                        Hủy gộp ({mergedGroups.length})
+                                        #{idx + 1}{picked ? ' ✓' : ''}
+                                      </button>
+                                    )
+                                  }
+                      </div>
+                              );
+                      })}
+                            </div>
+                          )}
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={selectedStickerIndices.length < 2}
+                              onClick={() => {
+                                if (selectedStickerIndices.length < 2) return;
+                                pushEditUndoSnapshot();
+                                setMergedGroups((prev) => [...prev, [...selectedStickerIndices]]);
+                                setSelectedStickerIndices([]);
+                              }}
+                              className="flex-1 py-1 px-2 rounded-lg bg-purple-600 hover:bg-purple-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-[10px] font-bold cursor-pointer"
+                            >
+                              🔗 Gộp {selectedStickerIndices.length} tem đã chọn
+                            </button>
+                            {selectedStickerIndices.length > 0 && (
                               <button
                                 type="button"
-                                onClick={() => setMergedGroups([])}
                                 onClick={() => setSelectedStickerIndices([])}
                                 className="py-1 px-2 rounded-lg bg-white border border-slate-300 text-slate-600 text-[10px] font-bold cursor-pointer"
                               >
-                                Hủy gộp
                                 Bỏ chọn
                               </button>
-                            )
-                          }
-                    {mergedGroups.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              pushEditUndoSnapshot();
-                              setMergedGroups([]);
-                            }}
-                            className="py-1 px-2 rounded-lg bg-white border border-rose-300 text-rose-600 text-[10px] font-bold cursor-pointer"
-                          >
-                            Hủy gộp ({mergedGroups.length})
-                          </button>
-                        )}
-                      </div>
-                    </div>
-              )}
-                  </div>
-          )}
-
-                  {/* Accordion Header: THIẾT LẬP BÙ XÉN (Xem lại / chỉnh sửa ⌄) */}
-                  <button
-                    onClick={() => setSettingsOpen((v) => !v)}
-                    className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-bold text-slate-800 cursor-pointer"
-                  >
-                    <span>THIẾT LẬP BÙ XÉN</span>
-                    <span className="text-[11px] font-semibold text-slate-500">
-                      {settingsOpen ? 'Thu gọn ⌃' : 'Xem lại / chỉnh sửa ⌄'}
-                    </span>
-                  </button>
-
-                  {settingsOpen && (
-                    <div className="flex flex-col gap-3 px-0.5">
-                      <div className="flex flex-col gap-1.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[10px] font-bold text-slate-600">
-                            Kích thước toàn khổ file (mm)
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setLockSizeAspect((v) => !v)}
-                            className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold transition-colors ${lockSizeAspect
-                                ? 'bg-[#E6F4EF] border-[#087F5B]/30 text-[#087F5B]'
-                                : 'bg-slate-50 border-slate-200 text-slate-500'
-                              }`}
-                            title="Khóa tỉ lệ ngang/dọc theo ảnh gốc khi đổi kích thước khổ"
-                          >
-                            {lockSizeAspect ? '🔒 Khóa tỉ lệ' : '🔓 Tự do'}
-                          </button>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <div className="flex flex-col gap-0.5">
-                            <label className="text-[10px] text-slate-500">Rộng khổ (mm)</label>
-                            <input
-                              type="number"
-                              min="10"
-                              max="5000"
-                              step="0.1"
-                              value={sizeDraft.w !== null ? sizeDraft.w : Math.round(Number(sizeMm.w || 10) * 100) / 100}
-                              onChange={(e) => {
-                                const raw = e.target.value;
-                                setSizeDraft((d) => ({ ...d, w: raw }));
-                                const parsed = parseFloat(raw);
-                                if (Number.isFinite(parsed) && parsed >= 10 && parsed <= 5000) {
-                                  setSizeMm((s) => {
-                                    const ratio = renderedCanvas && renderedCanvas.width > 0
-                                      ? renderedCanvas.height / renderedCanvas.width
-                                      : (s.h || 1) / Math.max(1, s.w || 1);
-                                    const nextH = lockSizeAspect ? Math.max(10, Math.min(5000, Math.round(parsed * ratio * 10) / 10)) : s.h;
-                                    return { ...s, w: Math.round(parsed * 100) / 100, h: nextH };
-                                  });
-                                }
-                              }}
-                              onBlur={() => {
-                                if (sizeDraft.w !== null) {
-                                  const parsed = parseFloat(sizeDraft.w);
-                                  const clamped = Number.isFinite(parsed) ? Math.max(10, Math.min(5000, Math.round(parsed * 100) / 100)) : sizeMm.w;
-                                  setSizeMm((s) => {
-                                    const ratio = renderedCanvas && renderedCanvas.width > 0
-                                      ? renderedCanvas.height / renderedCanvas.width
-                                      : (s.h || 1) / Math.max(1, s.w || 1);
-                                    const nextH = lockSizeAspect ? Math.max(10, Math.min(5000, Math.round(clamped * ratio * 10) / 10)) : s.h;
-                                    return { ...s, w: clamped, h: nextH };
-                                  });
-                                }
-                                setSizeDraft({ w: null, h: null });
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') e.currentTarget.blur();
-                              }}
-                              className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono"
-                            />
-                          </div>
-                          <div className="flex flex-col gap-0.5">
-                            <label className="text-[10px] text-slate-500">Cao khổ (mm)</label>
-                            <input
-                              type="number"
-                              min="10"
-                              max="5000"
-                              step="0.1"
-                              value={sizeDraft.h !== null ? sizeDraft.h : Math.round(Number(sizeMm.h || 10) * 100) / 100}
-                              onChange={(e) => {
-                                const raw = e.target.value;
-                                setSizeDraft((d) => ({ ...d, h: raw }));
-                                const parsed = parseFloat(raw);
-                                if (Number.isFinite(parsed) && parsed >= 10 && parsed <= 5000) {
-                                  setSizeMm((s) => {
-                                    const ratio = renderedCanvas && renderedCanvas.height > 0
-                                      ? renderedCanvas.width / renderedCanvas.height
-                                      : (s.w || 1) / Math.max(1, s.h || 1);
-                                    const nextW = lockSizeAspect ? Math.max(10, Math.min(5000, Math.round(parsed * ratio * 10) / 10)) : s.w;
-                                    return { ...s, w: nextW, h: Math.round(parsed * 100) / 100 };
-                                  });
-                                }
-                              }}
-                              onBlur={() => {
-                                if (sizeDraft.h !== null) {
-                                  const parsed = parseFloat(sizeDraft.h);
-                                  const clamped = Number.isFinite(parsed) ? Math.max(10, Math.min(5000, Math.round(parsed * 100) / 100)) : sizeMm.h;
-                                  setSizeMm((s) => {
-                                    const ratio = renderedCanvas && renderedCanvas.height > 0
-                                      ? renderedCanvas.width / renderedCanvas.height
-                                      : (s.w || 1) / Math.max(1, s.h || 1);
-                                    const nextW = lockSizeAspect ? Math.max(10, Math.min(5000, Math.round(clamped * ratio * 10) / 10)) : s.w;
-                                    return { ...s, w: nextW, h: clamped };
-                                  });
-                                }
-                                setSizeDraft({ w: null, h: null });
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') e.currentTarget.blur();
-                              }}
-                              className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono"
-                            />
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1 flex-wrap">
-                          <span className="text-[9px] text-slate-400">Khổ nhanh:</span>
-                          {[
-                            { label: 'A5 (148×210)', w: 148, h: 210 },
-                            { label: 'A4 (210×297)', w: 210, h: 297 },
-                            { label: 'A3 (297×420)', w: 297, h: 420 },
-                          ].map((p) => {
-                            const isLandscape = renderedCanvas && renderedCanvas.width > renderedCanvas.height;
-                            const pw = isLandscape ? p.h : p.w;
-                            const ph = isLandscape ? p.w : p.h;
-                            return (
+                            )}
+                            {mergedGroups.length > 0 && (
                               <button
-                                key={p.label}
                                 type="button"
                                 onClick={() => {
-                                  setSizeDraft({ w: null, h: null });
-                                  setSizeMm({ w: pw, h: ph });
+                                  pushEditUndoSnapshot();
+                                  setMergedGroups([]);
                                 }}
-                                className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-[#E6F4EF] hover:text-[#087F5B] text-[9px] font-semibold text-slate-600 transition-colors"
+                                className="py-1 px-2 rounded-lg bg-white border border-rose-300 text-rose-600 text-[10px] font-bold cursor-pointer"
                               >
-                                {p.label.split(' ')[0]}
+                                Hủy gộp ({mergedGroups.length})
                               </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      {subMode === 'contour' ? (
-                        <div className="flex flex-col gap-3 pt-2 border-t border-slate-100">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-bold text-slate-800 whitespace-nowrap">Chỉnh đường bế (CutContour)</span>
-                            {renderedCanvas && (
-                              <span className="px-2 py-0.5 rounded-full bg-[#E6F4EF] text-[#087F5B] text-[10px] font-bold whitespace-nowrap shrink-0">
-                                Đã nhận diện {contoursMm.length} tem
-                              </span>
                             )}
                           </div>
+                        </div>
+              )}
+                      </div>
+          )}
+                    </div>
+        )}
 
-                          {/* Per-Sticker Selector Chips: Chỉnh chung Tất cả vs Chỉnh riêng từng tem (#1..#N) */}
-                          {contoursMm.length > 1 && (
-                            <div className="flex flex-col gap-1.5 bg-slate-50 border border-slate-200 rounded-xl p-2">
-                              <div className="flex items-center justify-between text-[10px]">
-                                <span className="font-bold text-slate-600">CHỌN TEM ĐỂ CHỈNH RIÊNG:</span>
-                                {Object.keys(perStickerOverrides).length > 0 && (
+                    {/* Accordion Header: THIẾT LẬP BÙ XÉN (Xem lại / chỉnh sửa ⌄) */}
+                    <button
+                      onClick={() => setSettingsOpen((v) => !v)}
+                      className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-bold text-slate-800 cursor-pointer"
+                    >
+                      <span>THIẾT LẬP BÙ XÉN</span>
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        {settingsOpen ? 'Thu gọn ⌃' : 'Xem lại / chỉnh sửa ⌄'}
+                      </span>
+                    </button>
+
+                    {settingsOpen && (
+                      <div className="flex flex-col gap-3 px-0.5">
+                        <div className="flex flex-col gap-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-bold text-slate-600">
+                              Kích thước toàn khổ file (mm)
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setLockSizeAspect((v) => !v)}
+                              className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold transition-colors ${lockSizeAspect
+                                ? 'bg-[#E6F4EF] border-[#087F5B]/30 text-[#087F5B]'
+                                : 'bg-slate-50 border-slate-200 text-slate-500'
+                                }`}
+                              title="Khóa tỉ lệ ngang/dọc theo ảnh gốc khi đổi kích thước khổ"
+                            >
+                              {lockSizeAspect ? '🔒 Khóa tỉ lệ' : '🔓 Tự do'}
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <div className="flex flex-col gap-0.5">
+                              <label className="text-[10px] text-slate-500">Rộng khổ (mm)</label>
+                              <input
+                                type="number"
+                                min="10"
+                                max="5000"
+                                step="0.1"
+                                value={sizeDraft.w !== null ? sizeDraft.w : Math.round(Number(sizeMm.w || 10) * 100) / 100}
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  setSizeDraft((d) => ({ ...d, w: raw }));
+                                  const parsed = parseFloat(raw);
+                                  if (Number.isFinite(parsed) && parsed >= 10 && parsed <= 5000) {
+                                    setSizeMm((s) => {
+                                      const ratio = renderedCanvas && renderedCanvas.width > 0
+                                        ? renderedCanvas.height / renderedCanvas.width
+                                        : (s.h || 1) / Math.max(1, s.w || 1);
+                                      const nextH = lockSizeAspect ? Math.max(10, Math.min(5000, Math.round(parsed * ratio * 10) / 10)) : s.h;
+                                      return { ...s, w: Math.round(parsed * 100) / 100, h: nextH };
+                                    });
+                                  }
+                                }}
+                                onBlur={() => {
+                                  if (sizeDraft.w !== null) {
+                                    const parsed = parseFloat(sizeDraft.w);
+                                    const clamped = Number.isFinite(parsed) ? Math.max(10, Math.min(5000, Math.round(parsed * 100) / 100)) : sizeMm.w;
+                                    setSizeMm((s) => {
+                                      const ratio = renderedCanvas && renderedCanvas.width > 0
+                                        ? renderedCanvas.height / renderedCanvas.width
+                                        : (s.h || 1) / Math.max(1, s.w || 1);
+                                      const nextH = lockSizeAspect ? Math.max(10, Math.min(5000, Math.round(clamped * ratio * 10) / 10)) : s.h;
+                                      return { ...s, w: clamped, h: nextH };
+                                    });
+                                  }
+                                  setSizeDraft({ w: null, h: null });
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') e.currentTarget.blur();
+                                }}
+                                className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono"
+                              />
+                            </div>
+                            <div className="flex flex-col gap-0.5">
+                              <label className="text-[10px] text-slate-500">Cao khổ (mm)</label>
+                              <input
+                                type="number"
+                                min="10"
+                                max="5000"
+                                step="0.1"
+                                value={sizeDraft.h !== null ? sizeDraft.h : Math.round(Number(sizeMm.h || 10) * 100) / 100}
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  setSizeDraft((d) => ({ ...d, h: raw }));
+                                  const parsed = parseFloat(raw);
+                                  if (Number.isFinite(parsed) && parsed >= 10 && parsed <= 5000) {
+                                    setSizeMm((s) => {
+                                      const ratio = renderedCanvas && renderedCanvas.height > 0
+                                        ? renderedCanvas.width / renderedCanvas.height
+                                        : (s.w || 1) / Math.max(1, s.h || 1);
+                                      const nextW = lockSizeAspect ? Math.max(10, Math.min(5000, Math.round(parsed * ratio * 10) / 10)) : s.w;
+                                      return { ...s, w: nextW, h: Math.round(parsed * 100) / 100 };
+                                    });
+                                  }
+                                }}
+                                onBlur={() => {
+                                  if (sizeDraft.h !== null) {
+                                    const parsed = parseFloat(sizeDraft.h);
+                                    const clamped = Number.isFinite(parsed) ? Math.max(10, Math.min(5000, Math.round(parsed * 100) / 100)) : sizeMm.h;
+                                    setSizeMm((s) => {
+                                      const ratio = renderedCanvas && renderedCanvas.height > 0
+                                        ? renderedCanvas.width / renderedCanvas.height
+                                        : (s.w || 1) / Math.max(1, s.h || 1);
+                                      const nextW = lockSizeAspect ? Math.max(10, Math.min(5000, Math.round(clamped * ratio * 10) / 10)) : s.w;
+                                      return { ...s, w: nextW, h: clamped };
+                                    });
+                                  }
+                                  setSizeDraft({ w: null, h: null });
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') e.currentTarget.blur();
+                                }}
+                                className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono"
+                              />
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 flex-wrap">
+                            <span className="text-[9px] text-slate-400">Khổ nhanh:</span>
+                            {[
+                              { label: 'A5 (148×210)', w: 148, h: 210 },
+                              { label: 'A4 (210×297)', w: 210, h: 297 },
+                              { label: 'A3 (297×420)', w: 297, h: 420 },
+                            ].map((p) => {
+                              const isLandscape = renderedCanvas && renderedCanvas.width > renderedCanvas.height;
+                              const pw = isLandscape ? p.h : p.w;
+                              const ph = isLandscape ? p.w : p.h;
+                              return (
+                                <button
+                                  key={p.label}
+                                  type="button"
+                                  onClick={() => {
+                                    setSizeDraft({ w: null, h: null });
+                                    setSizeMm({ w: pw, h: ph });
+                                  }}
+                                  className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-[#E6F4EF] hover:text-[#087F5B] text-[9px] font-semibold text-slate-600 transition-colors"
+                                >
+                                  {p.label.split(' ')[0]}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {subMode === 'contour' ? (
+                          <div className="flex flex-col gap-3 pt-2 border-t border-slate-100">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold text-slate-800 whitespace-nowrap">Chỉnh đường bế (CutContour)</span>
+                              {renderedCanvas && (
+                                <span className="px-2 py-0.5 rounded-full bg-[#E6F4EF] text-[#087F5B] text-[10px] font-bold whitespace-nowrap shrink-0">
+                                  Đã nhận diện {contoursMm.length} tem
+                                </span>
+                              )}
+                            </div>
+
+                            {/* Per-Sticker Selector Chips: Chỉnh chung Tất cả vs Chỉnh riêng từng tem (#1..#N) */}
+                            {contoursMm.length > 1 && (
+                              <div className="flex flex-col gap-1.5 bg-slate-50 border border-slate-200 rounded-xl p-2">
+                                <div className="flex items-center justify-between text-[10px]">
+                                  <span className="font-bold text-slate-600">CHỌN TEM ĐỂ CHỈNH RIÊNG:</span>
+                                  {Object.keys(perStickerOverrides).length > 0 && (
+                                    <button
+                                      onClick={() => {
+                                        setPerStickerOverrides({});
+                                        setSelectedStickerIdx(null);
+                                      }}
+                                      className="text-rose-600 hover:underline font-semibold cursor-pointer"
+                                    >
+                                      Reset riêng
+                                    </button>
+                                  )}
+                                </div>
+                                <div className="flex flex-wrap gap-1 max-h-20 overflow-y-auto">
                                   <button
-                                    onClick={() => {
-                                      setPerStickerOverrides({});
-                                      setSelectedStickerIdx(null);
-                                    }}
-                                    className="text-rose-600 hover:underline font-semibold cursor-pointer"
+                                    onClick={() => setSelectedStickerIdx(null)}
+                                    className={`px-2 py-0.5 rounded-lg text-[10px] font-bold cursor-pointer ${selectedStickerIdx === null
+                                      ? 'bg-[#146C53] text-white'
+                                      : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
+                                      }`}
                                   >
-                                    Reset riêng
+                                    Tất cả ({contoursMm.length})
+                                  </button>
+                                  {contoursMm.map((poly, idx) => {
+                                    const cIdx = poly.compIdx !== undefined ? poly.compIdx : idx;
+                                    const hasOvr = Boolean(perStickerOverrides[cIdx]);
+                                    const isSel = selectedStickerIdx === cIdx;
+                                    return (
+                                      <button
+                                        key={cIdx}
+                                        onClick={() => setSelectedStickerIdx(isSel ? null : cIdx)}
+                                        className={`px-2 py-0.5 rounded-lg text-[10px] font-mono font-bold cursor-pointer ${isSel
+                                          ? 'bg-purple-600 text-white shadow-2xs'
+                                          : hasOvr
+                                            ? 'bg-purple-50 border border-purple-300 text-purple-700'
+                                            : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                                          }`}
+                                      >
+                                        #{idx + 1}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+
+                                {selectedStickerIdx !== null && (
+                                  <div className="mt-1 pt-1.5 border-t border-purple-200/80 bg-purple-50/60 rounded-lg p-2 flex flex-col gap-2">
+                                    <div className="flex items-center justify-between">
+                                      <span className="text-[11px] font-extrabold text-purple-800">
+                                        🎯 Đang chỉnh riêng Tem #{contoursMm.findIndex((p, i) => (p.compIdx ?? i) === selectedStickerIdx) + 1}
+                                      </span>
+                                      <button
+                                        onClick={() => {
+                                          pushEditUndoSnapshot();
+                                          setPerStickerOverrides((prev) => ({
+                                            ...prev,
+                                            [selectedStickerIdx]: { ...(prev[selectedStickerIdx] || {}), hidden: true },
+                                          }));
+                                          setSelectedStickerIdx(null);
+                                        }}
+                                        className="px-2 py-0.5 rounded bg-rose-100 hover:bg-rose-200 text-rose-700 text-[10px] font-bold cursor-pointer"
+                                      >
+                                        🗑️ Ẩn tem này
+                                      </button>
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-1.5">
+                                      <div className="flex flex-col gap-0.5">
+                                        <label className="text-[10px] text-purple-700 font-semibold">Khung riêng tem này</label>
+                                        <select
+                                          value={perStickerOverrides[selectedStickerIdx]?.shapeMode || 'default'}
+                                          onChange={(e) => {
+                                            const val = e.target.value;
+                                            setPerStickerOverrides((prev) => ({
+                                              ...prev,
+                                              [selectedStickerIdx]: { ...(prev[selectedStickerIdx] || {}), shapeMode: val },
+                                            }));
+                                          }}
+                                          className="bg-white border border-purple-300 rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-800"
+                                        >
+                                          <option value="default">Theo mặc định chung</option>
+                                          <option value="auto">Tự do (Freeform)</option>
+                                          <option value="rect">Chữ nhật vuông</option>
+                                          <option value="circle">Hình tròn</option>
+                                          <option value="oval">Hình Oval</option>
+                                        </select>
+                                      </div>
+                                      <div className="flex flex-col gap-0.5">
+                                        <label className="text-[10px] text-purple-700 font-semibold">Offset riêng (mm)</label>
+                                        <input
+                                          type="number"
+                                          min="-1.5"
+                                          max="6"
+                                          step="0.25"
+                                          placeholder={`${offsetMm}`}
+                                          value={
+                                            perStickerOverrides[selectedStickerIdx]?.offsetMm !== undefined
+                                              ? perStickerOverrides[selectedStickerIdx].offsetMm
+                                              : ''
+                                          }
+                                          onChange={(e) => {
+                                            const val = e.target.value;
+                                            setPerStickerOverrides((prev) => ({
+                                              ...prev,
+                                              [selectedStickerIdx]: {
+                                                ...(prev[selectedStickerIdx] || {}),
+                                                offsetMm: val === '' ? undefined : parseFloat(val),
+                                              },
+                                            }));
+                                          }}
+                                          className="bg-white border border-purple-300 rounded-lg px-2 py-1 text-[11px] font-mono text-slate-800"
+                                        />
+                                      </div>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            {/* Controls unified above in CHỈNH ĐƯỜNG BẾ & BÙ XÉN — keep only geometry verification below */}
+
+                            {contoursMm.validation && contoursMm.length > 0 && (() => {
+                              const v = contoursMm.validation;
+                              const ps = v.precisionSummary;
+                              const geomOk = v.geometryValid !== undefined ? v.geometryValid : v.valid;
+                              const tolOk = v.offsetWithinTolerance !== undefined ? v.offsetWithinTolerance : true;
+                              const prodReady = v.productionReady !== undefined ? v.productionReady : (geomOk && tolOk);
+                              const bleedActive = Boolean(showBleedContour && ps?.enabled);
+                              const failedList = ps?.failedStickers || v.offsetToleranceIssues || [];
+                              const cardClass = prodReady
+                                ? 'bg-[#E6F4EF]/70 border-emerald-300 text-[#112A24]'
+                                : geomOk && !tolOk
+                                  ? 'bg-amber-50 border-amber-300 text-amber-950'
+                                  : 'bg-rose-50 border-rose-300 text-rose-950';
+                              const headerTitle = prodReady
+                                ? '✓ Đường cắt & bù xén đạt chuẩn'
+                                : geomOk && !tolOk
+                                  ? '⚠ Cần kiểm tra độ rộng bù xén'
+                                  : '⚠️ Đường bế cần điều chỉnh';
+                              const operatorSummary = prodReady
+                                ? `Đã sẵn sàng sản xuất (${v.stickerCount} tem khớp biên, không chồng lấn).`
+                                : geomOk && !tolOk
+                                  ? `${failedList.length || (v.stickerCount - (ps?.passedCount ?? 0))} tem có phần tràn nền mỏng hơn mức cài đặt.`
+                                  : 'Phát hiện đường cắt chưa khép kín hoặc đang chạm vào tem kế bên.';
+
+                              return (
+                                <div className={`rounded-xl p-2.5 border text-[11px] flex flex-col gap-1.5 ${cardClass}`}>
+                                  <div className="font-bold flex items-center justify-between gap-2">
+                                    <span>{headerTitle}</span>
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/80 font-bold text-slate-700 shrink-0">
+                                      {v.stickerCount} tem
+                                    </span>
+                                  </div>
+                                  <div className="text-[11px] leading-snug opacity-90">
+                                    {operatorSummary}
+                                  </div>
+
+                                  <details className="pt-1 border-t border-current/15 text-[10px]">
+                                    <summary className="cursor-pointer font-semibold opacity-80 hover:opacity-100 select-none">
+                                      Chi tiết kỹ thuật
+                                    </summary>
+                                    <div className="mt-1.5 flex flex-col gap-1.5">
+                                      {prodReady ? (
+                                        <>
+                                          <div className="font-mono text-[10px] text-slate-700 leading-relaxed">
+                                            • Độ phân giải: {actualDpi} DPI
+                                            <br />• {v.closedCount}/{v.stickerCount} CUT khép kín
+                                            {bleedActive ? (
+                                              <>
+                                                <br />• {v.bleedPathCount}/{v.stickerCount} BLEED khép kín
+                                              </>
+                                            ) : null}
+                                            <br />• Tự giao: {v.selfIntersections + (v.bleedSelfIntersections || 0)} · Va chạm:{' '}
+                                            {v.collisions.length === 0 ? '0' : `${v.collisions.length} cặp`}
+                                          </div>
+
+                                          {bleedActive && ps && (
+                                            <div className="pt-1 border-t border-emerald-200/80 font-mono text-[10px] text-slate-700 leading-relaxed">
+                                              <div className="font-sans font-bold text-[10px] text-[#146C53] mb-0.5">
+                                                Precision BLEED ({ps.passedCount}/{ps.totalCount} đạt):
+                                              </div>
+                                              • Mục tiêu: +{Number(ps.targetMm).toFixed(2)} mm (dung sai {Number(ps.toleranceUnderMm).toFixed(2)} mm)
+                                              <br />• Nhỏ nhất: {ps.minDistMm != null ? Number(ps.minDistMm).toFixed(2) : '—'} mm · TB:{' '}
+                                              {ps.avgDistMm != null ? Number(ps.avgDistMm).toFixed(2) : '—'} mm
+                                              <br />• Sai lệch lớn nhất: {ps.maxDeficitMm > 0 ? `-${Number(ps.maxDeficitMm).toFixed(2)} mm` : '0.00 mm'}
+                                            </div>
+                                          )}
+                                        </>
+                                      ) : geomOk && !tolOk ? (
+                                        <>
+                                          <div className="font-mono text-[10px] text-amber-900 font-semibold">
+                                            {ps?.passedCount ?? 0}/{ps?.totalCount ?? v.stickerCount} đạt dung sai (≤ {Number(ps?.toleranceUnderMm ?? 0.15).toFixed(2)} mm) · {actualDpi} DPI
+                                          </div>
+                                          {failedList.length > 0 && (
+                                            <div className="flex flex-col gap-1 bg-white/75 rounded-lg p-1.5 border border-amber-200 font-mono text-[10px] text-amber-950">
+                                              {failedList.slice(0, 4).map((item) => (
+                                                <div key={item.sticker} className="leading-snug">
+                                                  <span className="font-bold">Tem #{item.sticker}</span>: Mục tiêu {Number(item.targetMm).toFixed(2)} mm · Thực tế nhỏ nhất{' '}
+                                                  <span className="font-bold text-rose-700">{Number(item.minDistMm).toFixed(2)} mm</span> · Thiếu{' '}
+                                                  <span className="font-bold text-rose-700">{Number(item.deficitMm).toFixed(2)} mm</span>
+                                                </div>
+                                              ))}
+                                              {failedList.length > 4 && (
+                                                <div className="text-[9px] text-amber-700">+{failedList.length - 4} tem khác chưa đạt dung sai</div>
+                                              )}
+                                            </div>
+                                          )}
+                                        </>
+                                      ) : (
+                                        <>
+                                          <div className="font-mono text-[10px] text-rose-900 leading-relaxed">
+                                            • Độ phân giải: {actualDpi} DPI
+                                            <br />• {v.closedCount}/{v.stickerCount} CUT khép kín
+                                            {bleedActive ? ` · ${v.bleedPathCount}/${v.stickerCount} BLEED` : ''}
+                                            <br />• Tự giao: {v.selfIntersections + (v.bleedSelfIntersections || 0)} · Va chạm:{' '}
+                                            {v.collisions.length === 0 ? '0' : `${v.collisions.length} cặp`}
+                                          </div>
+                                          {v.errors?.length > 0 && (
+                                            <div className="bg-white/75 rounded-lg p-1.5 border border-rose-200 text-[10px] text-rose-900 leading-snug">
+                                              {v.errors.slice(0, 3).map((msg, i) => (
+                                                <div key={i}>• {msg}</div>
+                                              ))}
+                                            </div>
+                                          )}
+                                        </>
+                                      )}
+                                    </div>
+                                  </details>
+                                </div>
+                              );
+                            })()}
+
+                            <label className="flex items-center gap-2 text-[11px] text-slate-600 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                className="accent-[#146C53]"
+                                checked={ignoreCornerMarks}
+                                onChange={(e) => setIgnoreCornerMarks(e.target.checked)}
+                              />
+                              Bỏ qua 4 boong góc khi dò tem
+                            </label>
+                          </div>
+                        ) : (
+                          <div className="flex flex-col gap-3 pt-2 border-t border-slate-100">
+                            <span className="text-xs font-bold text-slate-800">Thiết lập bù tràn lề 4 cạnh</span>
+                            <div className="flex flex-col gap-1">
+                              <div className="flex justify-between text-[11px]">
+                                <span className="text-slate-600">Độ rộng bù xén (Bleed)</span>
+                                <span className="font-mono font-bold text-[#146C53]">{bleedAllMm} mm</span>
+                              </div>
+                              <input
+                                type="range"
+                                min="0.5"
+                                max="6"
+                                step="0.5"
+                                value={bleedAllMm}
+                                onChange={(e) => setBleedAllMm(parseFloat(e.target.value))}
+                                className="w-full accent-[#146C53]"
+                              />
+                            </div>
+
+                            <div className="grid grid-cols-4 gap-1.5 text-[11px]">
+                              {[
+                                ['top', '↑ Trên'],
+                                ['bottom', '↓ Dưới'],
+                                ['left', '← Trái'],
+                                ['right', '→ Phải'],
+                              ].map(([k, lbl]) => (
+                                <button
+                                  key={k}
+                                  onClick={() => setBleedEdges((prev) => ({ ...prev, [k]: !prev[k] }))}
+                                  className={`py-1.5 rounded-lg border font-semibold cursor-pointer ${bleedEdges[k]
+                                    ? 'bg-[#E6F4EF] border-[#146C53] text-[#146C53]'
+                                    : 'bg-slate-50 border-slate-200 text-slate-400'
+                                    }`}
+                                >
+                                  {lbl}
+                                </button>
+                              ))}
+                            </div>
+
+                            <div className="flex flex-col gap-1">
+                              <label className="text-[10px] text-slate-500">Thuật toán bù mép</label>
+                              <select
+                                value={fillMode}
+                                onChange={(e) => setFillMode(e.target.value)}
+                                className="bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs font-semibold"
+                              >
+                                <option value="mirror">Phản chiếu mép (Mirror — Đẹp nhất cho ảnh)</option>
+                                <option value="stretch">Kéo giãn mép (Edge Stretch)</option>
+                                <option value="solid">Đổ màu trơn</option>
+                              </select>
+                            </div>
+
+                            {fillMode === 'solid' && (
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] text-slate-600">Màu nền bù:</span>
+                                <input
+                                  type="color"
+                                  value={solidColorHex}
+                                  onChange={(e) => setSolidColorHex(e.target.value)}
+                                  className="w-10 h-7 rounded border border-slate-200 cursor-pointer"
+                                />
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Phase 2 Green Handoff Card (Exact Image 1 UX: Đã tạo bù xén thành công -> Chọn kiểu dàn trang) */}
+                    {renderedCanvas && contoursMm.length > 0 && !contourProvenance.requiresUserConfirmation && (
+                      <div className="rounded-2xl border border-emerald-200 bg-[#E6F4EF]/55 p-3 flex flex-col gap-2.5 mt-1">
+                        <div className="flex items-start gap-2">
+                          <span className="w-6 h-6 rounded-full bg-emerald-100 text-[#146C53] flex items-center justify-center text-xs font-bold shrink-0">
+                            ✓
+                          </span>
+                          <div>
+                            <div className="text-xs font-bold text-[#146C53]">
+                              Đã tạo bù xén thành công ({contoursMm.length} tem)!
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              Bước tiếp theo: Chọn kiểu dàn trang (Imposition)
+                            </div>
+                          </div>
+                        </div>
+
+                        {sourceType === 'pdf' && totalPdfPages > 1 && (() => {
+                          const allPageNums = Array.from({ length: totalPdfPages }, (_, i) => i + 1);
+                          const counts = { ready: 0, cutOnly: 0, loaded: 0, invalid: 0 };
+                          for (const p of allPageNums) {
+                            const st = getEffectivePageStage(pageStates[p], currentBleedSig);
+                            if (st === PAGE_STAGE.BLEED_READY) counts.ready++;
+                            else if (st === PAGE_STAGE.CUT_READY) counts.cutOnly++;
+                            else if (st === PAGE_STAGE.NO_CUT || st === PAGE_STAGE.ERROR) counts.invalid++;
+                            else counts.loaded++;
+                          }
+                          const needBatchCount = counts.loaded + counts.cutOnly;
+                          const batchBtnLabel =
+                            counts.loaded === 0 && counts.cutOnly > 0
+                              ? `Cập nhật bù xén (${counts.cutOnly} trang)`
+                              : `Bóc tách tất cả (${totalPdfPages} trang)`;
+                          return (
+                            <div className="flex flex-col gap-2 text-[11px] bg-white/90 border border-emerald-200 rounded-lg px-2.5 py-2">
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="font-bold text-slate-700">
+                                  Trạng thái từng trang ({counts.ready}/{totalPdfPages} trang sẵn sàng)
+                                </span>
+                                {batchProgress ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => { batchCancelRef.current = true; }}
+                                    className="px-2 py-0.5 rounded bg-rose-100 hover:bg-rose-200 text-rose-800 text-[10px] font-bold cursor-pointer"
+                                  >
+                                    Dừng
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={loading || needBatchCount === 0}
+                                    onClick={() => runBatchProcessPages(allPageNums)}
+                                    className="px-2 py-0.5 rounded bg-[#146C53] hover:bg-[#0f5440] disabled:bg-slate-200 disabled:text-slate-500 text-white text-[10px] font-bold cursor-pointer"
+                                  >
+                                    {needBatchCount === 0 ? 'Đã bóc đủ' : batchBtnLabel}
                                   </button>
                                 )}
                               </div>
-                              <div className="flex flex-wrap gap-1 max-h-20 overflow-y-auto">
-                                <button
-                                  onClick={() => setSelectedStickerIdx(null)}
-                                  className={`px-2 py-0.5 rounded-lg text-[10px] font-bold cursor-pointer ${selectedStickerIdx === null
-                                    ? 'bg-[#146C53] text-white'
-                                    : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
-                                    }`}
-                                >
-                                  Tất cả ({contoursMm.length})
-                                </button>
-                                {contoursMm.map((poly, idx) => {
-                                  const cIdx = poly.compIdx !== undefined ? poly.compIdx : idx;
-                                  const hasOvr = Boolean(perStickerOverrides[cIdx]);
-                                  const isSel = selectedStickerIdx === cIdx;
+
+                              {batchProgress && (
+                                <div className="flex flex-col gap-1">
+                                  <div className="flex justify-between text-[10px] text-emerald-800 font-semibold">
+                                    <span>{batchProgress.stageText}</span>
+                                    <span>{batchProgress.current}/{batchProgress.total}</span>
+                                  </div>
+                                  <div className="w-full h-1.5 bg-emerald-100 rounded-full overflow-hidden">
+                                    <div
+                                      className="h-full bg-[#146C53] transition-all"
+                                      style={{ width: `${Math.round((batchProgress.current / Math.max(1, batchProgress.total)) * 100)}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              )}
+
+                              <div className="grid grid-cols-4 gap-1">
+                                {allPageNums.map((p) => {
+                                  const rec = pageStates[p];
+                                  const st = getEffectivePageStage(rec, currentBleedSig);
+                                  const meta = PAGE_STAGE_META[st] || PAGE_STAGE_META[PAGE_STAGE.PDF_LOADED];
+                                  const isActive = p === activePdfPage;
+                                  const pillCls =
+                                    meta.tone === 'emerald'
+                                      ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                                      : meta.tone === 'amber'
+                                        ? 'bg-amber-50 border-amber-300 text-amber-800'
+                                        : meta.tone === 'sky'
+                                          ? 'bg-sky-50 border-sky-300 text-sky-800'
+                                          : meta.tone === 'rose'
+                                            ? 'bg-rose-50 border-rose-300 text-rose-700'
+                                            : 'bg-slate-50 border-slate-200 text-slate-500';
                                   return (
                                     <button
-                                      key={cIdx}
-                                      onClick={() => setSelectedStickerIdx(isSel ? null : cIdx)}
-                                      className={`px-2 py-0.5 rounded-lg text-[10px] font-mono font-bold cursor-pointer ${isSel
-                                        ? 'bg-purple-600 text-white shadow-2xs'
-                                        : hasOvr
-                                          ? 'bg-purple-50 border border-purple-300 text-purple-700'
-                                          : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
-                                        }`}
+                                      key={p}
+                                      type="button"
+                                      disabled={loading}
+                                      title={`Trang ${p}: ${meta.label}${rec?.contourCount ? ` (${rec.contourCount} tem)` : ''}${rec?.errorMessage ? ` — ${rec.errorMessage}` : ''}`}
+                                      onClick={() => pdfBytesRef.current && renderPdfPageAt(pdfBytesRef.current, p)}
+                                      className={`px-1.5 py-1 rounded border text-[10px] text-left transition-all cursor-pointer ${pillCls} ${isActive ? 'ring-2 ring-[#146C53] font-bold' : ''}`}
                                     >
-                                      #{idx + 1}
+                                      <div className="flex items-center justify-between">
+                                        <span className="font-bold">T{p}</span>
+                                        {rec?.contourCount > 0 && <span className="text-[9px] opacity-80">{rec.contourCount}</span>}
+                                      </div>
+                                      <div className="text-[9px] truncate">{meta.shortLabel}</div>
                                     </button>
                                   );
                                 })}
                               </div>
 
-                              {selectedStickerIdx !== null && (
-                                <div className="mt-1 pt-1.5 border-t border-purple-200/80 bg-purple-50/60 rounded-lg p-2 flex flex-col gap-2">
-                                  <div className="flex items-center justify-between">
-                                    <span className="text-[11px] font-extrabold text-purple-800">
-                                      🎯 Đang chỉnh riêng Tem #{contoursMm.findIndex((p, i) => (p.compIdx ?? i) === selectedStickerIdx) + 1}
-                                    </span>
-                                    <button
-                                      onClick={() => {
-                                        pushEditUndoSnapshot();
-                                        setPerStickerOverrides((prev) => ({
-                                          ...prev,
-                                          [selectedStickerIdx]: { ...(prev[selectedStickerIdx] || {}), hidden: true },
-                                        }));
-                                        setSelectedStickerIdx(null);
-                                      }}
-                                      className="px-2 py-0.5 rounded bg-rose-100 hover:bg-rose-200 text-rose-700 text-[10px] font-bold cursor-pointer"
-                                    >
-                                      🗑️ Ẩn tem này
-                                    </button>
-                                  </div>
-                                  <div className="grid grid-cols-2 gap-1.5">
-                                    <div className="flex flex-col gap-0.5">
-                                      <label className="text-[10px] text-purple-700 font-semibold">Khung riêng tem này</label>
-                                      <select
-                                        value={perStickerOverrides[selectedStickerIdx]?.shapeMode || 'default'}
-                                        onChange={(e) => {
-                                          const val = e.target.value;
-                                          setPerStickerOverrides((prev) => ({
-                                            ...prev,
-                                            [selectedStickerIdx]: { ...(prev[selectedStickerIdx] || {}), shapeMode: val },
-                                          }));
-                                        }}
-                                        className="bg-white border border-purple-300 rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-800"
-                                      >
-                                        <option value="default">Theo mặc định chung</option>
-                                        <option value="auto">Tự do (Freeform)</option>
-                                        <option value="rect">Chữ nhật vuông</option>
-                                        <option value="circle">Hình tròn</option>
-                                        <option value="oval">Hình Oval</option>
-                                      </select>
-                                    </div>
-                                    <div className="flex flex-col gap-0.5">
-                                      <label className="text-[10px] text-purple-700 font-semibold">Offset riêng (mm)</label>
-                                      <input
-                                        type="number"
-                                        min="-1.5"
-                                        max="6"
-                                        step="0.25"
-                                        placeholder={`${offsetMm}`}
-                                        value={
-                                          perStickerOverrides[selectedStickerIdx]?.offsetMm !== undefined
-                                            ? perStickerOverrides[selectedStickerIdx].offsetMm
-                                            : ''
-                                        }
-                                        onChange={(e) => {
-                                          const val = e.target.value;
-                                          setPerStickerOverrides((prev) => ({
-                                            ...prev,
-                                            [selectedStickerIdx]: {
-                                              ...(prev[selectedStickerIdx] || {}),
-                                              offsetMm: val === '' ? undefined : parseFloat(val),
-                                            },
-                                          }));
-                                        }}
-                                        className="bg-white border border-purple-300 rounded-lg px-2 py-1 text-[11px] font-mono text-slate-800"
-                                      />
-                                    </div>
-                                  </div>
-                                </div>
-                              )}
-                            </div>
-                          )}
-
-                          {/* Controls unified above in CHỈNH ĐƯỜNG BẾ & BÙ XÉN — keep only geometry verification below */}
-
-                          {contoursMm.validation && contoursMm.length > 0 && (() => {
-                            const v = contoursMm.validation;
-                            const ps = v.precisionSummary;
-                            const geomOk = v.geometryValid !== undefined ? v.geometryValid : v.valid;
-                            const tolOk = v.offsetWithinTolerance !== undefined ? v.offsetWithinTolerance : true;
-                            const prodReady = v.productionReady !== undefined ? v.productionReady : (geomOk && tolOk);
-                            const bleedActive = Boolean(showBleedContour && ps?.enabled);
-                            const failedList = ps?.failedStickers || v.offsetToleranceIssues || [];
-                            const cardClass = prodReady
-                              ? 'bg-[#E6F4EF]/70 border-emerald-300 text-[#112A24]'
-                              : geomOk && !tolOk
-                                ? 'bg-amber-50 border-amber-300 text-amber-950'
-                                : 'bg-rose-50 border-rose-300 text-rose-950';
-                            const headerTitle = prodReady
-                              ? '✓ Đường cắt & bù xén đạt chuẩn'
-                              : geomOk && !tolOk
-                                ? '⚠ Cần kiểm tra độ rộng bù xén'
-                                : '⚠️ Đường bế cần điều chỉnh';
-                            const operatorSummary = prodReady
-                              ? `Đã sẵn sàng sản xuất (${v.stickerCount} tem khớp biên, không chồng lấn).`
-                              : geomOk && !tolOk
-                                ? `${failedList.length || (v.stickerCount - (ps?.passedCount ?? 0))} tem có phần tràn nền mỏng hơn mức cài đặt.`
-                                : 'Phát hiện đường cắt chưa khép kín hoặc đang chạm vào tem kế bên.';
-
-                            return (
-                              <div className={`rounded-xl p-2.5 border text-[11px] flex flex-col gap-1.5 ${cardClass}`}>
-                                <div className="font-bold flex items-center justify-between gap-2">
-                                  <span>{headerTitle}</span>
-                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/80 font-bold text-slate-700 shrink-0">
-                                    {v.stickerCount} tem
-                                  </span>
-                                </div>
-                                <div className="text-[11px] leading-snug opacity-90">
-                                  {operatorSummary}
-                                </div>
-
-                                <details className="pt-1 border-t border-current/15 text-[10px]">
-                                  <summary className="cursor-pointer font-semibold opacity-80 hover:opacity-100 select-none">
-                                    Chi tiết kỹ thuật
-                                  </summary>
-                                  <div className="mt-1.5 flex flex-col gap-1.5">
-                                    {prodReady ? (
-                                      <>
-                                        <div className="font-mono text-[10px] text-slate-700 leading-relaxed">
-                                          • Độ phân giải: {actualDpi} DPI
-                                          <br />• {v.closedCount}/{v.stickerCount} CUT khép kín
-                                          {bleedActive ? (
-                                            <>
-                                              <br />• {v.bleedPathCount}/{v.stickerCount} BLEED khép kín
-                                            </>
-                                          ) : null}
-                                          <br />• Tự giao: {v.selfIntersections + (v.bleedSelfIntersections || 0)} · Va chạm:{' '}
-                                          {v.collisions.length === 0 ? '0' : `${v.collisions.length} cặp`}
-                                        </div>
-
-                                        {bleedActive && ps && (
-                                          <div className="pt-1 border-t border-emerald-200/80 font-mono text-[10px] text-slate-700 leading-relaxed">
-                                            <div className="font-sans font-bold text-[10px] text-[#146C53] mb-0.5">
-                                              Precision BLEED ({ps.passedCount}/{ps.totalCount} đạt):
-                                            </div>
-                                            • Mục tiêu: +{Number(ps.targetMm).toFixed(2)} mm (dung sai {Number(ps.toleranceUnderMm).toFixed(2)} mm)
-                                            <br />• Nhỏ nhất: {ps.minDistMm != null ? Number(ps.minDistMm).toFixed(2) : '—'} mm · TB:{' '}
-                                            {ps.avgDistMm != null ? Number(ps.avgDistMm).toFixed(2) : '—'} mm
-                                            <br />• Sai lệch lớn nhất: {ps.maxDeficitMm > 0 ? `-${Number(ps.maxDeficitMm).toFixed(2)} mm` : '0.00 mm'}
-                                          </div>
-                                        )}
-                                      </>
-                                    ) : geomOk && !tolOk ? (
-                                      <>
-                                        <div className="font-mono text-[10px] text-amber-900 font-semibold">
-                                          {ps?.passedCount ?? 0}/{ps?.totalCount ?? v.stickerCount} đạt dung sai (≤ {Number(ps?.toleranceUnderMm ?? 0.15).toFixed(2)} mm) · {actualDpi} DPI
-                                        </div>
-                                        {failedList.length > 0 && (
-                                          <div className="flex flex-col gap-1 bg-white/75 rounded-lg p-1.5 border border-amber-200 font-mono text-[10px] text-amber-950">
-                                            {failedList.slice(0, 4).map((item) => (
-                                              <div key={item.sticker} className="leading-snug">
-                                                <span className="font-bold">Tem #{item.sticker}</span>: Mục tiêu {Number(item.targetMm).toFixed(2)} mm · Thực tế nhỏ nhất{' '}
-                                                <span className="font-bold text-rose-700">{Number(item.minDistMm).toFixed(2)} mm</span> · Thiếu{' '}
-                                                <span className="font-bold text-rose-700">{Number(item.deficitMm).toFixed(2)} mm</span>
-                                              </div>
-                                            ))}
-                                            {failedList.length > 4 && (
-                                              <div className="text-[9px] text-amber-700">+{failedList.length - 4} tem khác chưa đạt dung sai</div>
-                                            )}
-                                          </div>
-                                        )}
-                                      </>
-                                    ) : (
-                                      <>
-                                        <div className="font-mono text-[10px] text-rose-900 leading-relaxed">
-                                          • Độ phân giải: {actualDpi} DPI
-                                          <br />• {v.closedCount}/{v.stickerCount} CUT khép kín
-                                          {bleedActive ? ` · ${v.bleedPathCount}/${v.stickerCount} BLEED` : ''}
-                                          <br />• Tự giao: {v.selfIntersections + (v.bleedSelfIntersections || 0)} · Va chạm:{' '}
-                                          {v.collisions.length === 0 ? '0' : `${v.collisions.length} cặp`}
-                                        </div>
-                                        {v.errors?.length > 0 && (
-                                          <div className="bg-white/75 rounded-lg p-1.5 border border-rose-200 text-[10px] text-rose-900 leading-snug">
-                                            {v.errors.slice(0, 3).map((msg, i) => (
-                                              <div key={i}>• {msg}</div>
-                                            ))}
-                                          </div>
-                                        )}
-                                      </>
-                                    )}
-                                  </div>
-                                </details>
-                              </div>
-                            );
-                          })()}
-
-                          <label className="flex items-center gap-2 text-[11px] text-slate-600 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              className="accent-[#146C53]"
-                              checked={ignoreCornerMarks}
-                              onChange={(e) => setIgnoreCornerMarks(e.target.checked)}
-                            />
-                            Bỏ qua 4 boong góc khi dò tem
-                          </label>
-                        </div>
-                      ) : (
-                        <div className="flex flex-col gap-3 pt-2 border-t border-slate-100">
-                          <span className="text-xs font-bold text-slate-800">Thiết lập bù tràn lề 4 cạnh</span>
-                          <div className="flex flex-col gap-1">
-                            <div className="flex justify-between text-[11px]">
-                              <span className="text-slate-600">Độ rộng bù xén (Bleed)</span>
-                              <span className="font-mono font-bold text-[#146C53]">{bleedAllMm} mm</span>
-                            </div>
-                            <input
-                              type="range"
-                              min="0.5"
-                              max="6"
-                              step="0.5"
-                              value={bleedAllMm}
-                              onChange={(e) => setBleedAllMm(parseFloat(e.target.value))}
-                              className="w-full accent-[#146C53]"
-                            />
-                          </div>
-
-                          <div className="grid grid-cols-4 gap-1.5 text-[11px]">
-                            {[
-                              ['top', '↑ Trên'],
-                              ['bottom', '↓ Dưới'],
-                              ['left', '← Trái'],
-                              ['right', '→ Phải'],
-                            ].map(([k, lbl]) => (
-                              <button
-                                key={k}
-                                onClick={() => setBleedEdges((prev) => ({ ...prev, [k]: !prev[k] }))}
-                                className={`py-1.5 rounded-lg border font-semibold cursor-pointer ${bleedEdges[k]
-                                  ? 'bg-[#E6F4EF] border-[#146C53] text-[#146C53]'
-                                  : 'bg-slate-50 border-slate-200 text-slate-400'
-                                  }`}
-                              >
-                                {lbl}
-                              </button>
-                            ))}
-                          </div>
-
-                          <div className="flex flex-col gap-1">
-                            <label className="text-[10px] text-slate-500">Thuật toán bù mép</label>
-                            <select
-                              value={fillMode}
-                              onChange={(e) => setFillMode(e.target.value)}
-                              className="bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs font-semibold"
-                            >
-                              <option value="mirror">Phản chiếu mép (Mirror — Đẹp nhất cho ảnh)</option>
-                              <option value="stretch">Kéo giãn mép (Edge Stretch)</option>
-                              <option value="solid">Đổ màu trơn</option>
-                            </select>
-                          </div>
-
-                          {fillMode === 'solid' && (
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-[11px] text-slate-600">Màu nền bù:</span>
-                              <input
-                                type="color"
-                                value={solidColorHex}
-                                onChange={(e) => setSolidColorHex(e.target.value)}
-                                className="w-10 h-7 rounded border border-slate-200 cursor-pointer"
-                              />
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Phase 2 Green Handoff Card (Exact Image 1 UX: Đã tạo bù xén thành công -> Chọn kiểu dàn trang) */}
-                  {renderedCanvas && contoursMm.length > 0 && !contourProvenance.requiresUserConfirmation && (
-                    <div className="rounded-2xl border border-emerald-200 bg-[#E6F4EF]/55 p-3 flex flex-col gap-2.5 mt-1">
-                      <div className="flex items-start gap-2">
-                        <span className="w-6 h-6 rounded-full bg-emerald-100 text-[#146C53] flex items-center justify-center text-xs font-bold shrink-0">
-                          ✓
-                        </span>
-                        <div>
-                          <div className="text-xs font-bold text-[#146C53]">
-                            Đã tạo bù xén thành công ({contoursMm.length} tem)!
-                          </div>
-                          <div className="text-[11px] text-slate-500">
-                            Bước tiếp theo: Chọn kiểu dàn trang (Imposition)
-                          </div>
-                        </div>
-                      </div>
-
-                      {sourceType === 'pdf' && totalPdfPages > 1 && (() => {
-                        const allPageNums = Array.from({ length: totalPdfPages }, (_, i) => i + 1);
-                        const counts = { ready: 0, cutOnly: 0, loaded: 0, invalid: 0 };
-                        for (const p of allPageNums) {
-                          const st = getEffectivePageStage(pageStates[p], currentBleedSig);
-                          if (st === PAGE_STAGE.BLEED_READY) counts.ready++;
-                          else if (st === PAGE_STAGE.CUT_READY) counts.cutOnly++;
-                          else if (st === PAGE_STAGE.NO_CUT || st === PAGE_STAGE.ERROR) counts.invalid++;
-                          else counts.loaded++;
-                        }
-                        const needBatchCount = counts.loaded + counts.cutOnly;
-                        const batchBtnLabel =
-                          counts.loaded === 0 && counts.cutOnly > 0
-                            ? `Cập nhật bù xén (${counts.cutOnly} trang)`
-                            : `Bóc tách tất cả (${totalPdfPages} trang)`;
-                        return (
-                          <div className="flex flex-col gap-2 text-[11px] bg-white/90 border border-emerald-200 rounded-lg px-2.5 py-2">
-                            <div className="flex items-center justify-between gap-1.5">
-                              <span className="font-bold text-slate-700">
-                                Trạng thái từng trang ({counts.ready}/{totalPdfPages} trang sẵn sàng)
-                              </span>
-                              {batchProgress ? (
-                                <button
-                                  type="button"
-                                  onClick={() => { batchCancelRef.current = true; }}
-                                  className="px-2 py-0.5 rounded bg-rose-100 hover:bg-rose-200 text-rose-800 text-[10px] font-bold cursor-pointer"
-                                >
-                                  Dừng
-                                </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  disabled={loading || needBatchCount === 0}
-                                  onClick={() => runBatchProcessPages(allPageNums)}
-                                  className="px-2 py-0.5 rounded bg-[#146C53] hover:bg-[#0f5440] disabled:bg-slate-200 disabled:text-slate-500 text-white text-[10px] font-bold cursor-pointer"
-                                >
-                                  {needBatchCount === 0 ? 'Đã bóc đủ' : batchBtnLabel}
-                                </button>
-                              )}
-                            </div>
-
-                            {batchProgress && (
-                              <div className="flex flex-col gap-1">
-                                <div className="flex justify-between text-[10px] text-emerald-800 font-semibold">
-                                  <span>{batchProgress.stageText}</span>
-                                  <span>{batchProgress.current}/{batchProgress.total}</span>
-                                </div>
-                                <div className="w-full h-1.5 bg-emerald-100 rounded-full overflow-hidden">
-                                  <div
-                                    className="h-full bg-[#146C53] transition-all"
-                                    style={{ width: `${Math.round((batchProgress.current / Math.max(1, batchProgress.total)) * 100)}%` }}
-                                  />
-                                </div>
-                              </div>
-                            )}
-
-                            <div className="grid grid-cols-4 gap-1">
-                              {allPageNums.map((p) => {
-                                const rec = pageStates[p];
-                                const st = getEffectivePageStage(rec, currentBleedSig);
-                                const meta = PAGE_STAGE_META[st] || PAGE_STAGE_META[PAGE_STAGE.PDF_LOADED];
-                                const isActive = p === activePdfPage;
-                                const pillCls =
-                                  meta.tone === 'emerald'
-                                    ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
-                                    : meta.tone === 'amber'
-                                      ? 'bg-amber-50 border-amber-300 text-amber-800'
-                                      : meta.tone === 'sky'
-                                        ? 'bg-sky-50 border-sky-300 text-sky-800'
-                                        : meta.tone === 'rose'
-                                          ? 'bg-rose-50 border-rose-300 text-rose-700'
-                                          : 'bg-slate-50 border-slate-200 text-slate-500';
-                                return (
+                              <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-slate-100">
+                                <span className="font-semibold text-slate-700">Trang chuyển (1–{totalPdfPages}):</span>
+                                <div className="flex items-center gap-1">
                                   <button
-                                    key={p}
                                     type="button"
-                                    disabled={loading}
-                                    title={`Trang ${p}: ${meta.label}${rec?.contourCount ? ` (${rec.contourCount} tem)` : ''}${rec?.errorMessage ? ` — ${rec.errorMessage}` : ''}`}
-                                    onClick={() => pdfBytesRef.current && renderPdfPageAt(pdfBytesRef.current, p)}
-                                    className={`px-1.5 py-1 rounded border text-[10px] text-left transition-all cursor-pointer ${pillCls} ${isActive ? 'ring-2 ring-[#146C53] font-bold' : ''}`}
+                                    onClick={() => setHandoffPageExpr(String(activePdfPage))}
+                                    className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-semibold cursor-pointer"
                                   >
-                                    <div className="flex items-center justify-between">
-                                      <span className="font-bold">T{p}</span>
-                                      {rec?.contourCount > 0 && <span className="text-[9px] opacity-80">{rec.contourCount}</span>}
-                                    </div>
-                                    <div className="text-[9px] truncate">{meta.shortLabel}</div>
+                                    Trang {activePdfPage}
                                   </button>
-                                );
-                              })}
-                            </div>
-
-                            <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-slate-100">
-                              <span className="font-semibold text-slate-700">Trang chuyển (1–{totalPdfPages}):</span>
-                              <div className="flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => setHandoffPageExpr(String(activePdfPage))}
-                                  className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-semibold cursor-pointer"
-                                >
-                                  Trang {activePdfPage}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setHandoffPageExpr(`1-${totalPdfPages}`)}
-                                  className="px-1.5 py-0.5 rounded bg-emerald-100 hover:bg-emerald-200 text-emerald-800 text-[10px] font-bold cursor-pointer"
-                                >
-                                  Tất cả
-                                </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setHandoffPageExpr(`1-${totalPdfPages}`)}
+                                    className="px-1.5 py-0.5 rounded bg-emerald-100 hover:bg-emerald-200 text-emerald-800 text-[10px] font-bold cursor-pointer"
+                                  >
+                                    Tất cả
+                                  </button>
+                                </div>
                               </div>
-                            </div>
-                            <input
-                              type="text"
-                              value={handoffPageExpr}
-                              onChange={(e) => setHandoffPageExpr(e.target.value)}
-                              placeholder={`VD: 1-7, 1,3,5 (để trống = trang ${activePdfPage})`}
-                              className="w-full bg-white border border-slate-200 rounded px-2 py-1 text-[11px] font-mono text-slate-800 focus:outline-none focus:border-[#146C53]"
-                            />
+                              <input
+                                type="text"
+                                value={handoffPageExpr}
+                                onChange={(e) => setHandoffPageExpr(e.target.value)}
+                                placeholder={`VD: 1-7, 1,3,5 (để trống = trang ${activePdfPage})`}
+                                className="w-full bg-white border border-slate-200 rounded px-2 py-1 text-[11px] font-mono text-slate-800 focus:outline-none focus:border-[#146C53]"
+                              />
 
-                            {handoffWarning && (
-                              <div className="rounded bg-amber-50 border border-amber-300 px-2 py-1.5 text-[10px] text-amber-900 leading-snug">
-                                <span className="font-bold">Cảnh báo trang chưa xử lý / bỏ qua:</span> {handoffWarning}
-                              </div>
-                            )}
+                              {handoffWarning && (
+                                <div className="rounded bg-amber-50 border border-amber-300 px-2 py-1.5 text-[10px] text-amber-900 leading-snug">
+                                  <span className="font-bold">Cảnh báo trang chưa xử lý / bỏ qua:</span> {handoffWarning}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
+
+                        <button
+                          onClick={async () => {
+                            {
+                              (() => {
+                                const triggerV1Handoff = async (useFreeformNest = false) => {
+                                  if (!renderedCanvas || contoursMm.length === 0) return;
+                                  setLoading(true);
+                                  setError('');
+                                  setHandoffWarning('');
+                                  try {
+                                    const applyBleedFill = showBleedContour && bleedOffsetMm > 0 && contourBleedFillMode !== 'off';
+                                    const effBleedMm = showBleedContour ? bleedOffsetMm : 0;
+
+                                    // Parse flexible page expression: '', 'all', '1', '1-7', '1,3,5-7'
+                                    const parsePageExpr = (expr, maxP, curP) => {
+                                      const raw = String(expr || '').trim().toLowerCase();
+                                      if (!raw) return [curP];
+                                      if (raw === 'all' || raw === '*') return Array.from({ length: maxP }, (_, i) => i + 1);
+                                      const set = new Set();
+                                      for (const part of raw.split(/[,;\s]+/).filter(Boolean)) {
+                                        const range = part.match(/^(\d+)\s*-\s*(\d+)$/);
+                                        if (range) {
+                                          const a = Math.max(1, Math.min(maxP, parseInt(range[1], 10)));
+                                          const b = Math.max(1, Math.min(maxP, parseInt(range[2], 10)));
+                                          const lo = Math.min(a, b), hi = Math.max(a, b);
+                                          for (let p = lo; p <= hi; p++) set.add(p);
+                                        } else if (/^\d+$/.test(part)) {
+                                          const p = parseInt(part, 10);
+                                          if (p >= 1 && p <= maxP) set.add(p);
+                                        }
+                                      }
+                                      const arr = Array.from(set).sort((a, b) => a - b);
+                                      if (arr.length === 0) throw new Error(`Dải trang "${expr}" không hợp lệ (chỉ nhận từ 1 đến ${maxP}).`);
+                                      return arr;
+                                    };
+
+                                    const targetPages =
+                                      sourceType === 'pdf' && totalPdfPages > 1
+                                        ? parsePageExpr(handoffPageExpr, totalPdfPages, activePdfPage)
+                                        : [activePdfPage];
+
+                                    if (
+                                      sourceType === 'pdf' &&
+                                      totalPdfPages > 1 &&
+                                      (targetPages.length > 1 || targetPages[0] !== activePdfPage) &&
+                                      pdfBytesRef.current &&
+                                      typeof onSendV1StickersToImpose === 'function'
+                                    ) {
+                                      const part = partitionPagesForHandoff({
+                                        targetPages,
+                                        pageStates,
+                                        pageCacheMap: pdfPageCacheRef.current,
+                                        currentBleedSignature: currentBleedSig,
+                                        fileSignature: pdfFileSigRef.current,
+                                      });
+
+                                      if (part.warningMessage) {
+                                        setHandoffWarning(part.warningMessage);
+                                      }
+
+                                      if (part.readyPages.length === 0) {
+                                        throw new Error(
+                                          `Chưa có trang nào trong dải [${targetPages.join(', ')}] đạt BLEED Ready. Hãy bấm "Bóc tách tất cả (${totalPdfPages} trang)" trước khi chuyển sang Bình Tem.`
+                                        );
+                                      }
+
+                                      onSendV1StickersToImpose({
+                                        pages: part.readyPages,
+                                        cleanArtworkCanvas: part.readyPages[0].cleanArtworkCanvas,
+                                        cleanArtworkBytes: part.readyPages[0].cleanArtworkBytes,
+                                        sourceSizeMm: part.readyPages[0].sourceSizeMm,
+                                        contoursMm: part.readyPages[0].contoursMm,
+                                        bleedOffsetMm: effBleedMm,
+                                        contourProvenance: part.readyPages[0].contourProvenance,
+                                        sourceFileName: sourceFile?.name || 'tem',
+                                        handoffWarning: part.warningMessage || null,
+                                        preferredLayout: useFreeformNest ? 'nesting' : 'optimal',
+                                        multiShapeTrueNest: useFreeformNest,
+                                      });
+                                      return;
+                                    }
+
+                                    const cleanCanvas = applyBleedFill
+                                      ? buildBleedFilledExportCanvas(renderedCanvas, transparentArtworkCanvas, sizeMm, contoursMm, {
+                                        const paddedHandoff = buildPaddedHandoffCanvasAndContours(
+                                          renderedCanvas,
+                                          transparentArtworkCanvas,
+                                          sizeMm,
+                                          contoursMm,
+                                          {
+                                            applyBleedFill,
+                                            mode: contourBleedFillMode,
+                                            solidColorHex: contourBleedColorHex,
+                                          })
+                              : renderedCanvas;
+                                    const blob = await new Promise((resolve) => cleanCanvas.toBlob(resolve, 'image/png'));
+                                    bleedOffsetMm: effBleedMm,
+                              }
+                            );
+                              const blob = await new Promise((resolve) => paddedHandoff.canvas.toBlob(resolve, 'image/png'));
+                              if (!blob) throw new Error('Không thể xuất PNG artwork sạch để chuyển sang Bình Tem V1.');
+                              const cleanArtworkBytes = new Uint8Array(await blob.arrayBuffer());
+                              if (typeof onSendV1StickersToImpose === 'function') {
+                                onSendV1StickersToImpose({
+                                  cleanArtworkCanvas: cleanCanvas,
+                                  cleanArtworkCanvas: paddedHandoff.canvas,
+                                  cleanArtworkBytes,
+                                  sourceSizeMm: { w: sizeMm.w, h: sizeMm.h },
+                                  contoursMm,
+                                  sourceSizeMm: paddedHandoff.sizeMm,
+                                  contoursMm: paddedHandoff.contoursMm,
+                                  bleedOffsetMm: effBleedMm,
+                                  contourProvenance,
+                                  sourceFileName: sourceFile?.name || 'tem',
+                                  preferredLayout: useFreeformNest ? 'nesting' : 'optimal',
+                                  multiShapeTrueNest: useFreeformNest,
+                                });
+                              } else {
+                                throw new Error('Không tìm thấy luồng Bình Tem Bế V1 (Single Pipeline).');
+                              }
+                            } catch (err) {
+                              console.error(err);
+                              setError(err?.message || 'Không thể chuyển dữ liệu sang Bình Tem Bế V1.');
+                            } finally {
+                              setLoading(false);
+                            }
+                          }}
+                          disabled={loading || contoursMm.length === 0}
+                          className="w-full p-2.5 rounded-xl bg-white hover:bg-emerald-50/60 border border-slate-200 hover:border-[#146C53] flex items-center justify-between gap-2 text-left transition-all cursor-pointer shadow-2xs"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span className="text-lg shrink-0">✂️</span>
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-slate-800">Bình bài Bế Tem</div>
+                              <div className="text-[11px] text-slate-500 truncate">Chuyển sang tab Bình Tem V1 · Giữ nguyên Bézier gốc</div>
+                            </div>
                           </div>
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-extrabold shrink-0">
+                            V1
+                          </span>
+                        </button>
+                        };
+
+                        <button
+                          onClick={() => { }}
+                          disabled
+                          title="Tạm khóa trong Single Pipeline V1 — dùng Bình bài Bế Tem (V1) để bảo toàn đường bế Bézier gốc"
+                          className="w-full p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-left opacity-55 cursor-not-allowed"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span className="text-lg shrink-0">🔗</span>
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-slate-600">Bình lồng ghép tự do</div>
+                              <div className="text-[11px] text-slate-400 truncate">Dùng "Bình bài Bế Tem" ở trên để giữ đường bế chính xác</div>
+                            </div>
+                          </div>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 text-[9px] font-extrabold whitespace-nowrap shrink-0">
+                            Sắp có
+                          </span>
+                        </button>
+                        return (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => triggerV1Handoff(false)}
+                            disabled={loading || contoursMm.length === 0}
+                            className="w-full p-2.5 rounded-xl bg-white hover:bg-emerald-50/60 border border-slate-200 hover:border-[#146C53] flex items-center justify-between gap-2 text-left transition-all cursor-pointer shadow-2xs"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span className="text-lg shrink-0">✂️</span>
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-slate-800">Bình bài Bế Tem</div>
+                                <div className="text-[11px] text-slate-500 truncate">Chuyển sang tab Bình Tem V1 · Giữ nguyên Bézier gốc</div>
+                              </div>
+                            </div>
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-extrabold shrink-0">
+                              V1
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => triggerV1Handoff(true)}
+                            disabled={loading || contoursMm.length === 0}
+                            title="Tự động xoay & nhét các tem nhỏ chui vào hốc lõm của tem lớn trên lưới Bitboard 2 lớp (CUT + BLEED), bảo toàn 100% đường Bézier gốc"
+                            className="w-full p-2.5 rounded-xl bg-white hover:bg-[#E6F4EF] border border-[#087F5B]/40 hover:border-[#087F5B] flex items-center justify-between gap-2 text-left transition-all cursor-pointer shadow-2xs"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span className="text-lg shrink-0">🔗</span>
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-[#064E3B]">Bình lồng ghép tự do</div>
+                                <div className="text-[11px] text-slate-600 truncate">Lồng khít đa mẫu True-Shape · Nhét hốc trống tối ưu giấy</div>
+                              </div>
+                            </div>
+                            <span className="px-1.5 py-0.5 rounded bg-[#087F5B] text-white text-[9px] font-extrabold whitespace-nowrap shrink-0">
+                              TRUE-NEST
+                            </span>
+                          </button>
+                        </>
                         );
                       })()}
 
-                      <button
-                        onClick={async () => {
-                          if (!renderedCanvas || contoursMm.length === 0) return;
-                          setLoading(true);
-                          setError('');
-                          setHandoffWarning('');
-                          try {
-                            const applyBleedFill = showBleedContour && bleedOffsetMm > 0 && contourBleedFillMode !== 'off';
-                            const effBleedMm = showBleedContour ? bleedOffsetMm : 0;
-
-                            // Parse flexible page expression: '', 'all', '1', '1-7', '1,3,5-7'
-                            const parsePageExpr = (expr, maxP, curP) => {
-                              const raw = String(expr || '').trim().toLowerCase();
-                              if (!raw) return [curP];
-                              if (raw === 'all' || raw === '*') return Array.from({ length: maxP }, (_, i) => i + 1);
-                              const set = new Set();
-                              for (const part of raw.split(/[,;\s]+/).filter(Boolean)) {
-                                const range = part.match(/^(\d+)\s*-\s*(\d+)$/);
-                                if (range) {
-                                  const a = Math.max(1, Math.min(maxP, parseInt(range[1], 10)));
-                                  const b = Math.max(1, Math.min(maxP, parseInt(range[2], 10)));
-                                  const lo = Math.min(a, b), hi = Math.max(a, b);
-                                  for (let p = lo; p <= hi; p++) set.add(p);
-                                } else if (/^\d+$/.test(part)) {
-                                  const p = parseInt(part, 10);
-                                  if (p >= 1 && p <= maxP) set.add(p);
-                                }
-                              }
-                              const arr = Array.from(set).sort((a, b) => a - b);
-                              if (arr.length === 0) throw new Error(`Dải trang "${expr}" không hợp lệ (chỉ nhận từ 1 đến ${maxP}).`);
-                              return arr;
-                            };
-
-                            const targetPages =
-                              sourceType === 'pdf' && totalPdfPages > 1
-                                ? parsePageExpr(handoffPageExpr, totalPdfPages, activePdfPage)
-                                : [activePdfPage];
-
-                            if (
-                              sourceType === 'pdf' &&
-                              totalPdfPages > 1 &&
-                              (targetPages.length > 1 || targetPages[0] !== activePdfPage) &&
-                              pdfBytesRef.current &&
-                              typeof onSendV1StickersToImpose === 'function'
-                            ) {
-                              const part = partitionPagesForHandoff({
-                                targetPages,
-                                pageStates,
-                                pageCacheMap: pdfPageCacheRef.current,
-                                currentBleedSignature: currentBleedSig,
-                                fileSignature: pdfFileSigRef.current,
-                              });
-
-                              if (part.warningMessage) {
-                                setHandoffWarning(part.warningMessage);
-                              }
-
-                              if (part.readyPages.length === 0) {
-                                throw new Error(
-                                  `Chưa có trang nào trong dải [${targetPages.join(', ')}] đạt BLEED Ready. Hãy bấm "Bóc tách tất cả (${totalPdfPages} trang)" trước khi chuyển sang Bình Tem.`
-                                );
-                              }
-
-                              onSendV1StickersToImpose({
-                                pages: part.readyPages,
-                                cleanArtworkCanvas: part.readyPages[0].cleanArtworkCanvas,
-                                cleanArtworkBytes: part.readyPages[0].cleanArtworkBytes,
-                                sourceSizeMm: part.readyPages[0].sourceSizeMm,
-                                contoursMm: part.readyPages[0].contoursMm,
-                                bleedOffsetMm: effBleedMm,
-                                contourProvenance: part.readyPages[0].contourProvenance,
-                                sourceFileName: sourceFile?.name || 'tem',
-                                handoffWarning: part.warningMessage || null,
-                              });
-                              return;
-                            }
-
-                            const cleanCanvas = applyBleedFill
-                              ? buildBleedFilledExportCanvas(renderedCanvas, transparentArtworkCanvas, sizeMm, contoursMm, {
-                                mode: contourBleedFillMode,
-                                solidColorHex: contourBleedColorHex,
-                              })
-                              : renderedCanvas;
-                            const blob = await new Promise((resolve) => cleanCanvas.toBlob(resolve, 'image/png'));
-                            if (!blob) throw new Error('Không thể xuất PNG artwork sạch để chuyển sang Bình Tem V1.');
-                            const cleanArtworkBytes = new Uint8Array(await blob.arrayBuffer());
-                            if (typeof onSendV1StickersToImpose === 'function') {
-                              onSendV1StickersToImpose({
-                                cleanArtworkCanvas: cleanCanvas,
-                                cleanArtworkBytes,
-                                sourceSizeMm: { w: sizeMm.w, h: sizeMm.h },
-                                contoursMm,
-                                bleedOffsetMm: effBleedMm,
-                                contourProvenance,
-                                sourceFileName: sourceFile?.name || 'tem',
-                              });
-                            } else {
-                              throw new Error('Không tìm thấy luồng Bình Tem Bế V1 (Single Pipeline).');
-                            }
-                          } catch (err) {
-                            console.error(err);
-                            setError(err?.message || 'Không thể chuyển dữ liệu sang Bình Tem Bế V1.');
-                          } finally {
-                            setLoading(false);
-                          }
-                        }}
-                        disabled={loading || contoursMm.length === 0}
-                        className="w-full p-2.5 rounded-xl bg-white hover:bg-emerald-50/60 border border-slate-200 hover:border-[#146C53] flex items-center justify-between gap-2 text-left transition-all cursor-pointer shadow-2xs"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span className="text-lg shrink-0">✂️</span>
-                          <div className="min-w-0">
-                            <div className="text-xs font-bold text-slate-800">Bình bài Bế Tem</div>
-                            <div className="text-[11px] text-slate-500 truncate">Chuyển sang tab Bình Tem V1 · Giữ nguyên Bézier gốc</div>
-                          </div>
-                        </div>
-                        <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-extrabold shrink-0">
-                          V1
-                        </span>
-                      </button>
-
-                      <button
-                        onClick={() => { }}
-                        disabled
-                        title="Tạm khóa trong Single Pipeline V1 — dùng Bình bài Bế Tem (V1) để bảo toàn đường bế Bézier gốc"
-                        className="w-full p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-left opacity-55 cursor-not-allowed"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span className="text-lg shrink-0">🔗</span>
-                          <div className="min-w-0">
-                            <div className="text-xs font-bold text-slate-600">Bình lồng ghép tự do</div>
-                            <div className="text-[11px] text-slate-400 truncate">Dùng "Bình bài Bế Tem" ở trên để giữ đường bế chính xác</div>
-                          </div>
-                        </div>
-                        <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 text-[9px] font-extrabold whitespace-nowrap shrink-0">
-                          Sắp có
-                        </span>
-                      </button>
-
-                      {!settingsOpen && (
-                        <button
-                          onClick={() => setSettingsOpen(true)}
-                          className="text-[11px] font-semibold text-slate-500 hover:text-[#087F5B] text-center pt-0.5 cursor-pointer"
-                        >
-                          Quay lại chỉnh sửa bù xén
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
+                        {!settingsOpen && (
+                          <button
+                            onClick={() => setSettingsOpen(true)}
+                            className="text-[11px] font-semibold text-slate-500 hover:text-[#087F5B] text-center pt-0.5 cursor-pointer"
+                          >
+                            Quay lại chỉnh sửa bù xén
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
 
         {/* Sticky Bottom Export Bar (always reachable regardless of panel scroll) */}
-              <div className="shrink-0 bg-[#F8FAFC] border-t border-[#E2E8F0] p-3 flex flex-col gap-2">
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={handleExportPdf}
-                    disabled={loading || !renderedCanvas}
-                    className={`h-9 px-2.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${loading || !renderedCanvas
-                      ? 'bg-[#E2E8F0] text-[#94A3B8] cursor-not-allowed'
-                      : 'bg-[#087F5B] hover:bg-[#064E3B] text-white shadow-xs'
-                      }`}
-                  >
-                    <PkIcon name="download" className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">{loading ? 'Đang xử lý...' : 'Tải PDF nguyên tờ'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSplitExport(false)}
-                    disabled={loading || contoursMm.length === 0}
-                    className="h-9 px-2.5 rounded-lg bg-white hover:bg-[#DDF5EC] border border-[#087F5B] text-[#064E3B] text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                  >
-                    <PkIcon name="layers" className="w-3.5 h-3.5 shrink-0 text-[#087F5B]" />
-                    <span className="truncate">Tách {contoursMm.length} trang</span>
-                  </button>
+                <div className="shrink-0 bg-[#F8FAFC] border-t border-[#E2E8F0] p-3 flex flex-col gap-2">
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={handleExportPdf}
+                      disabled={loading || !renderedCanvas}
+                      className={`h-9 px-2.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${loading || !renderedCanvas
+                        ? 'bg-[#E2E8F0] text-[#94A3B8] cursor-not-allowed'
+                        : 'bg-[#087F5B] hover:bg-[#064E3B] text-white shadow-xs'
+                        }`}
+                    >
+                      <PkIcon name="download" className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{loading ? 'Đang xử lý...' : 'Tải PDF nguyên tờ'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSplitExport(false)}
+                      disabled={loading || contoursMm.length === 0}
+                      className="h-9 px-2.5 rounded-lg bg-white hover:bg-[#DDF5EC] border border-[#087F5B] text-[#064E3B] text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      <PkIcon name="layers" className="w-3.5 h-3.5 shrink-0 text-[#087F5B]" />
+                      <span className="truncate">Tách {contoursMm.length} trang</span>
+                    </button>
+                  </div>
                 </div>
-              </div>
-            </aside>
-          </div>
-        );
+              </aside>
+            </div>
+            );
 }

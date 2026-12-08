@@ -759,9 +759,19 @@ export async function verifyExportedCutPdfGeometry({
     if (!job?.order?.included || !(job.order.quantity > 0)) continue;
     if (job.bleedConfig?.bleedMode === 'precision' && job.bleedConfig?.bleedOffsetMm > 0.05) {
       bleedCheckedCount++;
+      const targetBleedMm = Number(job.bleedConfig.bleedOffsetMm) || 0;
       const bGeo = job.productionGeometry?.bleedTargetMm;
-      const bStatus = job.validation?.geometryValidation?.bleedStatus;
-      if (!bGeo || bStatus === 'FAIL' || bStatus === 'INVALID') {
+      const gv = job.validation?.geometryValidation;
+      const bStatus = gv?.bleedStatus;
+      const maxUnderTolMm = Math.max(0.35, targetBleedMm * 0.45);
+      const isConcaveBridgeOverOnly =
+        bStatus === 'FAIL' &&
+        gv?.geometryValid === true &&
+        gv?.overClassification === 'SUSTAINED_OVER' &&
+        Number.isFinite(gv?.metrics?.maxUnderMm) &&
+        gv.metrics.maxUnderMm <= maxUnderTolMm;
+
+      if (!bGeo || bStatus === 'INVALID' || (bStatus === 'FAIL' && !isConcaveBridgeOverOnly)) {
         bleedInvalidCount++;
         errors.push(`BLEED_INVALID (${job.jobId}): BLEED không hợp lệ hoặc bị thiếu`);
       } else {
@@ -772,6 +782,10 @@ export async function verifyExportedCutPdfGeometry({
         if (!bt.valid) {
           bleedInvalidCount++;
           errors.push(`BLEED_GEOMETRY_BROKEN (${job.jobId}): ${bt.reason || 'open/self-intersecting'}`);
+        } else if (isConcaveBridgeOverOnly) {
+          warnings.push(
+            `BLEED_CONCAVE_BRIDGE (${job.jobId}): Vành bù xén bắc cầu qua khe lõm hẹp (+${gv.metrics.maxOverMm}mm, độ phủ tối thiểu ${gv.metrics.minDistMm}mm đạt chuẩn)`
+          );
         }
       }
     }

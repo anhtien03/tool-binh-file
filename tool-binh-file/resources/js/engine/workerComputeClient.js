@@ -11,11 +11,13 @@
 
 import { packTrueShapeInterlock } from './trueShapeInterlockPacker.js';
 import { packHoneycombV1 } from './honeycombStickerPacker.js';
+import { packMultiShapeTrueNest } from './multiShapeTrueNestPacker.js';
 import { analyzePdfColorsAndStrokes } from './pdfColorEngine.js';
 
 export const WORKER_TASKS = Object.freeze({
   PACK_TRUESHAPE_INTERLOCK: 'PACK_TRUESHAPE_INTERLOCK',
   PACK_HONEYCOMB_V1: 'PACK_HONEYCOMB_V1',
+  PACK_MULTISHAPE_TRUENEST: 'PACK_MULTISHAPE_TRUENEST',
   ANALYZE_PDF_COLORS: 'ANALYZE_PDF_COLORS',
 });
 
@@ -222,6 +224,22 @@ async function executeFallbackInProcess(task, payload, onProgress) {
     return packHoneycombV1(payload || {});
   }
 
+  if (task === WORKER_TASKS.PACK_MULTISHAPE_TRUENEST) {
+    return packMultiShapeTrueNest({
+      ...(payload || {}),
+      onProgress: (ev) => {
+        if (typeof onProgress === 'function') {
+          onProgress({
+            id: null,
+            type: 'progress',
+            phase: ev?.phase || 'Đang lồng ghép tự do đa mẫu...',
+            percent: ev?.percent ?? 60,
+          });
+        }
+      },
+    });
+  }
+
   if (task === WORKER_TASKS.ANALYZE_PDF_COLORS) {
     if (typeof onProgress === 'function') {
       onProgress({
@@ -328,6 +346,13 @@ export function runTrueShapeInterlockAsync(params, options = {}) {
  */
 export function runHoneycombPackAsync(params, options = {}) {
   return runWorkerTask(WORKER_TASKS.PACK_HONEYCOMB_V1, params, options);
+}
+
+/**
+ * Off-thread async wrapper for `packMultiShapeTrueNest`.
+ */
+export function runMultiShapeTrueNestAsync(params, options = {}) {
+  return runWorkerTask(WORKER_TASKS.PACK_MULTISHAPE_TRUENEST, params, options);
 }
 
 /**

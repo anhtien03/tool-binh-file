@@ -320,6 +320,8 @@ export default function PdfEditor() {
   const [v1BleedPolicy, setV1BleedPolicy] = useState('strict');
   const [v1BleedOverlapConfirmed, setV1BleedOverlapConfirmed] = useState(false);
   const [v1BleedOverlapJustification, setV1BleedOverlapJustification] = useState('');
+  const [v1MultiShapeTrueNest, setV1MultiShapeTrueNest] = useState(false);
+  const [v1MultiNestAllocationMode, setV1MultiNestAllocationMode] = useState('set');
   const [v1PageRunCounts, setV1PageRunCounts] = useState({});
   const v1PipelineCacheRef = useRef(null);
   if (!v1PipelineCacheRef.current) {
@@ -1487,6 +1489,8 @@ export default function PdfEditor() {
           v1Payload: v1StickerPayload,
           config: {
             ...config,
+            multiShapeTrueNest: Boolean(v1MultiShapeTrueNest || stickerLayout === 'nesting'),
+            multiNestAllocationMode: v1MultiNestAllocationMode,
             safePolygonMm: parametricMarkLayout?.safePolygonMm || null,
             markStrokeMm: sopMachineId === 'avitech_sop' ? 0.40 : (activeMachineProfile?.strokeMm || 1.0),
             orientationDotsCount: sopMachineId === 'avitech_sop' ? 2 : (activeMachineProfile?.orientationDotsCount || 0),
@@ -3721,9 +3725,16 @@ export default function PdfEditor() {
                 setGutterY(safeGap);
                 setV1BleedPolicy('strict');
               }
+              const wantFreeformNest =
+                payload?.preferredLayout === 'nesting' || Boolean(payload?.multiShapeTrueNest);
+              setV1MultiShapeTrueNest(wantFreeformNest);
               setStickerUnit('single');
               setStickerShape('pdfContour');
-              setStickerLayout('optimal');
+              setStickerLayout(wantFreeformNest ? 'nesting' : 'optimal');
+              if (wantFreeformNest) {
+                setGutterX(2.0);
+                setGutterY(2.0);
+              }
               if (decalSubstrateId !== 'decal_vo') {
                 setSingleCut1Dao(false);
                 setStraightGridCutlines1Dao(false);
@@ -6258,6 +6269,51 @@ export default function PdfEditor() {
                       />
                       <span>Lấp chỗ trống bằng nhãn dự phòng (không tốn thêm tờ)</span>
                     </label>
+
+                    {v1PlanState?.multiShapeNestMeta?.active && (() => {
+                      const mn = v1PlanState.multiShapeNestMeta;
+                      return (
+                        <div className="rounded-xl border border-[#087F5B]/35 bg-[#E6F4EF]/70 p-2.5 flex flex-col gap-2">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="text-[10.5px] font-extrabold text-[#064E3B] flex items-center gap-1">
+                              <span>🔗 LỒNG GHÉP HÌNH THẬT ĐA MẪU</span>
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded bg-[#087F5B] text-white font-mono text-[9.5px] font-bold shrink-0">
+                              {mn.utilizationPct}% diện tích thật
+                            </span>
+                          </div>
+                          <div className="text-[10.5px] text-slate-700 leading-snug">
+                            Xếp <strong className="text-[#064E3B] font-mono">{mn.placedOnFirstSheet}</strong> tem/tờ (
+                            {mn.setsPerFirstSheet > 0 ? `${mn.setsPerFirstSheet} bộ đủ` : `${mn.skuCount} mẫu`}
+                            {mn.spareCount > 0 ? ` + ${mn.spareCount} tem chèn hốc trống` : ''}) · {mn.sheetCount} tờ khuôn
+                          </div>
+                          <div className="grid grid-cols-2 gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setV1MultiNestAllocationMode('set')}
+                              className={`py-1 px-1.5 rounded-lg border text-[10px] font-bold cursor-pointer transition-colors ${
+                                v1MultiNestAllocationMode === 'set'
+                                  ? 'bg-[#087F5B] border-[#087F5B] text-white'
+                                  : 'bg-white border-slate-200 text-slate-700 hover:bg-emerald-50'
+                              }`}
+                            >
+                              Theo bộ + Chèn hốc
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setV1MultiNestAllocationMode('balanced')}
+                              className={`py-1 px-1.5 rounded-lg border text-[10px] font-bold cursor-pointer transition-colors ${
+                                v1MultiNestAllocationMode === 'balanced'
+                                  ? 'bg-[#087F5B] border-[#087F5B] text-white'
+                                  : 'bg-white border-slate-200 text-slate-700 hover:bg-emerald-50'
+                              }`}
+                            >
+                              Cân bằng diện tích
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     {Array.isArray(v1PlanState?.smartOptions) && v1PlanState.smartOptions.length > 0 && (
                       <div className="bg-slate-50 border border-slate-200 rounded-xl p-2 flex flex-col gap-1.5">

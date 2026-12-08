@@ -8,11 +8,13 @@
 
 import { packTrueShapeInterlock } from '../engine/trueShapeInterlockPacker.js';
 import { packHoneycombV1 } from '../engine/honeycombStickerPacker.js';
+import { packMultiShapeTrueNest } from '../engine/multiShapeTrueNestPacker.js';
 import { analyzePdfColorsAndStrokes } from '../engine/pdfColorEngine.js';
 
 export const PRINTKIT_WORKER_TASKS = Object.freeze({
   PACK_TRUESHAPE_INTERLOCK: 'PACK_TRUESHAPE_INTERLOCK',
   PACK_HONEYCOMB_V1: 'PACK_HONEYCOMB_V1',
+  PACK_MULTISHAPE_TRUENEST: 'PACK_MULTISHAPE_TRUENEST',
   ANALYZE_PDF_COLORS: 'ANALYZE_PDF_COLORS',
 });
 
@@ -42,6 +44,28 @@ export async function processWorkerComputeMessage(data, post = (msg) => self.pos
         percent: 35,
       });
       const result = packHoneycombV1(payload || {});
+      post({ id, type: 'result', result });
+      return;
+    }
+
+    if (task === PRINTKIT_WORKER_TASKS.PACK_MULTISHAPE_TRUENEST) {
+      post({
+        id,
+        type: 'progress',
+        phase: 'Đang khởi tạo lưới Bitboard 2 lớp (CUT + BLEED) & vùng an toàn boong...',
+        percent: 18,
+      });
+      const result = packMultiShapeTrueNest({
+        ...(payload || {}),
+        onProgress: (ev) => {
+          post({
+            id,
+            type: 'progress',
+            phase: ev?.phase || 'Đang lồng ghép tự do đa mẫu...',
+            percent: ev?.percent ?? 60,
+          });
+        },
+      });
       post({ id, type: 'result', result });
       return;
     }
