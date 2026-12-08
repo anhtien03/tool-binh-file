@@ -68,6 +68,8 @@ export default function BleedAndContourStudio({
   const [sourceType, setSourceType] = useState('image');
   const [renderedCanvas, setRenderedCanvas] = useState(null);
   const [sizeMm, setSizeMm] = useState({ w: 150, h: 150 });
+  const [sizeDraft, setSizeDraft] = useState({ w: null, h: null });
+  const [lockSizeAspect, setLockSizeAspect] = useState(true);
   const [actualDpi, setActualDpi] = useState(TARGET_PRINT_DPI);
   const [loading, setLoading] = useState(false);
   const [loadPct, setLoadPct] = useState(0);
@@ -2526,30 +2528,134 @@ export default function BleedAndContourStudio({
 
           {settingsOpen && (
             <div className="flex flex-col gap-3 px-0.5">
-              <div className="grid grid-cols-2 gap-2">
-                <div className="flex flex-col gap-0.5">
-                  <label className="text-[10px] text-slate-500">Rộng thực tế (mm)</label>
-                  <input
-                    type="number"
-                    min="10"
-                    max="5000"
-                    step="0.1"
-                    value={Math.round(Number(sizeMm.w || 10) * 100) / 100}
-                    onChange={(e) => setSizeMm((s) => ({ ...s, w: Math.max(10, parseFloat(e.target.value) || 10) }))}
-                    className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono"
-                  />
+              <div className="flex flex-col gap-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-bold text-slate-600">
+                    Kích thước toàn khổ file (mm)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setLockSizeAspect((v) => !v)}
+                    className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold transition-colors ${
+                      lockSizeAspect
+                        ? 'bg-[#E6F4EF] border-[#087F5B]/30 text-[#087F5B]'
+                        : 'bg-slate-50 border-slate-200 text-slate-500'
+                    }`}
+                    title="Khóa tỉ lệ ngang/dọc theo ảnh gốc khi đổi kích thước khổ"
+                  >
+                    {lockSizeAspect ? '🔒 Khóa tỉ lệ' : '🔓 Tự do'}
+                  </button>
                 </div>
-                <div className="flex flex-col gap-0.5">
-                  <label className="text-[10px] text-slate-500">Cao thực tế (mm)</label>
-                  <input
-                    type="number"
-                    min="10"
-                    max="5000"
-                    step="0.1"
-                    value={Math.round(Number(sizeMm.h || 10) * 100) / 100}
-                    onChange={(e) => setSizeMm((s) => ({ ...s, h: Math.max(10, parseFloat(e.target.value) || 10) }))}
-                    className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono"
-                  />
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="flex flex-col gap-0.5">
+                    <label className="text-[10px] text-slate-500">Rộng khổ (mm)</label>
+                    <input
+                      type="number"
+                      min="10"
+                      max="5000"
+                      step="0.1"
+                      value={sizeDraft.w !== null ? sizeDraft.w : Math.round(Number(sizeMm.w || 10) * 100) / 100}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setSizeDraft((d) => ({ ...d, w: raw }));
+                        const parsed = parseFloat(raw);
+                        if (Number.isFinite(parsed) && parsed >= 10 && parsed <= 5000) {
+                          setSizeMm((s) => {
+                            const ratio = renderedCanvas && renderedCanvas.width > 0
+                              ? renderedCanvas.height / renderedCanvas.width
+                              : (s.h || 1) / Math.max(1, s.w || 1);
+                            const nextH = lockSizeAspect ? Math.max(10, Math.min(5000, Math.round(parsed * ratio * 10) / 10)) : s.h;
+                            return { ...s, w: Math.round(parsed * 100) / 100, h: nextH };
+                          });
+                        }
+                      }}
+                      onBlur={() => {
+                        if (sizeDraft.w !== null) {
+                          const parsed = parseFloat(sizeDraft.w);
+                          const clamped = Number.isFinite(parsed) ? Math.max(10, Math.min(5000, Math.round(parsed * 100) / 100)) : sizeMm.w;
+                          setSizeMm((s) => {
+                            const ratio = renderedCanvas && renderedCanvas.width > 0
+                              ? renderedCanvas.height / renderedCanvas.width
+                              : (s.h || 1) / Math.max(1, s.w || 1);
+                            const nextH = lockSizeAspect ? Math.max(10, Math.min(5000, Math.round(clamped * ratio * 10) / 10)) : s.h;
+                            return { ...s, w: clamped, h: nextH };
+                          });
+                        }
+                        setSizeDraft({ w: null, h: null });
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') e.currentTarget.blur();
+                      }}
+                      className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono"
+                    />
+                  </div>
+                  <div className="flex flex-col gap-0.5">
+                    <label className="text-[10px] text-slate-500">Cao khổ (mm)</label>
+                    <input
+                      type="number"
+                      min="10"
+                      max="5000"
+                      step="0.1"
+                      value={sizeDraft.h !== null ? sizeDraft.h : Math.round(Number(sizeMm.h || 10) * 100) / 100}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setSizeDraft((d) => ({ ...d, h: raw }));
+                        const parsed = parseFloat(raw);
+                        if (Number.isFinite(parsed) && parsed >= 10 && parsed <= 5000) {
+                          setSizeMm((s) => {
+                            const ratio = renderedCanvas && renderedCanvas.height > 0
+                              ? renderedCanvas.width / renderedCanvas.height
+                              : (s.w || 1) / Math.max(1, s.h || 1);
+                            const nextW = lockSizeAspect ? Math.max(10, Math.min(5000, Math.round(parsed * ratio * 10) / 10)) : s.w;
+                            return { ...s, w: nextW, h: Math.round(parsed * 100) / 100 };
+                          });
+                        }
+                      }}
+                      onBlur={() => {
+                        if (sizeDraft.h !== null) {
+                          const parsed = parseFloat(sizeDraft.h);
+                          const clamped = Number.isFinite(parsed) ? Math.max(10, Math.min(5000, Math.round(parsed * 100) / 100)) : sizeMm.h;
+                          setSizeMm((s) => {
+                            const ratio = renderedCanvas && renderedCanvas.height > 0
+                              ? renderedCanvas.width / renderedCanvas.height
+                              : (s.w || 1) / Math.max(1, s.h || 1);
+                            const nextW = lockSizeAspect ? Math.max(10, Math.min(5000, Math.round(clamped * ratio * 10) / 10)) : s.w;
+                            return { ...s, w: nextW, h: clamped };
+                          });
+                        }
+                        setSizeDraft({ w: null, h: null });
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') e.currentTarget.blur();
+                      }}
+                      className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono"
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 flex-wrap">
+                  <span className="text-[9px] text-slate-400">Khổ nhanh:</span>
+                  {[
+                    { label: 'A5 (148×210)', w: 148, h: 210 },
+                    { label: 'A4 (210×297)', w: 210, h: 297 },
+                    { label: 'A3 (297×420)', w: 297, h: 420 },
+                  ].map((p) => {
+                    const isLandscape = renderedCanvas && renderedCanvas.width > renderedCanvas.height;
+                    const pw = isLandscape ? p.h : p.w;
+                    const ph = isLandscape ? p.w : p.h;
+                    return (
+                      <button
+                        key={p.label}
+                        type="button"
+                        onClick={() => {
+                          setSizeDraft({ w: null, h: null });
+                          setSizeMm({ w: pw, h: ph });
+                        }}
+                        className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-[#E6F4EF] hover:text-[#087F5B] text-[9px] font-semibold text-slate-600 transition-colors"
+                      >
+                        {p.label.split(' ')[0]}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
