@@ -2022,34 +2022,6 @@ export function buildContourFromTrimBoxMm(trimBleedInfo, { offsetMm = 0, extraBl
   return contours;
 }
 
-const cutPoly = makeRectPoly(x0, y0, x1, y1);
-const contours = [cutPoly];
-
-const br = trimBleedInfo.bleedRectMm;
-let bleedPoly;
-if (trimBleedInfo.hasExistingBleed && br) {
-  bleedPoly = makeRectPoly(br.x, br.y, br.x + br.w, br.y + br.h);
-} else {
-  const bOff = Math.max(0, Number(extraBleedMm) || 0);
-  bleedPoly = makeRectPoly(x0 - bOff, y0 - bOff, x1 + bOff, y1 + bOff);
-}
-contours.bleedContoursMm = [bleedPoly];
-contours.provenance = 'VECTOR_ORIGINAL';
-contours.fromPdfTrimBox = true;
-contours.hasExistingBleed = Boolean(trimBleedInfo.hasExistingBleed);
-contours.validation = {
-  valid: true,
-  geometryValid: true,
-  offsetWithinTolerance: true,
-  productionReady: true,
-  stickerCount: 1,
-  closedCount: 1,
-  errors: [],
-  warnings: [],
-};
-return contours;
-}
-
 /**
  * Flatten a CUT/BLEED contour (sampling cubic Béziers if present) into a dense closed 2D point ring in mm.
  */
