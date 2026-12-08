@@ -38,6 +38,222 @@ function hexToPdfRgb(hex) {
   return rgb(r, g, b);
 }
 
+// @pure-vdp-ncr-helpers-start
+function expandRecordsForMultiPart(items, repeatParts = 1) {
+  const parts = Math.min(5, Math.max(1, parseInt(repeatParts, 10) || 1));
+  const list = Array.isArray(items) ? items : [];
+  const expanded = [];
+  for (let idx = 0; idx < list.length; idx++) {
+    for (let p = 0; p < parts; p++) {
+      expanded.push({
+        item: list[idx],
+        logicalIndex: idx,
+        partIndex: p,
+        totalParts: parts,
+      });
+    }
+  }
+  return expanded;
+}
+
+function computeMultiPartCutStackSheetCount(logicalCount, perSheet, repeatParts = 1) {
+  const safeLogical = Math.max(0, parseInt(logicalCount, 10) || 0);
+  const safePerSheet = Math.max(1, parseInt(perSheet, 10) || 1);
+  const parts = Math.min(5, Math.max(1, parseInt(repeatParts, 10) || 1));
+  if (safeLogical === 0) return 0;
+  // Align press sheets to a multiple of `parts` so pre-collated NCR carbonless colors never invert across stacks
+  return Math.ceil(safeLogical / safePerSheet) * parts;
+}
+
+function drawTicketPerforationOnPdfPage(pg, { originX = 0, originY = 0, itemWpt, itemHpt, axis = 'vertical', posMm = 42 }) {
+  const rawOffsetPt = Math.max(0, Number(posMm) || 0) * MM_TO_PT;
+  if (axis === 'horizontal') {
+    const clampedPt = Math.min(itemHpt, rawOffsetPt);
+    const yPt = originY + itemHpt - clampedPt;
+    pg.drawLine({
+      start: { x: originX, y: yPt },
+      end: { x: originX + itemWpt, y: yPt },
+      thickness: 0.5,
+      color: rgb(0.25, 0.28, 0.33),
+      dashArray: [3, 2],
+    });
+  } else {
+    const clampedPt = Math.min(itemWpt, rawOffsetPt);
+    const xPt = originX + clampedPt;
+    pg.drawLine({
+      start: { x: xPt, y: originY },
+      end: { x: xPt, y: originY + itemHpt },
+      thickness: 0.5,
+      color: rgb(0.25, 0.28, 0.33),
+      dashArray: [3, 2],
+    });
+  }
+}
+
+function drawBookSlipSheetOnPdfDoc(
+  outDoc,
+  font,
+  {
+    pageWpt,
+    pageHpt,
+    bookIndex,
+    totalBooks,
+    sheetStart,
+    sheetEnd,
+    totalSheets,
+    rangeStartText,
+    rangeEndText,
+    repeatParts = 1,
+    perSheet = 1,
+    orderCode = '',
+  }
+) {
+  const slipPage = outDoc.addPage([pageWpt, pageHpt]);
+  const minDim = Math.max(40, Math.min(pageWpt, pageHpt));
+  const pad = Math.max(6, Math.min(24, minDim * 0.055));
+  const innerW = Math.max(20, pageWpt - pad * 2);
+  const innerH = Math.max(20, pageHpt - pad * 2);
+
+  // Warm cream sheet backing + high-visibility amber border & header banner
+  slipPage.drawRectangle({
+    x: 0,
+    y: 0,
+    width: pageWpt,
+    height: pageHpt,
+    color: rgb(1, 0.985, 0.92),
+  });
+  slipPage.drawRectangle({
+    x: pad,
+    y: pad,
+    width: innerW,
+    height: innerH,
+    borderColor: rgb(0.85, 0.47, 0.02),
+    borderWidth: Math.max(1, Math.min(2.5, minDim * 0.006)),
+    color: rgb(1, 0.99, 0.95),
+  });
+
+  const headerH = Math.max(24, Math.min(92, innerH * 0.28));
+  const headerBottomY = pageHpt - pad - headerH;
+  slipPage.drawRectangle({
+    x: pad,
+    y: headerBottomY,
+    width: innerW,
+    height: headerH,
+    color: rgb(0.96, 0.62, 0.04),
+  });
+
+  const textPadX = pad + Math.max(5, Math.min(18, innerW * 0.035));
+  const maxTextW = Math.max(16, innerW - (textPadX - pad) * 2);
+
+  const drawFittedLine = (rawStr, targetPt, yPt, colorRgb) => {
+    const clean = normalizeVietnamesePdfText(rawStr);
+    if (!clean) return;
+    let sz = Math.max(4.5, targetPt);
+    const measured = font.widthOfTextAtSize(clean, sz);
+    if (measured > maxTextW && measured > 0) {
+      sz = Math.max(4, sz * (maxTextW / measured));
+    }
+    slipPage.drawText(clean, {
+      x: textPadX,
+      y: yPt,
+      size: sz,
+      font,
+      color: colorRgb,
+    });
+  };
+
+  const subHeaderPt = Math.max(5.5, Math.min(13, headerH * 0.19));
+  const bookTitlePt = Math.max(9, Math.min(30, headerH * 0.42));
+  const bookLabel = `CUỐN ${String(bookIndex).padStart(2, '0')} / ${String(totalBooks).padStart(2, '0')}`;
+
+  drawFittedLine('TỜ MẸC BÌA PHÂN CUỐN — XƯỞNG GIA CÔNG', subHeaderPt, pageHpt - pad - subHeaderPt * 1.35, rgb(0.28, 0.11, 0.01));
+  drawFittedLine(bookLabel, bookTitlePt, headerBottomY + Math.max(4, headerH * 0.16), rgb(0.1, 0.05, 0));
+
+  const bodyAreaH = Math.max(16, headerBottomY - pad);
+  const cleanOrder = String(orderCode || '').trim();
+  const sheetsInBook = Math.max(1, sheetEnd - sheetStart + 1);
+  const parts = Math.max(1, parseInt(repeatParts, 10) || 1);
+  const setsNote = parts > 1 ? ` (${Math.ceil(sheetsInBook / parts)} bộ × ${parts} liên)` : ' (1 bản/số)';
+  const layoutNote = perSheet > 1 ? ` · Bình ${perSheet} con/tờ (Cut & Stack)` : '';
+
+  const lines = [
+    `Mã đơn / Lệnh in: ${cleanOrder || 'Phiếu đóng cuốn xưởng'}`,
+    `Dãy số / Bản ghi: ${rangeStartText} -> ${rangeEndText}`,
+    `Phạm vi tờ: Tờ ${sheetStart} - ${sheetEnd} / ${totalSheets} tờ (${sheetsInBook} tờ/cuốn · Tổng ${totalBooks} cuốn)`,
+    `Quy cách liên: ${parts} liên${setsNote}${layoutNote}`,
+  ];
+
+  const lineStep = Math.min(26, bodyAreaH / (lines.length + 0.8));
+  const bodyPt = Math.max(5.5, Math.min(14, lineStep * 0.58));
+  let curY = headerBottomY - lineStep * 0.95;
+
+  for (let i = 0; i < lines.length; i++) {
+    if (curY < pad + 3) break;
+    drawFittedLine(lines[i], bodyPt, curY, i === 0 ? rgb(0.03, 0.31, 0.23) : rgb(0.12, 0.16, 0.22));
+    curY -= lineStep;
+  }
+
+  return slipPage;
+}
+
+async function splitPdfDocIntoRipChunks(outDoc, { chunkSizePages = 0, baseFileName = 'Output.pdf', onProgress } = {}) {
+  const totalPages = outDoc.getPageCount();
+  const maxChunk = Math.max(0, parseInt(chunkSizePages, 10) || 0);
+  const cleanStem = String(baseFileName || 'Output.pdf').replace(/\.pdf$/i, '');
+
+  if (maxChunk <= 0 || totalPages <= maxChunk) {
+    const bytes = await outDoc.save();
+    return [
+      {
+        partIndex: 1,
+        totalParts: 1,
+        startPage: 1,
+        endPage: totalPages,
+        fileName: `${cleanStem}.pdf`,
+        bytes,
+      },
+    ];
+  }
+
+  const totalParts = Math.ceil(totalPages / maxChunk);
+  const chunks = [];
+  for (let p = 0; p < totalParts; p++) {
+    const startIdx = p * maxChunk;
+    const endIdx = Math.min(totalPages, startIdx + maxChunk);
+    const indices = [];
+    for (let i = startIdx; i < endIdx; i++) indices.push(i);
+
+    const partTag = String(p + 1).padStart(2, '0');
+    const fileName = `${cleanStem}_Phan_${partTag}.pdf`;
+    if (typeof onProgress === 'function') {
+      onProgress({
+        partIndex: p + 1,
+        totalParts,
+        startPage: startIdx + 1,
+        endPage: endIdx,
+        fileName,
+      });
+    }
+
+    const partDoc = await PDFDocument.create();
+    const copiedPages = await partDoc.copyPages(outDoc, indices);
+    for (const pg of copiedPages) {
+      partDoc.addPage(pg);
+    }
+    const bytes = await partDoc.save();
+    chunks.push({
+      partIndex: p + 1,
+      totalParts,
+      startPage: startIdx + 1,
+      endPage: endIdx,
+      fileName,
+      bytes,
+    });
+  }
+  return chunks;
+}
+// @pure-vdp-ncr-helpers-end
+
 export default function PrepressToolsStudio({
   activeTool = 'numbering',
   initialFile,
@@ -79,6 +295,20 @@ export default function PrepressToolsStudio({
   const [numBarWidthMm, setNumBarWidthMm] = useState(36);
   const [numBarHeightMm, setNumBarHeightMm] = useState(12);
   const [numBarShowText, setNumBarShowText] = useState(true);
+  // Dual ticket numbering (stub + body) & dashed perforation line
+  const [numSecondEnabled, setNumSecondEnabled] = useState(false);
+  const [numSecondXmm, setNumSecondXmm] = useState(55);
+  const [numSecondYmm, setNumSecondYmm] = useState(12);
+  const [numSecondFontPt, setNumSecondFontPt] = useState(12);
+  const [numPlaceTarget, setNumPlaceTarget] = useState('first'); // 'first' | 'second'
+  const [numPerfEnabled, setNumPerfEnabled] = useState(false);
+  const [numPerfAxis, setNumPerfAxis] = useState('vertical'); // 'vertical' | 'horizontal'
+  const [numPerfPosMm, setNumPerfPosMm] = useState(42);
+  // Multi-part carbonless forms (NCR) & book slip sheets + chunked RIP export
+  const [numRepeatParts, setNumRepeatParts] = useState(1);
+  const [numSheetsPerBook, setNumSheetsPerBook] = useState(0);
+  const [numOrderCode, setNumOrderCode] = useState('');
+  const [exportChunkSizePages, setExportChunkSizePages] = useState(0); // 0 | 200 | 500
 
   // 2. VDP state
   const [vdpRawText, setVdpRawText] = useState(SAMPLE_CSV);
@@ -88,6 +318,7 @@ export default function PrepressToolsStudio({
   const [vdpCutAndStack, setVdpCutAndStack] = useState(false);
   const [vdpSheetKey, setVdpSheetKey] = useState('D330x480');
   const [vdpGutterMm, setVdpGutterMm] = useState(2);
+  const [vdpRepeatParts, setVdpRepeatParts] = useState(1);
   const [vdpFields, setVdpFields] = useState([
     { id: 'f1', type: 'text', col: 'HoTen', template: '', xMm: 18, yMm: 22, fontSizePt: 13, color: '#17212F', qrSizeMm: 18 },
     { id: 'f2', type: 'text', col: 'MaThe', template: '', xMm: 18, yMm: 30, fontSizePt: 10, color: '#087F5B', qrSizeMm: 18 },
@@ -413,7 +644,28 @@ export default function PrepressToolsStudio({
     }
   };
 
-  // Export Numbering PDF (Sequential pages OR Cut & Stack imposed sheets)
+  const triggerSequentialChunkDownloads = async (chunks) => {
+    for (let i = 0; i < chunks.length; i++) {
+      const chunk = chunks[i];
+      if (chunks.length > 1) {
+        setProgressText(`Đang tải phần ${chunk.partIndex}/${chunk.totalParts}: ${chunk.fileName}...`);
+      }
+      const blob = new Blob([chunk.bytes], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = chunk.fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      if (i + 1 < chunks.length) {
+        await new Promise((resolve) => setTimeout(resolve, 120));
+      }
+    }
+  };
+
+  // Export Numbering PDF (Sequential pages OR Cut & Stack imposed sheets, with dual number, perforation, NCR multi-part, slip sheet, and RIP chunking)
   const handleExportNumbering = async (sendToImpose = false) => {
     if (!pdfBytes || !pageInfo) return;
     setLoading(true);
@@ -425,15 +677,69 @@ export default function PrepressToolsStudio({
       const step = Math.max(1, parseInt(numStep, 10) || 1);
       const start = parseInt(numStart, 10) || 1;
       const end = Math.max(start, parseInt(numEnd, 10) || start);
-      const numbers = [];
-      for (let n = start; n <= end && numbers.length < 3000; n += step) {
-        numbers.push(n);
+      const baseNumbers = [];
+      for (let n = start; n <= end && baseNumbers.length < 5000; n += step) {
+        baseNumbers.push(n);
       }
+      const repeatParts = Math.min(5, Math.max(1, parseInt(numRepeatParts, 10) || 1));
+      const expandedNumbers = expandRecordsForMultiPart(baseNumbers, repeatParts);
+      const sheetsPerBook = !sendToImpose ? Math.max(0, parseInt(numSheetsPerBook, 10) || 0) : 0;
 
       const [srcPage0] = srcDoc.getPages();
       const { width: sw, height: sh } = srcPage0.getSize();
       const fontSize = Math.max(6, Number(numFontPt) || 12);
+      const secondFontSize = Math.max(5, Number(numSecondFontPt) || 12);
       const textColor = hexToPdfRgb(numColor);
+      const rotateDeg = degrees(Number(numRotate) || 0);
+
+      const drawTicketOverlays = (targetPage, numberVal, originX, originY) => {
+        if (numPerfEnabled) {
+          drawTicketPerforationOnPdfPage(targetPage, {
+            originX,
+            originY,
+            itemWpt: sw,
+            itemHpt: sh,
+            axis: numPerfAxis,
+            posMm: numPerfPosMm,
+          });
+        }
+
+        const txt = normalizeVietnamesePdfText(formatNumberStr(numberVal));
+        if (numBarcodeSymbology !== 'none') {
+          drawBarcodeOnPdfPage(
+            targetPage,
+            txt,
+            numBarcodeSymbology,
+            originX + numXmm * MM_TO_PT,
+            originY + sh - numYmm * MM_TO_PT,
+            numBarWidthMm,
+            numBarHeightMm,
+            numColor,
+            numBarShowText,
+            font
+          );
+        } else {
+          targetPage.drawText(txt, {
+            x: originX + numXmm * MM_TO_PT,
+            y: originY + sh - numYmm * MM_TO_PT,
+            size: fontSize,
+            font,
+            color: textColor,
+            rotate: rotateDeg,
+          });
+        }
+
+        if (numSecondEnabled) {
+          targetPage.drawText(txt, {
+            x: originX + (Number(numSecondXmm) || 0) * MM_TO_PT,
+            y: originY + sh - (Number(numSecondYmm) || 0) * MM_TO_PT,
+            size: secondFontSize,
+            font,
+            color: textColor,
+            rotate: rotateDeg,
+          });
+        }
+      };
 
       if (numCutAndStack && !sendToImpose) {
         // Cut & Stack imposition onto selected press sheet
@@ -445,7 +751,8 @@ export default function PrepressToolsStudio({
         const cols = Math.max(1, Math.floor((sheetWpt - 2 * marginPt + gapPt) / (sw + gapPt)));
         const rows = Math.max(1, Math.floor((sheetHpt - 2 * marginPt + gapPt) / (sh + gapPt)));
         const perSheet = cols * rows;
-        const numSheets = Math.ceil(numbers.length / perSheet);
+        const numSheets = computeMultiPartCutStackSheetCount(baseNumbers.length, perSheet, repeatParts);
+        const totalBooks = sheetsPerBook > 0 ? Math.ceil(numSheets / sheetsPerBook) : 0;
         const embedded0 = await outDoc.embedPage(srcPage0);
 
         const blockW = cols * sw + (cols - 1) * gapPt;
@@ -454,94 +761,101 @@ export default function PrepressToolsStudio({
         const oyTop = (sheetHpt + blockH) / 2;
 
         for (let s = 0; s < numSheets; s++) {
+          if (sheetsPerBook > 0 && s % sheetsPerBook === 0) {
+            const bookIndex = Math.floor(s / sheetsPerBook) + 1;
+            const sheetStart = s + 1;
+            const sheetEnd = Math.min(numSheets, s + sheetsPerBook);
+            const firstEntry = expandedNumbers[Math.min(expandedNumbers.length - 1, s)];
+            const lastEntry = expandedNumbers[Math.min(expandedNumbers.length - 1, sheetEnd - 1)];
+            drawBookSlipSheetOnPdfDoc(outDoc, font, {
+              pageWpt: sheetWpt,
+              pageHpt: sheetHpt,
+              bookIndex,
+              totalBooks,
+              sheetStart,
+              sheetEnd,
+              totalSheets: numSheets,
+              rangeStartText: firstEntry ? formatNumberStr(firstEntry.item) : '',
+              rangeEndText: lastEntry ? formatNumberStr(lastEntry.item) : '',
+              repeatParts,
+              perSheet,
+              orderCode: numOrderCode,
+            });
+          }
+
           const sheetPage = outDoc.addPage([sheetWpt, sheetHpt]);
           for (let r = 0; r < rows; r++) {
             for (let c = 0; c < cols; c++) {
               const slotIdx = r * cols + c;
               // Cut & Stack index: slot k on sheet s gets index (slotIdx * numSheets + s)
               const itemIdx = slotIdx * numSheets + s;
-              if (itemIdx >= numbers.length) continue;
+              if (itemIdx >= expandedNumbers.length) continue;
 
               const px = ox + c * (sw + gapPt);
               const py = oyTop - (r + 1) * sh - r * gapPt;
               sheetPage.drawPage(embedded0, { x: px, y: py, width: sw, height: sh });
-
-              const txt = normalizeVietnamesePdfText(formatNumberStr(numbers[itemIdx]));
-              if (numBarcodeSymbology !== 'none') {
-                drawBarcodeOnPdfPage(
-                  sheetPage,
-                  txt,
-                  numBarcodeSymbology,
-                  px + numXmm * MM_TO_PT,
-                  py + sh - numYmm * MM_TO_PT,
-                  numBarWidthMm,
-                  numBarHeightMm,
-                  numColor,
-                  numBarShowText,
-                  font
-                );
-              } else {
-                sheetPage.drawText(txt, {
-                  x: px + numXmm * MM_TO_PT,
-                  y: py + sh - numYmm * MM_TO_PT,
-                  size: fontSize,
-                  font,
-                  color: textColor,
-                  rotate: degrees(Number(numRotate) || 0),
-                });
-              }
+              drawTicketOverlays(sheetPage, expandedNumbers[itemIdx].item, px, py);
             }
+          }
+
+          if ((s + 1) % 40 === 0 && s + 1 < numSheets) {
+            setProgressText(`Đang dàn trang Cut & Stack... (${s + 1}/${numSheets} tờ)`);
+            await new Promise((resolve) => setTimeout(resolve, 0));
           }
         }
       } else {
-        // One PDF page per number
+        // One PDF page per ticket (expanded for multi-part NCR)
         const embedded0 = await outDoc.embedPage(srcPage0);
-        for (let i = 0; i < numbers.length; i++) {
+        const totalTickets = expandedNumbers.length;
+        const totalBooks = sheetsPerBook > 0 ? Math.ceil(totalTickets / sheetsPerBook) : 0;
+
+        for (let i = 0; i < totalTickets; i++) {
+          if (sheetsPerBook > 0 && i % sheetsPerBook === 0) {
+            const bookIndex = Math.floor(i / sheetsPerBook) + 1;
+            const sheetStart = i + 1;
+            const sheetEnd = Math.min(totalTickets, i + sheetsPerBook);
+            drawBookSlipSheetOnPdfDoc(outDoc, font, {
+              pageWpt: sw,
+              pageHpt: sh,
+              bookIndex,
+              totalBooks,
+              sheetStart,
+              sheetEnd,
+              totalSheets: totalTickets,
+              rangeStartText: formatNumberStr(expandedNumbers[i].item),
+              rangeEndText: formatNumberStr(expandedNumbers[sheetEnd - 1].item),
+              repeatParts,
+              perSheet: 1,
+              orderCode: numOrderCode,
+            });
+          }
+
           const pg = outDoc.addPage([sw, sh]);
           pg.drawPage(embedded0, { x: 0, y: 0, width: sw, height: sh });
-          const txt = normalizeVietnamesePdfText(formatNumberStr(numbers[i]));
-          if (numBarcodeSymbology !== 'none') {
-            drawBarcodeOnPdfPage(
-              pg,
-              txt,
-              numBarcodeSymbology,
-              numXmm * MM_TO_PT,
-              sh - numYmm * MM_TO_PT,
-              numBarWidthMm,
-              numBarHeightMm,
-              numColor,
-              numBarShowText,
-              font
-            );
-          } else {
-            pg.drawText(txt, {
-              x: numXmm * MM_TO_PT,
-              y: sh - numYmm * MM_TO_PT,
-              size: fontSize,
-              font,
-              color: textColor,
-              rotate: degrees(Number(numRotate) || 0),
-            });
+          drawTicketOverlays(pg, expandedNumbers[i].item, 0, 0);
+
+          if ((i + 1) % 80 === 0 && i + 1 < totalTickets) {
+            setProgressText(`Đang tạo trang số nhảy... (${i + 1}/${totalTickets} tờ)`);
+            await new Promise((resolve) => setTimeout(resolve, 0));
           }
         }
       }
 
-      const outBytes = await outDoc.save();
       const base = (sourceFile?.name || 'Numbering').replace(/\.pdf$/i, '');
-      const outName = `${numCutAndStack ? 'CutStack_' : 'SoNhay_'}${base}.pdf`;
+      const outName = `${numCutAndStack && !sendToImpose ? 'CutStack_' : 'SoNhay_'}${base}.pdf`;
 
       if (sendToImpose && onSendToImpose) {
+        const outBytes = await outDoc.save();
         onSendToImpose(new File([outBytes], outName, { type: 'application/pdf' }));
       } else {
-        const blob = new Blob([outBytes], { type: 'application/pdf' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = outName;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
+        const chunks = await splitPdfDocIntoRipChunks(outDoc, {
+          chunkSizePages: exportChunkSizePages,
+          baseFileName: outName,
+          onProgress: ({ partIndex, totalParts, fileName }) => {
+            setProgressText(`Đang tách file RIP phần ${partIndex}/${totalParts} (${fileName})...`);
+          },
+        });
+        await triggerSequentialChunkDownloads(chunks);
       }
     } catch (e) {
       console.error(e);
@@ -584,15 +898,18 @@ export default function PrepressToolsStudio({
     }
   };
 
-  // Export VDP PDF (Sequential pages OR Cut & Stack imposed sheets, chunked every 25 rows)
+  // Export VDP PDF (Sequential pages OR Cut & Stack imposed sheets, supporting multi-part NCR repeat, slip sheets, and RIP chunking)
   const handleExportVdp = async (sendToImpose = false) => {
     if (!pdfBytes || parsedVdp.rows.length === 0) return;
     const rowsToProcess = parsedVdp.rows.slice(0, 2000);
-    const totalRows = rowsToProcess.length;
+    const repeatParts = Math.min(5, Math.max(1, parseInt(vdpRepeatParts, 10) || 1));
+    const expandedRows = expandRecordsForMultiPart(rowsToProcess, repeatParts);
+    const totalExpanded = expandedRows.length;
+    const sheetsPerBook = !sendToImpose ? Math.max(0, parseInt(numSheetsPerBook, 10) || 0) : 0;
     const CHUNK_SIZE = 25;
 
     setLoading(true);
-    setProgressText(`Đang trộn 0/${totalRows} dòng dữ liệu...`);
+    setProgressText(`Đang trộn 0/${totalExpanded} bản ghi dữ liệu...`);
     try {
       const srcDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
       const outDoc = await PDFDocument.create();
@@ -600,6 +917,13 @@ export default function PrepressToolsStudio({
       const [srcPage0] = srcDoc.getPages();
       const { width: sw, height: sh } = srcPage0.getSize();
       const embedded0 = await outDoc.embedPage(srcPage0);
+      const firstHeader = parsedVdp.headers[0] || '';
+
+      const describeVdpEntry = (entry) => {
+        if (!entry) return '';
+        const keyVal = firstHeader && entry.item?.[firstHeader] ? String(entry.item[firstHeader]) : '';
+        return keyVal ? `#${entry.logicalIndex + 1} (${keyVal})` : `Dòng #${entry.logicalIndex + 1}`;
+      };
 
       const drawVdpRowFields = (pg, row, rowIndex, originX, originY) => {
         for (const f of vdpFields) {
@@ -645,7 +969,8 @@ export default function PrepressToolsStudio({
         const cols = Math.max(1, Math.floor((sheetWpt - 2 * marginPt + gapPt) / (sw + gapPt)));
         const rows = Math.max(1, Math.floor((sheetHpt - 2 * marginPt + gapPt) / (sh + gapPt)));
         const perSheet = cols * rows;
-        const numSheets = Math.ceil(totalRows / perSheet);
+        const numSheets = computeMultiPartCutStackSheetCount(rowsToProcess.length, perSheet, repeatParts);
+        const totalBooks = sheetsPerBook > 0 ? Math.ceil(numSheets / sheetsPerBook) : 0;
 
         const blockW = cols * sw + (cols - 1) * gapPt;
         const blockH = rows * sh + (rows - 1) * gapPt;
@@ -654,56 +979,100 @@ export default function PrepressToolsStudio({
 
         let processedCount = 0;
         for (let s = 0; s < numSheets; s++) {
+          if (sheetsPerBook > 0 && s % sheetsPerBook === 0) {
+            const bookIndex = Math.floor(s / sheetsPerBook) + 1;
+            const sheetStart = s + 1;
+            const sheetEnd = Math.min(numSheets, s + sheetsPerBook);
+            const firstEntry = expandedRows[Math.min(expandedRows.length - 1, s)];
+            const lastEntry = expandedRows[Math.min(expandedRows.length - 1, sheetEnd - 1)];
+            drawBookSlipSheetOnPdfDoc(outDoc, font, {
+              pageWpt: sheetWpt,
+              pageHpt: sheetHpt,
+              bookIndex,
+              totalBooks,
+              sheetStart,
+              sheetEnd,
+              totalSheets: numSheets,
+              rangeStartText: describeVdpEntry(firstEntry),
+              rangeEndText: describeVdpEntry(lastEntry),
+              repeatParts,
+              perSheet,
+              orderCode: numOrderCode,
+            });
+          }
+
           const sheetPage = outDoc.addPage([sheetWpt, sheetHpt]);
           for (let r = 0; r < rows; r++) {
             for (let c = 0; c < cols; c++) {
               const slotIdx = r * cols + c;
               // Cut & Stack index: slot k on sheet s gets index (slotIdx * numSheets + s)
               const itemIdx = slotIdx * numSheets + s;
-              if (itemIdx >= totalRows) continue;
+              if (itemIdx >= totalExpanded) continue;
 
+              const entry = expandedRows[itemIdx];
               const px = ox + c * (sw + gapPt);
               const py = oyTop - (r + 1) * sh - r * gapPt;
               sheetPage.drawPage(embedded0, { x: px, y: py, width: sw, height: sh });
-              drawVdpRowFields(sheetPage, rowsToProcess[itemIdx], itemIdx, px, py);
+              drawVdpRowFields(sheetPage, entry.item, entry.logicalIndex, px, py);
 
               processedCount++;
               if (processedCount % CHUNK_SIZE === 0) {
-                setProgressText(`Đang trộn Cut & Stack... (${processedCount}/${totalRows} dòng)`);
+                setProgressText(`Đang trộn Cut & Stack... (${processedCount}/${totalExpanded} bản)`);
                 await new Promise((resolve) => setTimeout(resolve, 0));
               }
             }
           }
         }
       } else {
-        for (let i = 0; i < totalRows; i++) {
+        const totalBooks = sheetsPerBook > 0 ? Math.ceil(totalExpanded / sheetsPerBook) : 0;
+        for (let i = 0; i < totalExpanded; i++) {
+          if (sheetsPerBook > 0 && i % sheetsPerBook === 0) {
+            const bookIndex = Math.floor(i / sheetsPerBook) + 1;
+            const sheetStart = i + 1;
+            const sheetEnd = Math.min(totalExpanded, i + sheetsPerBook);
+            drawBookSlipSheetOnPdfDoc(outDoc, font, {
+              pageWpt: sw,
+              pageHpt: sh,
+              bookIndex,
+              totalBooks,
+              sheetStart,
+              sheetEnd,
+              totalSheets: totalExpanded,
+              rangeStartText: describeVdpEntry(expandedRows[i]),
+              rangeEndText: describeVdpEntry(expandedRows[sheetEnd - 1]),
+              repeatParts,
+              perSheet: 1,
+              orderCode: numOrderCode,
+            });
+          }
+
+          const entry = expandedRows[i];
           const pg = outDoc.addPage([sw, sh]);
           pg.drawPage(embedded0, { x: 0, y: 0, width: sw, height: sh });
-          drawVdpRowFields(pg, rowsToProcess[i], i, 0, 0);
+          drawVdpRowFields(pg, entry.item, entry.logicalIndex, 0, 0);
 
-          if ((i + 1) % CHUNK_SIZE === 0 && i + 1 < totalRows) {
-            setProgressText(`Đang trộn VDP... (${i + 1}/${totalRows} dòng)`);
+          if ((i + 1) % CHUNK_SIZE === 0 && i + 1 < totalExpanded) {
+            setProgressText(`Đang trộn VDP... (${i + 1}/${totalExpanded} bản)`);
             await new Promise((resolve) => setTimeout(resolve, 0));
           }
         }
       }
 
       setProgressText('Đang đóng gói file PDF...');
-      const outBytes = await outDoc.save();
       const base = (sourceFile?.name || 'VDP').replace(/\.pdf$/i, '');
       const outName = `${vdpCutAndStack && !sendToImpose ? 'CutStack_VDP_' : 'VDP_'}${base}.pdf`;
       if (sendToImpose && onSendToImpose) {
+        const outBytes = await outDoc.save();
         onSendToImpose(new File([outBytes], outName, { type: 'application/pdf' }));
       } else {
-        const blob = new Blob([outBytes], { type: 'application/pdf' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = outName;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
+        const chunks = await splitPdfDocIntoRipChunks(outDoc, {
+          chunkSizePages: exportChunkSizePages,
+          baseFileName: outName,
+          onProgress: ({ partIndex, totalParts, fileName }) => {
+            setProgressText(`Đang tách file RIP phần ${partIndex}/${totalParts} (${fileName})...`);
+          },
+        });
+        await triggerSequentialChunkDownloads(chunks);
       }
     } catch (e) {
       console.error(e);
@@ -733,8 +1102,13 @@ export default function PrepressToolsStudio({
     const clickXmm = Math.round((((e.clientX - rect.left) / Math.max(1, rect.width)) * pageInfo.widthMm) * 10) / 10;
     const clickYmm = Math.round((((e.clientY - rect.top) / Math.max(1, rect.height)) * pageInfo.heightMm) * 10) / 10;
     if (activeTool === 'numbering') {
-      setNumXmm(clickXmm);
-      setNumYmm(clickYmm);
+      if (numSecondEnabled && numPlaceTarget === 'second') {
+        setNumSecondXmm(clickXmm);
+        setNumSecondYmm(clickYmm);
+      } else {
+        setNumXmm(clickXmm);
+        setNumYmm(clickYmm);
+      }
     } else if (activeTool === 'vdp') {
       setVdpFields((prev) =>
         prev.map((f) => (f.id === activeVdpFieldId ? { ...f, xMm: clickXmm, yMm: clickYmm } : f))
@@ -985,6 +1359,36 @@ export default function PrepressToolsStudio({
                 >
                   <img src={pageInfo.dataUrl} alt="Mẫu PDF" className="w-full h-full block pointer-events-none" />
 
+                  {activeTool === 'numbering' && numPerfEnabled && (
+                    numPerfAxis === 'horizontal' ? (
+                      <div
+                        data-testid="numbering-perforation-preview"
+                        className="absolute left-0 right-0 pointer-events-none"
+                        style={{
+                          top: `${Math.min(pageInfo.heightMm, Math.max(0, Number(numPerfPosMm) || 0)) * scale}px`,
+                          borderTop: '1.5px dashed #334155',
+                        }}
+                      >
+                        <span className="absolute left-1.5 -top-4 px-1 py-0.5 rounded bg-slate-800/80 text-white text-[9px] font-mono leading-none">
+                          Cấn ngang {numPerfPosMm}mm
+                        </span>
+                      </div>
+                    ) : (
+                      <div
+                        data-testid="numbering-perforation-preview"
+                        className="absolute top-0 bottom-0 pointer-events-none"
+                        style={{
+                          left: `${Math.min(pageInfo.widthMm, Math.max(0, Number(numPerfPosMm) || 0)) * scale}px`,
+                          borderLeft: '1.5px dashed #334155',
+                        }}
+                      >
+                        <span className="absolute top-1.5 left-1 px-1 py-0.5 rounded bg-slate-800/80 text-white text-[9px] font-mono leading-none whitespace-nowrap">
+                          Cấn dọc {numPerfPosMm}mm
+                        </span>
+                      </div>
+                    )
+                  )}
+
                   {activeTool === 'numbering' &&
                     (numBarcodeSymbology !== 'none' ? (
                       (() => {
@@ -1036,6 +1440,25 @@ export default function PrepressToolsStudio({
                         {formatNumberStr(numStart)}
                       </div>
                     ))}
+
+                  {activeTool === 'numbering' && numSecondEnabled && (
+                    <div
+                      data-testid="numbering-second-preview"
+                      className="absolute whitespace-nowrap pointer-events-none border border-dashed border-amber-600 bg-amber-50/80 px-1"
+                      style={{
+                        left: `${(Number(numSecondXmm) || 0) * scale}px`,
+                        top: `${(Number(numSecondYmm) || 0) * scale}px`,
+                        fontSize: `${Math.max(8, ((Number(numSecondFontPt) || 12) / MM_TO_PT) * scale)}px`,
+                        color: numColor,
+                        fontFamily: numFontMeta.cssFamily,
+                        fontWeight: numFontMeta.weight,
+                        transform: `translateY(-85%) rotate(${-numRotate}deg)`,
+                        transformOrigin: 'left bottom',
+                      }}
+                    >
+                      {formatNumberStr(numStart)}
+                    </div>
+                  )}
 
                   {activeTool === 'vdp' &&
                     vdpFields.map((f) => {
@@ -1310,6 +1733,202 @@ export default function PrepressToolsStudio({
               </div>
             )}
 
+            {/* 1. Dual Ticket Numbering (Cuống vé + Thân vé) & Perforation Line */}
+            <div className="flex flex-col gap-2 p-2.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-xs">
+              <label className="flex items-center justify-between gap-2 cursor-pointer">
+                <span className="font-semibold text-[#17212F]">In kèm số thứ 2 (Cuống vé / Liên lưu)</span>
+                <input
+                  type="checkbox"
+                  checked={numSecondEnabled}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setNumSecondEnabled(checked);
+                    setNumPlaceTarget(checked ? 'second' : 'first');
+                  }}
+                />
+              </label>
+
+              {numSecondEnabled && (
+                <>
+                  <div className="grid grid-cols-2 gap-1 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setNumPlaceTarget('first')}
+                      className={`py-1 rounded border font-semibold cursor-pointer ${
+                        numPlaceTarget === 'first'
+                          ? 'bg-[#DDF5EC] border-[#087F5B] text-[#064E3B]'
+                          : 'bg-white border-[#E2E8F0] text-[#64748B]'
+                      }`}
+                    >
+                      Click đặt Số 1
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNumPlaceTarget('second')}
+                      className={`py-1 rounded border font-semibold cursor-pointer ${
+                        numPlaceTarget === 'second'
+                          ? 'bg-amber-50 border-amber-500 text-amber-900'
+                          : 'bg-white border-[#E2E8F0] text-[#64748B]'
+                      }`}
+                    >
+                      Click đặt Số 2
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <div>
+                      <label className="text-[10px] text-[#64748B]">X2 (mm)</label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        value={numSecondXmm}
+                        onChange={(e) => setNumSecondXmm(parseFloat(e.target.value) || 0)}
+                        className="w-full bg-white border border-[#E2E8F0] rounded-md px-1.5 py-1 font-mono text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] text-[#64748B]">Y2 (mm)</label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        value={numSecondYmm}
+                        onChange={(e) => setNumSecondYmm(parseFloat(e.target.value) || 0)}
+                        className="w-full bg-white border border-[#E2E8F0] rounded-md px-1.5 py-1 font-mono text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] text-[#64748B]">Cỡ 2 (pt)</label>
+                      <input
+                        type="number"
+                        min="5"
+                        max="72"
+                        value={numSecondFontPt}
+                        onChange={(e) => setNumSecondFontPt(parseFloat(e.target.value) || 12)}
+                        className="w-full bg-white border border-[#E2E8F0] rounded-md px-1.5 py-1 font-mono text-xs"
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
+
+              <div className="border-t border-[#E2E8F0] pt-2 flex flex-col gap-1.5">
+                <label className="flex items-center justify-between gap-2 cursor-pointer">
+                  <span className="font-semibold text-[#17212F]">Kẻ đường cấn răng cưa (Perforation nét đứt)</span>
+                  <input
+                    type="checkbox"
+                    checked={numPerfEnabled}
+                    onChange={(e) => setNumPerfEnabled(e.target.checked)}
+                  />
+                </label>
+
+                {numPerfEnabled && (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <select
+                      value={numPerfAxis}
+                      onChange={(e) => setNumPerfAxis(e.target.value)}
+                      className="bg-white border border-[#E2E8F0] rounded-md px-2 py-1 text-xs"
+                    >
+                      <option value="vertical">Cấn dọc (Từ trái)</option>
+                      <option value="horizontal">Cấn ngang (Từ trên)</option>
+                    </select>
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.5"
+                        value={numPerfPosMm}
+                        onChange={(e) => setNumPerfPosMm(parseFloat(e.target.value) || 0)}
+                        className="w-full bg-white border border-[#E2E8F0] rounded-md px-2 py-1 font-mono text-xs"
+                        title="Vị trí đường cấn (mm)"
+                      />
+                      <span className="text-[10px] text-[#64748B] font-mono">mm</span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 2. Multi-Part Carbonless Forms (Biểu mẫu / Vé nhiều liên) & Slip Sheet (Tờ Mẹc Bìa) */}
+            <div className="flex flex-col gap-2 p-2.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-[#17212F]">Biểu mẫu / Vé nhiều liên (NCR)</span>
+                <span className="text-[10px] font-mono font-bold text-[#087F5B]">{numRepeatParts} liên/bộ</span>
+              </div>
+              <div className="grid grid-cols-5 gap-1">
+                {[1, 2, 3, 4, 5].map((parts) => (
+                  <button
+                    key={parts}
+                    type="button"
+                    onClick={() => setNumRepeatParts(parts)}
+                    className={`py-1 rounded border text-[11px] font-semibold cursor-pointer transition-colors ${
+                      numRepeatParts === parts
+                        ? 'bg-[#087F5B] border-[#087F5B] text-white'
+                        : 'bg-white border-[#E2E8F0] text-[#475569] hover:bg-[#DDF5EC]/50'
+                    }`}
+                  >
+                    {parts} liên
+                  </button>
+                ))}
+              </div>
+
+              <div className="border-t border-[#E2E8F0] pt-2 flex flex-col gap-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-[#17212F]">Đóng cuốn &amp; Chèn Tờ Mẹc Bìa</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="10"
+                    value={numSheetsPerBook}
+                    onChange={(e) => setNumSheetsPerBook(Math.max(0, parseInt(e.target.value, 10) || 0))}
+                    className="w-16 bg-white border border-[#E2E8F0] rounded px-1.5 py-0.5 font-mono text-[11px] text-right"
+                    title="Số tờ mỗi cuốn (0 = Tắt)"
+                  />
+                </div>
+                <div className="grid grid-cols-3 gap-1">
+                  {[
+                    { val: 0, label: 'Tắt' },
+                    { val: 50, label: '50 tờ/cuốn' },
+                    { val: 100, label: '100 tờ/cuốn' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.val}
+                      type="button"
+                      onClick={() => setNumSheetsPerBook(opt.val)}
+                      className={`py-1 rounded border text-[10.5px] font-semibold cursor-pointer transition-colors ${
+                        numSheetsPerBook === opt.val
+                          ? 'bg-amber-500 border-amber-600 text-slate-950'
+                          : 'bg-white border-[#E2E8F0] text-[#475569] hover:bg-amber-50'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                {numSheetsPerBook > 0 && (
+                  <input
+                    type="text"
+                    value={numOrderCode}
+                    onChange={(e) => setNumOrderCode(e.target.value)}
+                    placeholder="VD: L2809 - Phiếu Thu 2 Liên"
+                    className="w-full bg-white border border-[#E2E8F0] rounded-md px-2 py-1 text-[11px]"
+                  />
+                )}
+              </div>
+            </div>
+
+            {/* 3. Chunked RIP Export */}
+            <div className="flex flex-col gap-1 text-xs">
+              <label className="text-[10px] font-semibold text-[#64748B]">Chia nhỏ file xuất chống treo máy RIP</label>
+              <select
+                value={exportChunkSizePages}
+                onChange={(e) => setExportChunkSizePages(Number(e.target.value) || 0)}
+                className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 text-xs bg-white font-semibold text-[#17212F]"
+              >
+                <option value={0}>Xuất 1 file gộp</option>
+                <option value={200}>Tách 200 tờ/file</option>
+                <option value={500}>Tách 500 tờ/file</option>
+              </select>
+            </div>
+
             <div className="mt-auto pt-3 border-t border-[#E2E8F0] flex flex-col gap-2">
               <button onClick={() => handleExportNumbering(true)} disabled={loading || !pdfBytes} className="w-full py-2.5 rounded-lg bg-[#087F5B] hover:bg-[#064E3B] text-white text-xs font-semibold cursor-pointer disabled:opacity-40">
                 Áp dụng &amp; Đưa sang Bình Bài
@@ -1562,12 +2181,82 @@ export default function PrepressToolsStudio({
               </div>
             )}
 
+            {/* VDP Multi-part NCR & Slip Sheet + Chunked RIP Export */}
+            <div className="flex flex-col gap-2 p-2.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-[#17212F]">Số liên lặp mỗi dòng (NCR)</span>
+                <span className="text-[10px] font-mono font-bold text-[#087F5B]">{vdpRepeatParts} liên</span>
+              </div>
+              <div className="grid grid-cols-5 gap-1">
+                {[1, 2, 3, 4, 5].map((parts) => (
+                  <button
+                    key={parts}
+                    type="button"
+                    onClick={() => setVdpRepeatParts(parts)}
+                    className={`py-1 rounded border text-[11px] font-semibold cursor-pointer transition-colors ${
+                      vdpRepeatParts === parts
+                        ? 'bg-[#087F5B] border-[#087F5B] text-white'
+                        : 'bg-white border-[#E2E8F0] text-[#475569] hover:bg-[#DDF5EC]/50'
+                    }`}
+                  >
+                    {parts} liên
+                  </button>
+                ))}
+              </div>
+
+              <div className="border-t border-[#E2E8F0] pt-2 flex flex-col gap-1.5">
+                <span className="font-semibold text-[#17212F]">Đóng cuốn &amp; Chèn Tờ Mẹc Bìa</span>
+                <div className="grid grid-cols-3 gap-1">
+                  {[
+                    { val: 0, label: 'Tắt' },
+                    { val: 50, label: '50 tờ/cuốn' },
+                    { val: 100, label: '100 tờ/cuốn' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.val}
+                      type="button"
+                      onClick={() => setNumSheetsPerBook(opt.val)}
+                      className={`py-1 rounded border text-[10.5px] font-semibold cursor-pointer transition-colors ${
+                        numSheetsPerBook === opt.val
+                          ? 'bg-amber-500 border-amber-600 text-slate-950'
+                          : 'bg-white border-[#E2E8F0] text-[#475569] hover:bg-amber-50'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                {numSheetsPerBook > 0 && (
+                  <input
+                    type="text"
+                    value={numOrderCode}
+                    onChange={(e) => setNumOrderCode(e.target.value)}
+                    placeholder="VD: L2809 - Phiếu Thu 2 Liên"
+                    className="w-full bg-white border border-[#E2E8F0] rounded-md px-2 py-1 text-[11px]"
+                  />
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1 text-xs">
+              <label className="text-[10px] font-semibold text-[#64748B]">Chia nhỏ file xuất chống treo máy RIP</label>
+              <select
+                value={exportChunkSizePages}
+                onChange={(e) => setExportChunkSizePages(Number(e.target.value) || 0)}
+                className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 text-xs bg-white font-semibold text-[#17212F]"
+              >
+                <option value={0}>Xuất 1 file gộp</option>
+                <option value={200}>Tách 200 tờ/file</option>
+                <option value={500}>Tách 500 tờ/file</option>
+              </select>
+            </div>
+
             <div className="mt-auto pt-3 border-t border-[#E2E8F0] flex flex-col gap-2">
               <button onClick={() => handleExportVdp(true)} disabled={loading || !pdfBytes || parsedVdp.rows.length === 0} className="w-full py-2.5 rounded-lg bg-[#087F5B] hover:bg-[#064E3B] text-white text-xs font-semibold cursor-pointer disabled:opacity-40">
                 Trộn &amp; Đưa sang Bình Bài
               </button>
               <button onClick={() => handleExportVdp(false)} disabled={loading || !pdfBytes || parsedVdp.rows.length === 0} className="w-full py-2 rounded-lg bg-[#17212F] hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-40">
-                Xuất PDF VDP {vdpCutAndStack ? '(Cut & Stack)' : `(${parsedVdp.rows.length} trang)`}
+                Xuất PDF VDP {vdpCutAndStack ? '(Cut & Stack)' : `(${parsedVdp.rows.length * vdpRepeatParts} trang)`}
               </button>
             </div>
           </>

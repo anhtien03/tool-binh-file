@@ -78,6 +78,13 @@ import {
   splitSheetwisePlatesPdf,
 } from '../engine/quickImpositionPresets';
 import {
+  CARD_FLIP_AXES,
+  expandPagesForMultiPart,
+  enhanceCommercialCutPlan,
+  injectBatchSlipSheetsPdf,
+  exportChunkedPdfFiles,
+} from '../engine/commercialCutTrimExtension';
+import {
   VN_BOOK_PAPER_PRESETS,
   BINDING_GLUE_PRESETS,
   recommendCreepPerSheetMm,
@@ -334,6 +341,12 @@ export default function PdfEditor() {
   const [gutterY, setGutterY] = useState(2);
   const [bleedMm, setBleedMm] = useState(1.5);
   const [keepOriginalSize, setKeepOriginalSize] = useState(true);
+  // --- Bình Cắt Xén Pro: Dutch-Cut Duplex, Multi-Part NCR, Batch Slip Sheets & RIP Chunking ---
+  const [cutCardFlipAxis, setCutCardFlipAxis] = useState(CARD_FLIP_AXES.HEAD_TO_HEAD);
+  const [cutRepeatEachPage, setCutRepeatEachPage] = useState(1);
+  const [cutSlipSheetEvery, setCutSlipSheetEvery] = useState(0);
+  const [cutChunkMaxPages, setCutChunkMaxPages] = useState(0);
+  const [cutWorkshopSlug, setCutWorkshopSlug] = useState('');
 
   // --- Booklet Settings ---
   const [bookletStyle, setBookletStyle] = useState('saddleStitch');
@@ -1069,7 +1082,76 @@ export default function PdfEditor() {
     [config]
   );
 
-  const legacyPlan = useMemo(() => computeImpositionPlan(pdfPages, legacyConfig), [pdfPages, legacyConfig]);
+  const legacyPlan = useMemo(() => {
+    if (legacyConfig.mode !== 'grid') {
+      return computeImpositionPlan(pdfPages, legacyConfig);
+    }
+
+    const isDuplexGrid = legacyConfig.duplexMode !== 'simplex';
+    const effectiveGridDuplex =
+      legacyConfig.duplexMode === 'sheetwise' ? 'workAndTurn' : legacyConfig.duplexMode;
+    const gridComputeCfg =
+      legacyConfig.duplexMode === 'sheetwise'
+        ? { ...legacyConfig, duplexMode: 'workAndTurn' }
+        : legacyConfig;
+
+    let rawPlan;
+    if (cutRepeatEachPage > 1 && pdfPages.length > 0) {
+      let basePages = pdfPages;
+      let baseToRealIdx = pdfPages.map((_, idx) => idx);
+      if (Array.isArray(gridComputeCfg.gangItems) && gridComputeCfg.gangItems.length > 0) {
+        const hasPairedBacks =
+          isDuplexGrid &&
+          gridComputeCfg.gangItems.some((it) => it.backIndex !== null && it.backIndex !== undefined);
+        if (hasPairedBacks) {
+          basePages = [];
+          baseToRealIdx = [];
+          for (const it of gridComputeCfg.gangItems) {
+            const fIdx = it.frontIndex;
+            const bIdx = it.backIndex !== null && it.backIndex !== undefined ? it.backIndex : it.frontIndex;
+            if (pdfPages[fIdx]) {
+              basePages.push(pdfPages[fIdx]);
+              baseToRealIdx.push(fIdx);
+              basePages.push(pdfPages[bIdx] || pdfPages[fIdx]);
+              baseToRealIdx.push(pdfPages[bIdx] ? bIdx : fIdx);
+            }
+          }
+        } else {
+          basePages = [];
+          baseToRealIdx = [];
+          for (const it of gridComputeCfg.gangItems) {
+            if (pdfPages[it.frontIndex]) {
+              basePages.push(pdfPages[it.frontIndex]);
+              baseToRealIdx.push(it.frontIndex);
+            }
+          }
+        }
+      }
+
+      const { expandedPagesMeta, pageIndexMap } = expandPagesForMultiPart(basePages, {
+        repeatEachPage: cutRepeatEachPage,
+        isDuplex: isDuplexGrid,
+      });
+      rawPlan = computeImpositionPlan(expandedPagesMeta, {
+        ...gridComputeCfg,
+        gangItems: [],
+      });
+      for (const sh of rawPlan.sheets || []) {
+        for (const p of sh.placements || []) {
+          const mappedIdx = pageIndexMap[p.pageIndex] ?? p.pageIndex;
+          p.pageIndex = baseToRealIdx[mappedIdx] ?? mappedIdx;
+        }
+      }
+    } else {
+      rawPlan = computeImpositionPlan(pdfPages, gridComputeCfg);
+    }
+
+    return enhanceCommercialCutPlan(rawPlan, {
+      duplexMode: effectiveGridDuplex,
+      cardFlipAxis: cutCardFlipAxis,
+      customWorkshopSlug: showSlugLine ? cutWorkshopSlug : '',
+    });
+  }, [pdfPages, legacyConfig, cutRepeatEachPage, cutCardFlipAxis, cutWorkshopSlug, showSlugLine]);
 
   // Phase 2 + Booklet Pro: Additive Booklet Expansion plan (brochure, wireO top, flexible signatures, 2-up, spine milling, spine marks, creep outward, nupBook, zine8)
   const usesExtendedBooklet =
@@ -1938,6 +2020,22 @@ export default function PdfEditor() {
             pdfBytes = extRes instanceof Uint8Array ? extRes : extRes?.pdfBytes;
           } else {
             pdfBytes = await exportImposedPdf(exportSources, plan, effectiveConfig);
+            if (mode === 'grid' && cutSlipSheetEvery > 0) {
+              const rawOrderCode =
+                (cutWorkshopSlug || '').split(/\s*-\s*/)[0]?.trim() ||
+                base;
+              const slipRes = await injectBatchSlipSheetsPdf(pdfBytes, {
+                sheetsPerBatch: cutSlipSheetEvery,
+                isDuplex: duplexMode !== 'simplex',
+                orderCode: rawOrderCode,
+                jobTitle: cutWorkshopSlug.trim() || `BÌNH CẮT XÉN — ${base}`,
+                repeatParts: cutRepeatEachPage,
+                itemsPerSheet: plan?.summary?.itemsPerSheet || 1,
+              });
+              if (slipRes?.pdfBytes) {
+                pdfBytes = slipRes.pdfBytes;
+              }
+            }
           }
           if (mode === 'booklet' && bookletBackToBack180) {
             const rotRes = await exportBackToBack180Pdf(pdfBytes);
@@ -2389,13 +2487,46 @@ export default function PdfEditor() {
         } else {
           pdfBytesOutput = await exportImposedPdf(exportSources, plan, effectiveConfig);
         }
+        if (mode === 'grid' && cutSlipSheetEvery > 0) {
+          const stemForSlip = baseName.replace(/\.pdf$/i, '');
+          const rawOrderCode =
+            (cutWorkshopSlug || '').split(/\s*-\s*/)[0]?.trim() ||
+            stemForSlip;
+          const slipRes = await injectBatchSlipSheetsPdf(pdfBytesOutput, {
+            sheetsPerBatch: cutSlipSheetEvery,
+            isDuplex: duplexMode !== 'simplex',
+            orderCode: rawOrderCode,
+            jobTitle: cutWorkshopSlug.trim() || `BÌNH CẮT XÉN — ${stemForSlip}`,
+            repeatParts: cutRepeatEachPage,
+            itemsPerSheet: plan?.summary?.itemsPerSheet || 1,
+          });
+          if (slipRes?.pdfBytes) {
+            pdfBytesOutput = slipRes.pdfBytes;
+          }
+        }
         if (mode === 'grid' && duplexMode === 'sheetwise') {
           const plates = await splitSheetwisePlatesPdf(pdfBytesOutput);
           const pairs = [
             { bytes: plates.plateABytes, name: `Sheetwise_KemA_MatTruoc_${baseName}` },
             { bytes: plates.plateBBytes, name: `Sheetwise_KemB_MatSau_${baseName}` },
           ];
-          for (const item of pairs) {
+          const downloadItems = [];
+          if (cutChunkMaxPages > 0) {
+            for (const item of pairs) {
+              const plateChunks = await exportChunkedPdfFiles(item.bytes, {
+                maxPagesPerChunk: cutChunkMaxPages,
+                isDuplex: false,
+                baseFileName: item.name.replace(/\.pdf$/i, ''),
+              });
+              for (const cf of plateChunks) {
+                downloadItems.push({ bytes: cf.bytes, name: cf.fileName });
+              }
+            }
+          } else {
+            downloadItems.push(...pairs);
+          }
+          for (let i = 0; i < downloadItems.length; i++) {
+            const item = downloadItems[i];
             const blob = new Blob([item.bytes], { type: 'application/pdf' });
             const url = window.URL.createObjectURL(blob);
             const a = document.createElement('a');
@@ -2405,6 +2536,31 @@ export default function PdfEditor() {
             a.click();
             a.remove();
             setTimeout(() => window.URL.revokeObjectURL(url), 5000);
+            if (i < downloadItems.length - 1) {
+              await new Promise((r) => setTimeout(r, 180));
+            }
+          }
+        } else if (mode === 'grid' && cutChunkMaxPages > 0) {
+          const stemName = baseName.replace(/\.pdf$/i, '');
+          const chunkFiles = await exportChunkedPdfFiles(pdfBytesOutput, {
+            maxPagesPerChunk: cutChunkMaxPages,
+            isDuplex: duplexMode !== 'simplex',
+            baseFileName: `Imposed_${stemName}`,
+          });
+          for (let i = 0; i < chunkFiles.length; i++) {
+            const cf = chunkFiles[i];
+            const blob = new Blob([cf.bytes], { type: 'application/pdf' });
+            const url = window.URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = cf.fileName;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => window.URL.revokeObjectURL(url), 5000);
+            if (i < chunkFiles.length - 1) {
+              await new Promise((r) => setTimeout(r, 180));
+            }
           }
         } else {
           let outName = `Imposed_${baseName}`;
@@ -2453,6 +2609,24 @@ export default function PdfEditor() {
     if (s.targetTrimW != null) setTargetTrimW(s.targetTrimW);
     if (s.targetTrimH != null) setTargetTrimH(s.targetTrimH);
     if (s.collation) setCollation(s.collation);
+    if (s.duplexMode) setDuplexMode(s.duplexMode);
+    if (s.cutCardFlipAxis === CARD_FLIP_AXES.HEAD_TO_HEAD || s.cutCardFlipAxis === CARD_FLIP_AXES.HEAD_TO_FOOT) {
+      setCutCardFlipAxis(s.cutCardFlipAxis);
+    }
+    if (s.cutRepeatEachPage != null) {
+      setCutRepeatEachPage(Math.max(1, Math.min(10, parseInt(s.cutRepeatEachPage, 10) || 1)));
+    } else {
+      setCutRepeatEachPage(1);
+    }
+    if (s.cutSlipSheetEvery != null) {
+      setCutSlipSheetEvery(Math.max(0, parseInt(s.cutSlipSheetEvery, 10) || 0));
+    }
+    if (s.cutChunkMaxPages != null) {
+      setCutChunkMaxPages(Math.max(0, parseInt(s.cutChunkMaxPages, 10) || 0));
+    }
+    if (typeof s.cutWorkshopSlug === 'string') {
+      setCutWorkshopSlug(s.cutWorkshopSlug);
+    }
     setCurrentSheetIndex(0);
   };
 
@@ -2682,6 +2856,11 @@ export default function PdfEditor() {
         gutterY,
         bleedMm,
         keepOriginalSize,
+        cutCardFlipAxis,
+        cutRepeatEachPage,
+        cutSlipSheetEvery,
+        cutChunkMaxPages,
+        cutWorkshopSlug,
         bookletStyle,
         bookletBinding,
         brochureFoldType,
@@ -2802,6 +2981,21 @@ export default function PdfEditor() {
       if (s.gutterY != null) setGutterY(Number(s.gutterY) || 0);
       if (s.bleedMm != null) setBleedMm(Number(s.bleedMm) || 0);
       if (typeof s.keepOriginalSize === 'boolean') setKeepOriginalSize(s.keepOriginalSize);
+      if (s.cutCardFlipAxis === CARD_FLIP_AXES.HEAD_TO_HEAD || s.cutCardFlipAxis === CARD_FLIP_AXES.HEAD_TO_FOOT) {
+        setCutCardFlipAxis(s.cutCardFlipAxis);
+      }
+      if (s.cutRepeatEachPage != null) {
+        setCutRepeatEachPage(Math.max(1, Math.min(10, parseInt(s.cutRepeatEachPage, 10) || 1)));
+      }
+      if (s.cutSlipSheetEvery != null) {
+        setCutSlipSheetEvery(Math.max(0, parseInt(s.cutSlipSheetEvery, 10) || 0));
+      }
+      if (s.cutChunkMaxPages != null) {
+        setCutChunkMaxPages(Math.max(0, parseInt(s.cutChunkMaxPages, 10) || 0));
+      }
+      if (typeof s.cutWorkshopSlug === 'string') {
+        setCutWorkshopSlug(s.cutWorkshopSlug);
+      }
       if (s.bookletStyle) setBookletStyle(s.bookletStyle);
       if (s.bookletBinding) setBookletBinding(s.bookletBinding);
       if (s.brochureFoldType) setBrochureFoldType(s.brochureFoldType);
@@ -4729,7 +4923,7 @@ export default function PdfEditor() {
                       onChange={(e) => setLayoutType(e.target.value)}
                       className="bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs"
                     >
-                      <option value="optimal">Dutch Cut (0°+90°)</option>
+                      <option value="optimal">Tối ưu hỗn hợp (Monkey / Dutch Cut 0°+90°)</option>
                       <option value="simple">Lưới đơn giản</option>
                       <option value="manual">Tùy chỉnh Cột×Hàng</option>
                     </select>
@@ -4750,6 +4944,15 @@ export default function PdfEditor() {
                     </select>
                   </div>
                 </div>
+
+                {plan?.summary?.hasDutchCut && (
+                  <div
+                    data-testid="dutch-cut-summary-badge"
+                    className="rounded-lg bg-[#DDF5EC]/80 border border-[#087F5B]/35 px-2.5 py-1.5 text-[10.5px] font-semibold text-[#064E3B] leading-snug"
+                  >
+                    {`Dutch Cut: ${plan.summary.primaryCount} con chính + ${plan.summary.secondaryCount} con xoay 90° = ${plan.summary.itemsPerSheet} con/tờ · Tự khớp mặt sau 2 mặt`}
+                  </div>
+                )}
 
                 {(collation === 'sequential' || collation === 'cutAndStack') && (
                   <div className="flex flex-col gap-1.5">
@@ -4849,38 +5052,263 @@ export default function PdfEditor() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-3 gap-2">
-                  <div className="flex flex-col gap-0.5">
-                    <label className="text-[10px] text-slate-500">Bleed (mm)</label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.5"
-                      value={bleedMm}
-                      onChange={(e) => setBleedMm(Math.max(0, parseFloat(e.target.value) || 0))}
-                      className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono"
-                    />
+                {duplexMode !== 'simplex' && (
+                  <div className="flex flex-col gap-1 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg p-2">
+                    <span className="text-[10px] font-bold text-[#475569]">
+                      Chiều lật mặt sau thành phẩm
+                    </span>
+                    <div className="grid grid-cols-2 gap-1">
+                      {[
+                        { id: CARD_FLIP_AXES.HEAD_TO_HEAD, label: 'Đầu đối đầu (Chuẩn Card)' },
+                        { id: CARD_FLIP_AXES.HEAD_TO_FOOT, label: 'Đầu đối chân (Lịch/Thẻ dọc)' },
+                      ].map((opt) => {
+                        const isActiveAxis = cutCardFlipAxis === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setCutCardFlipAxis(opt.id)}
+                            className={`px-2 py-1.5 rounded-md border text-[10px] font-bold transition-colors cursor-pointer ${
+                              isActiveAxis
+                                ? 'bg-[#087F5B] text-white border-[#087F5B] shadow-2xs'
+                                : 'bg-white hover:bg-[#DDF5EC]/60 text-[#17212F] border-[#CBD5E1] hover:border-[#087F5B]/50'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <div className="flex flex-col gap-0.5">
-                    <label className="text-[10px] text-slate-500">Gap X</label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.5"
-                      value={gutterX}
-                      onChange={(e) => setGutterX(Math.max(0, parseFloat(e.target.value) || 0))}
-                      className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono"
-                    />
+                )}
+
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-1 flex-wrap">
+                    <span className="text-[10px] font-semibold text-slate-500">Khe cắt (Gutter):</span>
+                    <div className="flex items-center gap-1">
+                      {[
+                        { mm: 0, label: 'Cắt 1 dao (0 mm)' },
+                        { mm: 2, label: 'Cắt 2 dao (2 mm)' },
+                        { mm: 3, label: '3 mm' },
+                      ].map((pill) => {
+                        const isGapActive =
+                          Math.abs(Number(gutterX) - pill.mm) < 0.05 &&
+                          Math.abs(Number(gutterY) - pill.mm) < 0.05;
+                        return (
+                          <button
+                            key={pill.mm}
+                            type="button"
+                            onClick={() => {
+                              setGutterX(pill.mm);
+                              setGutterY(pill.mm);
+                            }}
+                            className={`px-1.5 py-0.5 rounded border text-[9.5px] font-bold transition-colors cursor-pointer ${
+                              isGapActive
+                                ? 'bg-[#087F5B] text-white border-[#087F5B]'
+                                : 'bg-white hover:bg-[#DDF5EC]/60 text-slate-700 border-slate-200 hover:border-[#087F5B]/50'
+                            }`}
+                          >
+                            {pill.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <div className="flex flex-col gap-0.5">
-                    <label className="text-[10px] text-slate-500">Gap Y</label>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="flex flex-col gap-0.5">
+                      <label className="text-[10px] text-slate-500">Bleed (mm)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.5"
+                        value={bleedMm}
+                        onChange={(e) => setBleedMm(Math.max(0, parseFloat(e.target.value) || 0))}
+                        className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-0.5">
+                      <label className="text-[10px] text-slate-500">Gap X</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.5"
+                        value={gutterX}
+                        onChange={(e) => setGutterX(Math.max(0, parseFloat(e.target.value) || 0))}
+                        className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-0.5">
+                      <label className="text-[10px] text-slate-500">Gap Y</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.5"
+                        value={gutterY}
+                        onChange={(e) => setGutterY(Math.max(0, parseFloat(e.target.value) || 0))}
+                        className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* SỔ LIÊN, MẸC BÌA & SLUG XƯỞNG */}
+                <div
+                  data-testid="commercial-cut-pro-card"
+                  className="rounded-xl border border-[#087F5B]/30 bg-gradient-to-b from-[#DDF5EC]/50 to-white p-2.5 flex flex-col gap-2 shadow-2xs"
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[10.5px] font-extrabold tracking-wide text-[#064E3B] uppercase">
+                      SỔ LIÊN, MẸC BÌA &amp; SLUG XƯỞNG
+                    </span>
+                    {cutRepeatEachPage > 1 && (
+                      <span className="px-1.5 py-0.5 rounded bg-[#087F5B] text-white text-[9.5px] font-bold shrink-0">
+                        {cutRepeatEachPage} liên
+                      </span>
+                    )}
+                  </div>
+
+                  {/* 1. Số liên lặp mỗi trang (Repeat) */}
+                  <div className="flex flex-col gap-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <label
+                        className="text-[10px] font-bold text-[#17212F]"
+                        title="Nhân lặp mỗi trang (Số liên)"
+                      >
+                        Số liên lặp mỗi trang (Repeat)
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="10"
+                        value={cutRepeatEachPage}
+                        title="Nhân lặp mỗi trang (Số liên)"
+                        onChange={(e) =>
+                          setCutRepeatEachPage(Math.max(1, Math.min(10, parseInt(e.target.value, 10) || 1)))
+                        }
+                        className="w-12 bg-white border border-[#CBD5E1] rounded px-1.5 py-0.5 text-[10.5px] font-mono font-bold text-right text-[#087F5B]"
+                      />
+                    </div>
+                    <div className="grid grid-cols-4 gap-1">
+                      {[1, 2, 3, 4].map((partCount) => (
+                        <button
+                          key={partCount}
+                          type="button"
+                          onClick={() => setCutRepeatEachPage(partCount)}
+                          className={`py-1 rounded-md border text-[10px] font-bold transition-colors cursor-pointer ${
+                            cutRepeatEachPage === partCount
+                              ? 'bg-[#087F5B] text-white border-[#087F5B]'
+                              : 'bg-white hover:bg-[#DDF5EC]/60 text-slate-700 border-[#CBD5E1] hover:border-[#087F5B]/50'
+                          }`}
+                        >
+                          {partCount} liên
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* 2. Chèn Tờ Mẹc Bìa phân cuốn */}
+                  <div className="flex flex-col gap-1 pt-1 border-t border-[#087F5B]/15">
+                    <div className="flex items-center justify-between gap-1">
+                      <label
+                        className="text-[10px] font-bold text-[#17212F]"
+                        title="Chèn Tờ Mẹc Bìa phân cuốn (tờ/cuốn)"
+                      >
+                        Chèn Tờ Mẹc Bìa phân cuốn
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="10"
+                        value={cutSlipSheetEvery}
+                        title="Chèn Tờ Mẹc Bìa phân cuốn (tờ/cuốn)"
+                        onChange={(e) =>
+                          setCutSlipSheetEvery(Math.max(0, parseInt(e.target.value, 10) || 0))
+                        }
+                        className="w-14 bg-white border border-[#CBD5E1] rounded px-1.5 py-0.5 text-[10.5px] font-mono font-bold text-right text-[#087F5B]"
+                      />
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {[
+                        { val: 0, label: 'Tắt' },
+                        { val: 50, label: '50 tờ/cuốn' },
+                        { val: 100, label: '100 tờ/cuốn' },
+                      ].map((opt) => (
+                        <button
+                          key={opt.val}
+                          type="button"
+                          onClick={() => setCutSlipSheetEvery(opt.val)}
+                          className={`py-1 rounded-md border text-[10px] font-bold transition-colors cursor-pointer ${
+                            cutSlipSheetEvery === opt.val
+                              ? 'bg-[#087F5B] text-white border-[#087F5B]'
+                              : 'bg-white hover:bg-[#DDF5EC]/60 text-slate-700 border-[#CBD5E1] hover:border-[#087F5B]/50'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* 3. Chia nhỏ file xuất RIP */}
+                  <div className="flex flex-col gap-1 pt-1 border-t border-[#087F5B]/15">
+                    <label
+                      className="text-[10px] font-bold text-[#17212F]"
+                      title="Chia nhỏ file xuất chống treo RIP"
+                    >
+                      Chia nhỏ file xuất RIP
+                    </label>
+                    <div className="grid grid-cols-3 gap-1">
+                      {[
+                        { val: 0, label: '1 file gộp' },
+                        { val: 200, label: '200 trang/file' },
+                        { val: 500, label: '500 trang/file' },
+                      ].map((opt) => (
+                        <button
+                          key={opt.val}
+                          type="button"
+                          onClick={() => setCutChunkMaxPages(opt.val)}
+                          className={`py-1 rounded-md border text-[10px] font-bold transition-colors cursor-pointer ${
+                            cutChunkMaxPages === opt.val
+                              ? 'bg-[#087F5B] text-white border-[#087F5B]'
+                              : 'bg-white hover:bg-[#DDF5EC]/60 text-slate-700 border-[#CBD5E1] hover:border-[#087F5B]/50'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* 4. Dòng chữ Slug lệnh in trên mép tờ */}
+                  <div className="flex flex-col gap-1 pt-1 border-t border-[#087F5B]/15">
+                    <div className="flex items-center justify-between gap-1">
+                      <label className="text-[10px] font-bold text-[#17212F]">
+                        Dòng chữ Slug lệnh in trên mép tờ
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const stem = (sourceFiles[0]?.file?.name || '').replace(/\.pdf$/i, '').trim();
+                          const sideCode = duplexMode !== 'simplex' ? '4m2s' : '4m1s';
+                          const partTag = cutRepeatEachPage > 1 ? ` - ${cutRepeatEachPage} liên` : '';
+                          setCutWorkshopSlug(
+                            stem
+                              ? `${stem} - C300 - ${sideCode}${partTag} - Cán mờ - Cắt TP`
+                              : 'L1106.074 - F300 - 4m2s - Cán mờ - Cắt TP'
+                          );
+                        }}
+                        className="px-1.5 py-0.5 rounded bg-[#DDF5EC] hover:bg-[#087F5B] text-[#064E3B] hover:text-white border border-[#087F5B]/35 text-[9.5px] font-bold transition-colors cursor-pointer shrink-0"
+                      >
+                        + Mẫu lệnh xưởng
+                      </button>
+                    </div>
                     <input
-                      type="number"
-                      min="0"
-                      step="0.5"
-                      value={gutterY}
-                      onChange={(e) => setGutterY(Math.max(0, parseFloat(e.target.value) || 0))}
-                      className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono"
+                      type="text"
+                      value={cutWorkshopSlug}
+                      onChange={(e) => setCutWorkshopSlug(e.target.value)}
+                      placeholder="VD: L1106.074 - F300 - 4m2s - Cán mờ - Cắt TP"
+                      className="w-full bg-white border border-[#CBD5E1] focus:border-[#087F5B] focus:outline-none rounded-lg px-2 py-1 text-[11px] font-mono text-[#17212F]"
                     />
                   </div>
                 </div>

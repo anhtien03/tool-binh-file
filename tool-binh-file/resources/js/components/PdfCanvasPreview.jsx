@@ -932,6 +932,70 @@ export default function PdfCanvasPreview({
         ctx.restore();
       }
 
+      // Draw 1st-Stage Guillotine Split Guide Line for mixed 0° + 90° Dutch-Cut sheets
+      if (layerFilter !== 'cutOnly' && activeSheet.dutchSplitLineMm?.active) {
+        const dsl = activeSheet.dutchSplitLineMm;
+        const x1Px = (Number.isFinite(dsl.x1) ? dsl.x1 : dsl.axis === 'vertical' ? dsl.posMm : 0) * scale;
+        const y1Px = (Number.isFinite(dsl.y1) ? dsl.y1 : dsl.axis === 'horizontal' ? dsl.posMm : 0) * scale;
+        const x2Px =
+          (Number.isFinite(dsl.x2) ? dsl.x2 : dsl.axis === 'vertical' ? dsl.posMm : sheetDim.width) * scale;
+        const y2Px =
+          (Number.isFinite(dsl.y2) ? dsl.y2 : dsl.axis === 'horizontal' ? dsl.posMm : sheetDim.height) * scale;
+
+        ctx.save();
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+        ctx.lineWidth = 3.2;
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.moveTo(x1Px, y1Px);
+        ctx.lineTo(x2Px, y2Px);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#d97706';
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.moveTo(x1Px, y1Px);
+        ctx.lineTo(x2Px, y2Px);
+        ctx.stroke();
+
+        ctx.setLineDash([]);
+        const splitTagText = dsl.labelVi || 'NHÁT DAO 1 (Tách khối xoay)';
+        ctx.font = 'bold 10px Inter, system-ui, sans-serif';
+        const textW = ctx.measureText(splitTagText).width;
+        const pillPadX = 6;
+        const pillH = 16;
+        const pillW = Math.ceil(textW + pillPadX * 2);
+        const isVerticalSplit =
+          dsl.axis === 'vertical' || (dsl.axis !== 'horizontal' && Math.abs(x2Px - x1Px) <= Math.abs(y2Px - y1Px));
+        const pillCx = isVerticalSplit
+          ? Math.max(pillW / 2 + 4, Math.min(canvasWidth - pillW / 2 - 4, (x1Px + x2Px) / 2))
+          : Math.max(pillW / 2 + 6, Math.min(canvasWidth - pillW / 2 - 4, Math.min(x1Px, x2Px) + pillW / 2 + 6));
+        const pillCy = isVerticalSplit
+          ? Math.max(pillH / 2 + 4, Math.min(canvasHeight - pillH / 2 - 4, Math.min(y1Px, y2Px) + pillH / 2 + 4))
+          : Math.max(pillH / 2 + 4, Math.min(canvasHeight - pillH / 2 - 4, (y1Px + y2Px) / 2));
+
+        const rx = pillCx - pillW / 2;
+        const ry = pillCy - pillH / 2;
+        ctx.beginPath();
+        if (ctx.roundRect) {
+          ctx.roundRect(rx, ry, pillW, pillH, 8);
+        } else {
+          ctx.rect(rx, ry, pillW, pillH);
+        }
+        ctx.fillStyle = '#d97706';
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(splitTagText, pillCx, pillCy + 0.5);
+        ctx.restore();
+      }
+
       // Draw Sticker CutContour Paths (unless printOnly)
       if (layerFilter !== 'printOnly' && activeSheet.stickerCutPaths && activeSheet.stickerCutPaths.length > 0) {
         ctx.save();
@@ -1561,6 +1625,11 @@ export default function PdfCanvasPreview({
                 <span className="w-3.5 border-t-[1.5px] border-dashed border-amber-500 inline-block" /> Vùng trống mắt đọc boong
               </span>
             )}
+          {activeSheet?.dutchSplitLineMm?.active && (
+            <span className="flex items-center gap-1.5 whitespace-nowrap text-amber-700 font-semibold">
+              <span className="w-3.5 border-t-[1.5px] border-dashed border-[#d97706] inline-block" /> Nhát dao 1 (Dutch Cut)
+            </span>
+          )}
           {showSafeArea && (
             <span className="flex items-center gap-1.5 whitespace-nowrap">
               <span className="w-3.5 border-t-[1.5px] border-dashed border-[#087F5B] inline-block" /> Lề an toàn ({safeInsetMm}mm)
