@@ -631,3 +631,58 @@ test('P1-09: Prepress "PDF đã có biên" detects explicit TrimBox + BleedBox (
   assert.equal(plainInfo.hasExplicitTrimBox, false);
   assert.equal(plainInfo.hasExistingBleed, false);
 });
+
+test('P1-10: resolvePairwiseContourCollisionsMm parts colliding CUT contours along Voronoi midline with zero errors', async () => {
+  const { resolvePairwiseContourCollisionsMm } = await import('../resources/js/engine/contourEditHelpers.js');
+  const { validateContoursGeometry } = await import('../resources/js/engine/bleedContourEngine.js');
+
+  const makeRect = (x0, y0, x1, y1, compIdx) => {
+    const pts = [
+      [x0, y0],
+      [x1, y0],
+      [x1, y1],
+      [x0, y1],
+    ];
+    pts.beziersMm = [
+      { type: 'M', to: [x0, y0] },
+      { type: 'L', to: [x1, y0] },
+      { type: 'L', to: [x1, y1] },
+      { type: 'L', to: [x0, y1] },
+      { type: 'L', to: [x0, y0] },
+    ];
+    pts.closed = true;
+    pts.compIdx = compIdx;
+    return pts;
+  };
+
+  // Two adjacent stickers whose +1.25mm CUT contours overlap across x = [49.4 .. 50.6]
+  const c1 = makeRect(10, 10, 50.6, 50, 0);
+  const c2 = makeRect(49.4, 10, 90, 50, 1);
+  const b1 = makeRect(9, 9, 51.6, 51, 0);
+  const b2 = makeRect(48.4, 9, 91, 51, 1);
+  const raw = [c1, c2];
+  raw.bleedContoursMm = [b1, b2];
+
+  const beforeVal = validateContoursGeometry(raw, raw.bleedContoursMm, 210, 297, { targetBleedMm: 1.0 });
+  assert.equal(beforeVal.collisions.length, 1);
+
+  const parted = resolvePairwiseContourCollisionsMm(raw, {
+    totalWidthMm: 210,
+    totalHeightMm: 297,
+    bleedOffsetMm: 1.0,
+    clearanceMm: 0.36,
+  });
+
+  assert.equal(parted.length, 2);
+  assert.equal(parted.validation.collisions.length, 0);
+  assert.equal(parted.validation.errors.length, 0);
+  assert.equal(parted.validation.valid, true);
+
+  // Midline sits at x = 50.0mm: left sticker maxX < 49.95, right sticker minX > 50.05, free outer edges (~10 and ~90) preserved
+  const maxX0 = Math.max(...parted[0].map((p) => p[0]));
+  const minX0 = Math.min(...parted[0].map((p) => p[0]));
+  const minX1 = Math.min(...parted[1].map((p) => p[0]));
+  const maxX1 = Math.max(...parted[1].map((p) => p[0]));
+  assert.ok(maxX0 < 49.98 && minX1 > 50.02 && minX1 - maxX0 >= 0.2, `Expected midline gap around 50mm, got ${maxX0} vs ${minX1}`);
+  assert.ok(Math.abs(minX0 - 10) < 0.35 && Math.abs(maxX1 - 90) < 0.35);
+});

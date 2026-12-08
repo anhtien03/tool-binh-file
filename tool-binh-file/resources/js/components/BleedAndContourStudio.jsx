@@ -48,6 +48,7 @@ import {
   resolveDielineModeContours,
   extractPdfTrimBleedBoxesMm,
   buildContourFromTrimBoxMm,
+  resolvePairwiseContourCollisionsMm,
 } from '../engine/contourEditHelpers.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.mjs';
@@ -698,6 +699,47 @@ export default function BleedAndContourStudio({
   }, [sourceFile, sourceType, activePdfPage, pageStates]);
 
   // Re-trace contours asynchronously with stale-run cancellation so UI never shows outdated results
+  const applyPostContourEdits = (baseContours, { preserveOriginalVector = false } = {}) => {
+    if (!Array.isArray(baseContours)) return baseContours;
+    let cur = baseContours;
+
+    if (Array.isArray(mergedGroups) && mergedGroups.length > 0) {
+      for (const grp of mergedGroups) {
+        cur = mergeSelectedContours(cur, grp);
+      }
+    }
+
+    if (cornerRadiusMm > 0.01 && (!preserveOriginalVector || (Array.isArray(mergedGroups) && mergedGroups.length > 0))) {
+      const rounded = cur.map((poly) => applyCornerRoundingMm(poly, cornerRadiusMm));
+      if (cur.bleedContoursMm !== undefined) rounded.bleedContoursMm = cur.bleedContoursMm;
+      if (cur.bleedReport !== undefined) rounded.bleedReport = cur.bleedReport;
+      if (cur.provenance !== undefined) rounded.provenance = cur.provenance;
+      if (cur.groupingReport !== undefined) rounded.groupingReport = cur.groupingReport;
+      if (cur.validation !== undefined) rounded.validation = cur.validation;
+      if (cur.fromPdfTrimBox !== undefined) rounded.fromPdfTrimBox = cur.fromPdfTrimBox;
+      if (cur.hasExistingBleed !== undefined) rounded.hasExistingBleed = cur.hasExistingBleed;
+      cur = rounded;
+    }
+
+    if (!preserveOriginalVector && cur.length >= 2) {
+      cur = resolvePairwiseContourCollisionsMm(cur, {
+        totalWidthMm: sizeMm.w,
+        totalHeightMm: sizeMm.h,
+        bleedOffsetMm: showBleedContour ? bleedOffsetMm : 0,
+        simplifyMm,
+        cornerAngleDeg,
+        smoothLevel,
+        detailMode,
+      });
+    }
+
+    if (dielineMode !== DIELINE_MODES.ORIGINAL && dielineMode !== DIELINE_MODES.PNG_ALPHA) {
+      cur = resolveDielineModeContours(cur, dielineMode, showBleedContour ? bleedOffsetMm : 0);
+    }
+
+    return cur;
+  };
+
   const traceSeqRef = useRef(0);
   useEffect(() => {
     const runSeq = ++traceSeqRef.current;
@@ -723,7 +765,9 @@ export default function BleedAndContourStudio({
             offsetMm,
             extraBleedMm: showBleedContour ? bleedOffsetMm : 0,
           });
-          const finalContours = applyPostContourEdits(trimContours);
+          const finalContours = applyPostContourEdits(trimContours, {
+            preserveOriginalVector: cornerRadiusMm <= 0.01 && mergedGroups.length === 0,
+          });
           setContoursMm(finalContours);
           const hasBuiltInBleed = Boolean(pdfTrimBleedInfo.hasExistingBleed);
           const bMin = pdfTrimBleedInfo.existingBleedMm?.min || 0;
@@ -902,7 +946,16 @@ export default function BleedAndContourStudio({
             !looksLikeInnerVectorOrnamentsOnly &&
             (resolved.mode === 'VECTOR_ORIGINAL' || resolved.mode === 'VECTOR_TRANSFORMED')
           ) {
-            setContoursMm(resolved.contoursMm);
+            const finalVecContours =
+              resolved.mode === 'VECTOR_ORIGINAL' &&
+              cornerRadiusMm <= 0.01 &&
+              mergedGroups.length === 0 &&
+              dielineMode === DIELINE_MODES.ORIGINAL
+                ? resolved.contoursMm
+                : applyPostContourEdits(resolved.contoursMm, {
+                  preserveOriginalVector: resolved.mode === 'VECTOR_ORIGINAL',
+                });
+            setContoursMm(finalVecContours);
             setContourProvenance({
               provenance: resolved.provenance,
               badgeLabel:
@@ -915,8 +968,8 @@ export default function BleedAndContourStudio({
               warnings: resolved.warnings || [],
               requiresUserConfirmation: false,
             });
-            if (resolved.contoursMm?.validation?.errors?.length > 0) {
-              setError(`Cảnh báo hình học: ${resolved.contoursMm.validation.errors[0]}`);
+            if (finalVecContours?.validation?.errors?.length > 0) {
+              setError(`Cảnh báo hình học: ${finalVecContours.validation.errors[0]}`);
             } else {
               setError('');
             }
@@ -936,7 +989,7 @@ export default function BleedAndContourStudio({
                   cachedActive.canvas,
                   buildPaperTransparentCanvas(cachedActive.canvas),
                   { w: cachedActive.wMm, h: cachedActive.hMm },
-                  resolved.contoursMm,
+                  finalVecContours,
                   { mode: contourBleedFillMode, solidColorHex: contourBleedColorHex }
                 )
                 : cachedActive.canvas;
@@ -950,7 +1003,7 @@ export default function BleedAndContourStudio({
                   cleanArtworkCanvas: cleanPgCanvas,
                   cleanArtworkBytes: pgBytes,
                   sourceSizeMm: { w: cachedActive.wMm, h: cachedActive.hMm },
-                  contoursMm: resolved.contoursMm,
+                  contoursMm: finalVecContours,
                   bleedOffsetMm: effBleedNow,
                   contourProvenance: resolved.provenance,
                 };
@@ -961,7 +1014,7 @@ export default function BleedAndContourStudio({
                   hasPreview: true,
                   hasCut: true,
                   hasBleed: true,
-                  contourCount: resolved.contoursMm.length,
+                  contourCount: finalVecContours.length,
                   bleedSignature: currentBleedSig,
                   errorMessage: null,
                 });
@@ -1015,7 +1068,8 @@ export default function BleedAndContourStudio({
         });
         if (runSeq !== traceSeqRef.current) return;
         traced.provenance = CONTOUR_PROVENANCE.RASTER_DERIVED;
-        setContoursMm(traced);
+        const finalTraced = applyPostContourEdits(traced, { preserveOriginalVector: false });
+        setContoursMm(finalTraced);
 
         const isPdfFallback = sourceType === 'pdf';
         const fallbackReason = isPdfFallback
@@ -1039,8 +1093,8 @@ export default function BleedAndContourStudio({
           requiresUserConfirmation: false,
         });
 
-        if (traced?.validation?.errors?.length > 0) {
-          setError(`Cảnh báo hình học: ${traced.validation.errors[0]}`);
+        if (finalTraced?.validation?.errors?.length > 0) {
+          setError(`Cảnh báo hình học: ${finalTraced.validation.errors[0]}`);
         } else {
           setError('');
         }
@@ -1086,6 +1140,8 @@ export default function BleedAndContourStudio({
     activePdfPage,
     inputMode,
     pdfTrimBleedInfo,
+    cornerRadiusMm,
+    mergedGroups,
   ]);
 
   // Draw live preview canvas

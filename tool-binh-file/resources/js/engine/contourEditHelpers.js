@@ -13,6 +13,12 @@
  */
 
 import { PDFDocument, PDFName } from 'pdf-lib';
+import {
+  fitCornerPreservingBezier,
+  precisionBleedFromCut,
+  offsetPolygonAndFitBezierMm,
+  validateContoursGeometry,
+} from './bleedContourEngine.js';
 
 export const DIELINE_MODES = Object.freeze({
   ORIGINAL: 'original',
@@ -1766,3 +1772,570 @@ export function sanitizeStickerTraceBuffer(src, { bgTolerance = 26 } = {}) {
             };
             return contours;
           }
+
+/**
+ * Flatten a CUT/BLEED contour (sampling cubic Béziers if present) into a dense closed 2D point ring in mm.
+ */
+function flattenContourRingMm(poly) {
+  if (Array.isArray(poly?.beziersMm) && poly.beziersMm.length >= 2) {
+    const pts = [];
+    let cur = null;
+    for (const cmd of poly.beziersMm) {
+      if (cmd.type === 'M' && Array.isArray(cmd.to)) {
+        cur = [Number(cmd.to[0]), Number(cmd.to[1])];
+        pts.push(cur);
+      } else if (cmd.type === 'L' && Array.isArray(cmd.to)) {
+        cur = [Number(cmd.to[0]), Number(cmd.to[1])];
+        pts.push(cur);
+      } else if (cmd.type === 'C' && cur && Array.isArray(cmd.c1) && Array.isArray(cmd.c2) && Array.isArray(cmd.to)) {
+        const p0 = cur;
+        const p1 = cmd.c1;
+        const p2 = cmd.c2;
+        const p3 = cmd.to;
+        const steps = 6;
+        for (let s = 1; s <= steps; s++) {
+          const t = s / steps;
+          const u = 1 - t;
+          pts.push([
+            u * u * u * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t * t * t * p3[0],
+            u * u * u * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t * t * t * p3[1],
+          ]);
+        }
+        cur = [Number(p3[0]), Number(p3[1])];
+      }
+    }
+    if (pts.length > 2 && Math.hypot(pts[0][0] - pts[pts.length - 1][0], pts[0][1] - pts[pts.length - 1][1]) < 1e-4) {
+      pts.pop();
+    }
+    if (pts.length >= 3) return pts;
+  }
+  if (!Array.isArray(poly)) return [];
+  const out = [];
+  for (const pt of poly) {
+    if (Array.isArray(pt) && Number.isFinite(pt[0]) && Number.isFinite(pt[1])) {
+      out.push([Number(pt[0]), Number(pt[1])]);
+    }
+  }
+  if (out.length > 2 && Math.hypot(out[0][0] - out[out.length - 1][0], out[0][1] - out[out.length - 1][1]) < 1e-4) {
+    out.pop();
+  }
+  return out;
+}
+
+function segmentsCross2d(a1, a2, b1, b2) {
+  const ccw = (p1, p2, p3) => (p3[1] - p1[1]) * (p2[0] - p1[0]) - (p2[1] - p1[1]) * (p3[0] - p1[0]);
+  const d1 = ccw(b1, b2, a1);
+  const d2 = ccw(b1, b2, a2);
+  const d3 = ccw(a1, a2, b1);
+  const d4 = ccw(a1, a2, b2);
+  if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) {
+    return true;
+  }
+  return false;
+}
+
+function pointToSegmentDistSq2d(p, a, b) {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq <= 1e-12) return (p[0] - a[0]) ** 2 + (p[1] - a[1]) ** 2;
+  const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / lenSq));
+  const qx = a[0] + t * dx;
+  const qy = a[1] + t * dy;
+  return (p[0] - qx) ** 2 + (p[1] - qy) ** 2;
+}
+
+function polygonsCollideOrTooCloseMm(ringA, boxA, ringB, boxB, minGapMm = 0) {
+  if (
+    boxA.maxX + minGapMm < boxB.minX ||
+    boxB.maxX + minGapMm < boxA.minX ||
+    boxA.maxY + minGapMm < boxB.minY ||
+    boxB.maxY + minGapMm < boxA.minY
+  ) {
+    return false;
+  }
+  const nA = ringA.length;
+  const nB = ringB.length;
+  if (nA < 3 || nB < 3) return false;
+
+  const minGapSq = minGapMm > 0 ? minGapMm * minGapMm : 0;
+  for (let i = 0; i < nA; i++) {
+    const a1 = ringA[i];
+    const a2 = ringA[(i + 1) % nA];
+    for (let j = 0; j < nB; j++) {
+      const b1 = ringB[j];
+      const b2 = ringB[(j + 1) % nB];
+      if (segmentsCross2d(a1, a2, b1, b2)) return true;
+      if (minGapSq > 0) {
+        if (pointToSegmentDistSq2d(a1, b1, b2) < minGapSq) return true;
+        if (pointToSegmentDistSq2d(b1, a1, a2) < minGapSq) return true;
+      }
+    }
+  }
+  if (pointInPolygonMm(ringB, ringA[0][0], ringA[0][1]) || pointInPolygonMm(ringA, ringB[0][0], ringB[0][1])) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Pure-JS sub-pixel scanline polygon fill onto a binary mask (works identically in Browser & headless Node).
+ */
+function rasterizeRingOntoMask(ring, mask, w, h, x0Mm, y0Mm, scale) {
+  const n = ring.length;
+  if (n < 3) return;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const y = ring[i][1];
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  const rowStart = Math.max(0, Math.floor((minY - y0Mm) * scale - 0.5));
+  const rowEnd = Math.min(h - 1, Math.ceil((maxY - y0Mm) * scale + 0.5));
+  const xs = [];
+
+  for (let py = rowStart; py <= rowEnd; py++) {
+    const yMm = y0Mm + (py + 0.5) / scale;
+    xs.length = 0;
+    for (let i = 0, j = n - 1; i < n; j = i++) {
+      const x1 = ring[j][0];
+      const y1 = ring[j][1];
+      const x2 = ring[i][0];
+      const y2 = ring[i][1];
+      if ((y1 <= yMm && y2 > yMm) || (y2 <= yMm && y1 > yMm)) {
+        const xInt = x1 + ((yMm - y1) * (x2 - x1)) / (y2 - y1);
+        xs.push(xInt);
+      }
+    }
+    if (xs.length < 2) continue;
+    xs.sort((a, b) => a - b);
+    const rowOff = py * w;
+    for (let k = 0; k + 1 < xs.length; k += 2) {
+      const px0 = Math.max(0, Math.ceil((xs[k] - x0Mm) * scale - 0.5));
+      const px1 = Math.min(w - 1, Math.floor((xs[k + 1] - x0Mm) * scale - 0.5));
+      for (let px = px0; px <= px1; px++) {
+        mask[rowOff + px] = 1;
+      }
+    }
+  }
+}
+
+/**
+ * Exact O(W * H) 2-pass Felzenszwalb-Huttenlocher Euclidean Distance Transform (distance in pixels to nearest 1-pixel).
+ */
+function computeEdtPixels(binaryMask, w, h) {
+  const INF = 1e9;
+  const g = new Float32Array(w * h);
+  for (let x = 0; x < w; x++) {
+    g[x] = binaryMask[x] ? 0 : INF;
+    for (let y = 1; y < h; y++) {
+      const idx = y * w + x;
+      g[idx] = binaryMask[idx] ? 0 : g[(y - 1) * w + x] + 1;
+    }
+    for (let y = h - 2; y >= 0; y--) {
+      const idx = y * w + x;
+      const down = g[(y + 1) * w + x] + 1;
+      if (down < g[idx]) g[idx] = down;
+    }
+  }
+
+  const dist = new Float32Array(w * h);
+  const v = new Int32Array(w);
+  const z = new Float32Array(w + 1);
+  for (let y = 0; y < h; y++) {
+    const rowOff = y * w;
+    let k = 0;
+    v[0] = 0;
+    z[0] = -INF;
+    z[1] = INF;
+    for (let q = 1; q < w; q++) {
+      const gq = g[rowOff + q];
+      const gq2 = gq >= INF ? INF : gq * gq;
+      let s = 0;
+      while (true) {
+        const r = v[k];
+        const gr = g[rowOff + r];
+        const gr2 = gr >= INF ? INF : gr * gr;
+        s = (gq2 + q * q - (gr2 + r * r)) / (2 * q - 2 * r);
+        if (s > z[k] || k === 0) break;
+        k--;
+      }
+      k++;
+      v[k] = q;
+      z[k] = s;
+      z[k + 1] = INF;
+    }
+    k = 0;
+    for (let q = 0; q < w; q++) {
+      while (z[k + 1] < q) k++;
+      const r = v[k];
+      const gr = g[rowOff + r];
+      const d2 = (q - r) * (q - r) + (gr >= INF ? INF : gr * gr);
+      dist[rowOff + q] = Math.sqrt(d2);
+    }
+  }
+  return dist;
+}
+
+function keepLargestSolidComponent(mask, w, h) {
+  const n = w * h;
+  const labels = new Int32Array(n);
+  const q = new Int32Array(n);
+  let curLabel = 0;
+  let bestLabel = 0;
+  let bestArea = 0;
+
+  for (let p = 0; p < n; p++) {
+    if (!mask[p] || labels[p]) continue;
+    curLabel++;
+    let head = 0;
+    let tail = 0;
+    labels[p] = curLabel;
+    q[tail++] = p;
+    while (head < tail) {
+      const cur = q[head++];
+      const cx = cur % w;
+      const cy = (cur - cx) / w;
+      if (cx > 0 && mask[cur - 1] && !labels[cur - 1]) { labels[cur - 1] = curLabel; q[tail++] = cur - 1; }
+      if (cx + 1 < w && mask[cur + 1] && !labels[cur + 1]) { labels[cur + 1] = curLabel; q[tail++] = cur + 1; }
+      if (cy > 0 && mask[cur - w] && !labels[cur - w]) { labels[cur - w] = curLabel; q[tail++] = cur - w; }
+      if (cy + 1 < h && mask[cur + w] && !labels[cur + w]) { labels[cur + w] = curLabel; q[tail++] = cur + w; }
+    }
+    if (tail > bestArea) {
+      bestArea = tail;
+      bestLabel = curLabel;
+    }
+  }
+
+  if (!bestLabel || bestArea < 9) return null;
+  const single = new Uint8Array(n);
+  for (let p = 0; p < n; p++) {
+    if (labels[p] === bestLabel) single[p] = 1;
+  }
+  const extBg = floodFillExteriorBg(single, w, h);
+  for (let p = 0; p < n; p++) {
+    single[p] = extBg[p] ? 0 : 1;
+  }
+  return single;
+}
+
+function traceSingleMaskLoopPx(mask, w, h) {
+  const dirs = [
+    [-1, 0],
+    [-1, -1],
+    [0, -1],
+    [1, -1],
+    [1, 0],
+    [1, 1],
+    [0, 1],
+    [-1, 1],
+  ];
+  for (let y = 1; y < h - 1; y++) {
+    const row = y * w;
+    for (let x = 1; x < w - 1; x++) {
+      const idx = row + x;
+      if (mask[idx] && !mask[idx - 1]) {
+        const poly = [];
+        let cx = x;
+        let cy = y;
+        let backDir = 0;
+        const maxSteps = Math.min(30000, (w + h) * 12);
+        let steps = 0;
+        do {
+          poly.push([cx, cy]);
+          let found = false;
+          for (let i = 1; i <= 8; i++) {
+            const d = (backDir + i) % 8;
+            const nx = cx + dirs[d][0];
+            const ny = cy + dirs[d][1];
+            if (nx >= 0 && nx < w && ny >= 0 && ny < h && mask[ny * w + nx]) {
+              cx = nx;
+              cy = ny;
+              backDir = (d + 4) % 8;
+              found = true;
+              break;
+            }
+          }
+          if (!found) break;
+          steps++;
+        } while ((cx !== x || cy !== y) && steps < maxSteps);
+        if (poly.length >= 6) return poly;
+      }
+    }
+  }
+  return null;
+}
+
+function buildPureJsPrecisionBleedFromCut(cutPoly, bleedOffsetMm, fitOpts = {}) {
+  const ring = flattenContourRingMm(cutPoly);
+  if (ring.length < 3 || !(bleedOffsetMm > 0.05)) return null;
+  const b = polyBoundsMm(ring);
+  const margin = bleedOffsetMm + 1.2;
+  const x0 = b.minX - margin;
+  const y0 = b.minY - margin;
+  const wMm = b.w + margin * 2;
+  const hMm = b.h + margin * 2;
+  const scale = Math.min(10, Math.sqrt(450000 / Math.max(1, wMm * hMm)), 1600 / Math.max(1, wMm, hMm));
+  const w = Math.max(12, Math.ceil(wMm * scale));
+  const h = Math.max(12, Math.ceil(hMm * scale));
+  const mask = new Uint8Array(w * h);
+  rasterizeRingOntoMask(ring, mask, w, h, x0, y0, scale);
+  const dist = computeEdtPixels(mask, w, h);
+  const threshPx = bleedOffsetMm * scale + 0.5;
+  const dilated = new Uint8Array(w * h);
+  for (let p = 0; p < w * h; p++) {
+    if (dist[p] <= threshPx) dilated[p] = 1;
+  }
+  const solid = keepLargestSolidComponent(dilated, w, h);
+  if (!solid) return null;
+  const loopPx = traceSingleMaskLoopPx(solid, w, h);
+  if (!loopPx) return null;
+  const rawMm = loopPx.map(([px, py]) => [x0 + (px + 0.5) / scale, y0 + (py + 0.5) / scale]);
+  const fitted = fitCornerPreservingBezier(rawMm, {
+    ...fitOpts,
+    simplifyTolMm: 0.06,
+    smoothPasses: 0,
+    tension: 0.2,
+    preserveOffset: true,
+  });
+  const res = [...fitted.ptsMm];
+  Object.assign(res, fitted, {
+    bleedMethod: 'precision',
+    compIdx: cutPoly.compIdx,
+    fallbackTier: 1,
+    fallbackMethod: 'precision',
+  });
+  return res;
+}
+
+/**
+ * Automatic Pairwise CutContour Collision & Nesting Resolver (Symmetric Voronoi Midline Separation).
+ *
+ * When a tightly-packed sticker sheet (such as HIEUTHUHAI on A4 where adjacent artwork gaps are 1.3–2.2 mm)
+ * is traced with a large outward CUT offset (e.g. +1.25 mm or +1.50 mm), adjacent pink CUT lines would
+ * otherwise cross each other across narrow pinch-points.
+ *
+ * This pure post-processor:
+ *  1. Leaves non-colliding sheets & non-colliding stickers 100% untouched (0 ms fast exit).
+ *  2. Absorbs true 100%-nested duplicate artifacts strictly inside a larger sticker's CUT polygon.
+ *  3. Symmetrically parts colliding adjacent CUT contours along their exact Euclidean Voronoi midline
+ *     with a clean `clearanceMm` (default 0.36 mm) blade safety gap, preserving full `+offsetMm` margin
+ *     around all free edges.
+ *  4. Re-syncs BLEED contours for parted stickers and re-validates geometry via `validateContoursGeometry`.
+ */
+export function resolvePairwiseContourCollisionsMm(
+  contoursMm,
+  {
+    totalWidthMm = 210,
+    totalHeightMm = 297,
+    bleedOffsetMm = 0,
+    clearanceMm = 0.36,
+    simplifyMm = 0.14,
+    cornerAngleDeg = 130,
+    smoothLevel = 1,
+    detailMode = 'standard',
+  } = {}
+) {
+  if (!Array.isArray(contoursMm) || contoursMm.length < 2) return contoursMm;
+
+  const rings = contoursMm.map((c) => flattenContourRingMm(c));
+  const boxes = rings.map((r) => polyBoundsMm(r));
+  const areas = rings.map((r) => polyAbsAreaMm2(r));
+
+  // 1. Detect true 100%-nested tiny inner duplicate artifacts (strictly inside a much larger contour)
+  const droppedNested = new Set();
+  for (let i = 0; i < contoursMm.length; i++) {
+    if (droppedNested.has(i) || rings[i].length < 3) continue;
+    for (let j = 0; j < contoursMm.length; j++) {
+      if (i === j || droppedNested.has(j) || rings[j].length < 3) continue;
+      if (areas[i] >= areas[j] * 0.25) continue;
+      if (
+        boxes[i].minX <= boxes[j].minX ||
+        boxes[i].maxX >= boxes[j].maxX ||
+        boxes[i].minY <= boxes[j].minY ||
+        boxes[i].maxY >= boxes[j].maxY
+      ) {
+        continue;
+      }
+      let insideCnt = 0;
+      const step = Math.max(1, Math.floor(rings[i].length / 24));
+      let tested = 0;
+      for (let k = 0; k < rings[i].length; k += step) {
+        tested++;
+        if (pointInPolygonMm(rings[j], rings[i][k][0], rings[i][k][1])) insideCnt++;
+      }
+      if (tested > 0 && insideCnt === tested) {
+        droppedNested.add(i);
+        break;
+      }
+    }
+  }
+
+  let workContours = contoursMm;
+  let workBleeds = Array.isArray(contoursMm.bleedContoursMm) ? [...contoursMm.bleedContoursMm] : [];
+  let workBleedReport = Array.isArray(contoursMm.bleedReport) ? [...contoursMm.bleedReport] : [];
+  if (droppedNested.size > 0) {
+    workContours = [];
+    const nextBleeds = [];
+    const nextReport = [];
+    for (let i = 0; i < contoursMm.length; i++) {
+      if (droppedNested.has(i)) continue;
+      workContours.push(contoursMm[i]);
+      if (workBleeds[i]) nextBleeds.push(workBleeds[i]);
+      if (workBleedReport[i]) nextReport.push(workBleedReport[i]);
+    }
+    workBleeds = nextBleeds;
+    workBleedReport = nextReport;
+  }
+
+  const n = workContours.length;
+  if (n < 2) {
+    if (droppedNested.size === 0) return contoursMm;
+    workContours.bleedContoursMm = workBleeds;
+    workContours.bleedReport = workBleedReport;
+    workContours.provenance = contoursMm.provenance;
+    workContours.groupingReport = contoursMm.groupingReport;
+    workContours.validation = validateContoursGeometry(workContours, workBleeds, totalWidthMm, totalHeightMm, {
+      targetBleedMm: bleedOffsetMm > 0.05 ? bleedOffsetMm : null,
+    });
+    return workContours;
+  }
+
+  const wRings = workContours.map((c) => flattenContourRingMm(c));
+  const wBoxes = wRings.map((r) => polyBoundsMm(r));
+
+  // 2. Find all colliding or < 0.08mm-touching sticker pairs
+  const neighborsOf = Array.from({ length: n }, () => []);
+  let collisionPairs = 0;
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      if (polygonsCollideOrTooCloseMm(wRings[i], wBoxes[i], wRings[j], wBoxes[j], 0.06)) {
+        neighborsOf[i].push(j);
+        neighborsOf[j].push(i);
+        collisionPairs++;
+      }
+    }
+  }
+
+  if (collisionPairs === 0 && droppedNested.size === 0) {
+    return contoursMm;
+  }
+
+  // 3. Simultaneously part every colliding sticker along its Euclidean Voronoi midline against colliding neighbors
+  const fitOpts = {
+    simplifyTolMm: Math.max(0.08, Math.min(0.22, Number(simplifyMm) || 0.14)),
+    cornerAngleDeg: Number(cornerAngleDeg) || 130,
+    smoothPasses: Math.max(1, Math.min(3, Number(smoothLevel) || 1)),
+    detailMode,
+  };
+
+  const outContours = [...workContours];
+  const modifiedIndices = new Set();
+
+  for (let k = 0; k < n; k++) {
+    const nbrs = neighborsOf[k];
+    if (nbrs.length === 0) continue;
+
+    const bk = wBoxes[k];
+    const padMm = Math.max(1.5, clearanceMm * 3);
+    const x0 = bk.minX - padMm;
+    const y0 = bk.minY - padMm;
+    const wMm = bk.w + padMm * 2;
+    const hMm = bk.h + padMm * 2;
+    if (!(wMm > 0.2 && hMm > 0.2)) continue;
+
+    // Sub-millimeter grid (~8–10 px/mm = 0.10–0.125 mm/px), bounded at 420k pixels for instant response
+    const scale = Math.min(9.5, Math.sqrt(420000 / Math.max(1, wMm * hMm)), 1500 / Math.max(1, wMm, hMm));
+    const gw = Math.max(16, Math.ceil(wMm * scale));
+    const gh = Math.max(16, Math.ceil(hMm * scale));
+    const totalPx = gw * gh;
+
+    const maskK = new Uint8Array(totalPx);
+    rasterizeRingOntoMask(wRings[k], maskK, gw, gh, x0, y0, scale);
+
+    const maskU = new Uint8Array(totalPx);
+    for (const m of nbrs) {
+      rasterizeRingOntoMask(wRings[m], maskU, gw, gh, x0, y0, scale);
+    }
+
+    const invK = new Uint8Array(totalPx);
+    const invU = new Uint8Array(totalPx);
+    for (let p = 0; p < totalPx; p++) {
+      invK[p] = maskK[p] ? 0 : 1;
+      invU[p] = maskU[p] ? 0 : 1;
+    }
+
+    // Signed Euclidean distances in pixels (negative inside, positive outside)
+    const inDistK = computeEdtPixels(invK, gw, gh);
+    const outDistU = computeEdtPixels(maskU, gw, gh);
+    const inDistU = computeEdtPixels(invU, gw, gh);
+
+    const clearancePx = Math.max(2.4, clearanceMm * scale);
+    const parted = new Uint8Array(totalPx);
+    for (let p = 0; p < totalPx; p++) {
+      if (!maskK[p]) continue;
+      const phiK = -inDistK[p];
+      const phiU = maskU[p] ? -inDistU[p] : outDistU[p];
+      if (phiU - phiK >= clearancePx) {
+        parted[p] = 1;
+      }
+    }
+
+    const solid = keepLargestSolidComponent(parted, gw, gh);
+    if (!solid) continue;
+    const loopPx = traceSingleMaskLoopPx(solid, gw, gh);
+    if (!loopPx) continue;
+
+    const rawPtsMm = loopPx.map(([px, py]) => [x0 + (px + 0.5) / scale, y0 + (py + 0.5) / scale]);
+    const fitted = fitCornerPreservingBezier(rawPtsMm, fitOpts);
+    const newCut = [...fitted.ptsMm];
+    Object.assign(newCut, fitted);
+    const origPoly = workContours[k];
+    if (origPoly.compIdx !== undefined) newCut.compIdx = origPoly.compIdx;
+    if (origPoly.provenance !== undefined) newCut.provenance = origPoly.provenance;
+    newCut.collisionParted = true;
+    outContours[k] = newCut;
+    modifiedIndices.add(k);
+  }
+
+  // 4. Recompute BLEED contours for parted CUT contours so CUT/BLEED stay 100% synchronized
+  const hasBleeds = bleedOffsetMm > 0.05 && workBleeds.length === n;
+  const outBleeds = hasBleeds ? [...workBleeds] : workBleeds;
+  if (hasBleeds && modifiedIndices.size > 0) {
+    for (const k of modifiedIndices) {
+      const cutPoly = outContours[k];
+      let newBleed = null;
+      try {
+        newBleed = precisionBleedFromCut(cutPoly, bleedOffsetMm, fitOpts);
+      } catch {
+        newBleed = null;
+      }
+      if (!newBleed) {
+        newBleed = buildPureJsPrecisionBleedFromCut(cutPoly, bleedOffsetMm, fitOpts);
+      }
+      if (!newBleed) {
+        try {
+          newBleed = offsetPolygonAndFitBezierMm(cutPoly, bleedOffsetMm, fitOpts);
+        } catch {
+          newBleed = outBleeds[k];
+        }
+      }
+      if (newBleed) {
+        if (cutPoly.compIdx !== undefined) newBleed.compIdx = cutPoly.compIdx;
+        outBleeds[k] = newBleed;
+      }
+    }
+  }
+
+  outContours.bleedContoursMm = outBleeds;
+  outContours.bleedReport = workBleedReport;
+  outContours.provenance = contoursMm.provenance;
+  outContours.groupingReport = contoursMm.groupingReport;
+  outContours.collisionResolvedCount = modifiedIndices.size + droppedNested.size;
+  outContours.validation = validateContoursGeometry(outContours, outBleeds, totalWidthMm, totalHeightMm, {
+    targetBleedMm: bleedOffsetMm > 0.05 ? bleedOffsetMm : null,
+  });
+
+  return outContours;
+}
