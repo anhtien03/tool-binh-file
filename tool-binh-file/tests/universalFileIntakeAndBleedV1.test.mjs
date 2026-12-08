@@ -567,3 +567,83 @@ test('UFI-06: Single-label Xén vuông góc (54x43mm PAGE_RECT_TRIM -> 1 clean r
   );
   assert.equal(resolved.validation.errors.length, 0, `Expected 0 validation errors, got ${JSON.stringify(resolved.validation.errors)}`);
 });
+
+test('UFI-07: Single-SKU 54x43mm CutContour V1 handoff automatically Dutch-Cuts (0° + 90° "nhảy tem" -> 45/sheet) in both optimal & nesting modes and passes FinalValidator + CUT.pdf geometry audit', async () => {
+  const tinyPng = Uint8Array.from(
+    Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==', 'base64')
+  );
+  const contoursMm = buildContourFromTrimBoxMm({
+    trimRectMm: { x: 5, y: 5, w: 54, h: 43 },
+    bleedRectMm: { x: 3.5, y: 3.5, w: 57, h: 46 },
+    hasExistingBleed: true,
+  });
+
+  const payload = {
+    sourceFileName: '52_copy_cutcontour.pdf',
+    sourceSizeMm: { w: 64, h: 53 },
+    bleedOffsetMm: 1.5,
+    cleanArtworkBytes: tinyPng,
+    contoursMm,
+    pages: [
+      {
+        pageNum: 1,
+        sourceSizeMm: { w: 64, h: 53 },
+        bleedOffsetMm: 1.5,
+        cleanArtworkBytes: tinyPng,
+        contoursMm,
+      },
+    ],
+  };
+
+  for (const layoutMode of ['optimal', 'nesting']) {
+    const planState = await buildV1StickerTabPlan({
+      v1Payload: payload,
+      config: {
+        mode: 'sticker',
+        paperSizeKey: 'D330x390',
+        orientation: 'portrait',
+        marginTop: 8,
+        marginBottom: 8,
+        marginLeft: 8,
+        marginRight: 8,
+        gutterX: 2.0,
+        gutterY: 2.0,
+        stickerUnit: 'single',
+        stickerShape: 'pdfContour',
+        stickerLayout: layoutMode,
+        pontType: 'graphtec',
+        pontMarginMm: 10,
+        pontSizeMm: 5,
+        stickerAutoFillSheet: true,
+      },
+      bleedPolicy: 'allow_overlap',
+      bleedOverlapConfirmed: true,
+      bleedOverlapJustification: 'Cùng 1 mẫu tem lặp lại (Step & Repeat): khe dao ≥ 2mm an toàn',
+      runCount: 1,
+      quantityByPage: { 1: 0 },
+      pipelineCache: createStickerPipelineCache(),
+    });
+
+    assert.equal(planState.supported, true, `Expected ${layoutMode} supported, got ${JSON.stringify(planState.unsupportedReasons)}`);
+    const sh0 = planState.previewPlan.sheets[0];
+    assert.equal(sh0.placements.length, 45, `Expected 45 Dutch-Cut stickers/sheet in ${layoutMode} (up from 36), got ${sh0.placements.length}`);
+    const rots = new Set(sh0.placements.map((p) => p.rotationDeg ?? p.rotate ?? 0));
+    assert.ok(rots.has(0) && rots.has(90), `Expected mixed 0° + 90° Dutch-Cut rotations in ${layoutMode}, got ${JSON.stringify([...rots])}`);
+
+    // Verify exact 54x43mm customer dimensions preserved (ZERO shrinkage to 51x40mm!)
+    const p0 = sh0.placements.find((p) => (p.rotationDeg ?? p.rotate ?? 0) === 0);
+    assert.ok(Math.abs((p0.trimW ?? p0.targetSizeMm?.w ?? 0) - 54) < 0.05);
+    assert.ok(Math.abs((p0.trimH ?? p0.targetSizeMm?.h ?? 0) - 43) < 0.05);
+
+    const bundle = await exportV1StickerBatchBundle({
+      v1PlanState: planState,
+      baseName: `52_copy_${layoutMode}`,
+      verifyEachCutPage: true,
+    });
+    assert.equal(bundle.finalCheck.productionReady, true);
+    assert.equal(bundle.postExportVerification.status, 'PASS');
+    assert.equal(bundle.cutPageFiles[0].placementCount, 45);
+    assert.equal(bundle.cutPageFiles[0].verification.metrics.cutCollisions, 0);
+    assert.equal(bundle.cutPageFiles[0].verification.metrics.segmentMismatches, 0);
+  }
+});

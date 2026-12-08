@@ -1118,6 +1118,9 @@ export function packTrueShapeInterlock({
   }
 
   function findTightestPositiveDx(rotA, rotB, dy, minDx, maxDx, coarseStep = 3.5) {
+    if (!isPairOffsetValid(rotA, rotB, minDx, dy) && isPairOffsetValid(rotA, rotB, minDx + 0.002, dy)) {
+      return r4(minDx + 0.002);
+    }
     let firstValid = null;
     for (let dx = minDx; dx <= maxDx + 1e-6; dx += coarseStep) {
       if (isPairOffsetValid(rotA, rotB, dx, dy)) {
@@ -1142,6 +1145,9 @@ export function packTrueShapeInterlock({
   }
 
   function findTightestPositiveDy(rotA, rotB, dx, minDy, maxDy, coarseStep = 3.5) {
+    if (!isPairOffsetValid(rotA, rotB, dx, minDy) && isPairOffsetValid(rotA, rotB, dx, minDy + 0.002)) {
+      return r4(minDy + 0.002);
+    }
     let firstValid = null;
     for (let dy = minDy; dy <= maxDy + 1e-6; dy += coarseStep) {
       if (isPairOffsetValid(rotA, rotB, dx, dy)) {
@@ -1180,10 +1186,16 @@ export function packTrueShapeInterlock({
     }
     const spanW = uMaxX - uMinX;
     const spanH = uMaxY - uMinY;
+    const midShiftX = safeMinX + (safeMaxX - safeMinX - spanW) * 0.5 - uMinX;
+    const midShiftY = safeMinY + (safeMaxY - safeMinY - spanH) * 0.5 - uMinY;
 
     const candidateShifts = [
       [(sheetW - spanW) * 0.5 - uMinX, (sheetH - spanH) * 0.5 - uMinY],
-      [safeMinX + (safeMaxX - safeMinX - spanW) * 0.5 - uMinX, safeMinY + (safeMaxY - safeMinY - spanH) * 0.5 - uMinY],
+      [midShiftX, midShiftY],
+      [midShiftX, safeMinY + 0.2 - uMinY],
+      [midShiftX, safeMaxY - 0.2 - uMaxY],
+      [safeMinX + 0.2 - uMinX, midShiftY],
+      [safeMaxX - 0.2 - uMaxX, midShiftY],
       [safeMinX + 0.2 - uMinX, safeMinY + 0.2 - uMinY],
       [safeMaxX - 0.2 - uMaxX, safeMinY + 0.2 - uMinY],
       [safeMinX + 0.2 - uMinX, safeMaxY - 0.2 - uMaxY],
@@ -1290,6 +1302,7 @@ export function packTrueShapeInterlock({
   let bestUniformPlacements = [];
   const usableW = safeMaxX - safeMinX;
   const usableH = safeMaxY - safeMinY;
+  const gridInfoByRot = {};
 
   for (const rot of [0, 90]) {
     const bw = boxByRot[rot].w;
@@ -1312,8 +1325,19 @@ export function packTrueShapeInterlock({
       bh + cutGap + 2 * bleedOutset + 2.0,
       0.5
     );
-    const pitchX = minPitchX ?? bw + Math.max(cutGap, bleedOutset) + SAFETY_EPS_MM;
-    const pitchY = minPitchY ?? bh + Math.max(cutGap, bleedOutset) + SAFETY_EPS_MM;
+    const pitchX = r4((minPitchX ?? bw + Math.max(cutGap, bleedOutset) + SAFETY_EPS_MM) + 0.002);
+    const pitchY = r4((minPitchY ?? bh + Math.max(cutGap, bleedOutset) + SAFETY_EPS_MM) + 0.002);
+    const cTpl = cutTplByRot[rot];
+    gridInfoByRot[rot] = {
+      pitchX,
+      pitchY,
+      cMinX: cTpl.minX,
+      cMaxX: cTpl.maxX,
+      cMinY: cTpl.minY,
+      cMaxY: cTpl.maxY,
+      itemW: cTpl.maxX - cTpl.minX,
+      itemH: cTpl.maxY - cTpl.minY,
+    };
 
     const cols = Math.max(1, Math.floor((usableW - bw + 1e-4) / pitchX) + 1);
     const rows = Math.max(1, Math.floor((usableH - bh + 1e-4) / pitchY) + 1);
@@ -1339,6 +1363,249 @@ export function packTrueShapeInterlock({
   ];
 
   let bestCountSoFar = baselineGridCount;
+
+  // =========================================================================
+  // STRATEGY A2: Full-Sheet Dutch-Cut Mixed-Orientation (0° + 90° 2-Band & 3-Band Sandwich)
+  // Automatically tucks rotated 0°/90° bands into top/bottom/left/right remainder strips
+  // while avoiding 4 corner registration marks & orientation dash quiet zones.
+  // =========================================================================
+  if (baselineGridCount >= 6 && Math.abs(tw - th) > 0.4 && gridInfoByRot[0] && gridInfoByRot[90]) {
+    const orthoGap =
+      Math.max(cutGap, allowSameJobBleedOverlap ? bleedOutset : 2 * bleedOutset) + SAFETY_EPS_MM + 0.005;
+
+    const findRowValidXInterval = (rot, yMm) => {
+      const info = gridInfoByRot[rot];
+      const xBoundLo = safeMinX - info.cMinX;
+      const xBoundHi = safeMaxX - info.cMaxX;
+      if (xBoundLo > xBoundHi + 1e-4) return null;
+
+      let firstOk = null;
+      for (let x = xBoundLo; x <= xBoundHi + 1e-4; x += 2.0) {
+        const tx = x > xBoundHi ? xBoundHi : x;
+        if (isSinglePlacementInSafeZone(rot, tx, yMm)) {
+          firstOk = tx;
+          break;
+        }
+        if (x >= xBoundHi) break;
+      }
+      if (firstOk === null) {
+        const xMid = (xBoundLo + xBoundHi) * 0.5;
+        if (isSinglePlacementInSafeZone(rot, xMid, yMm)) firstOk = xMid;
+        else return null;
+      }
+      let xLo = firstOk;
+      for (const step of [0.4, 0.05]) {
+        while (xLo - step >= xBoundLo - 1e-5 && isSinglePlacementInSafeZone(rot, xLo - step, yMm)) {
+          xLo -= step;
+        }
+      }
+
+      let lastOk = firstOk;
+      for (let x = xBoundHi; x >= firstOk - 1e-4; x -= 2.0) {
+        if (isSinglePlacementInSafeZone(rot, x, yMm)) {
+          lastOk = x;
+          break;
+        }
+      }
+      let xHi = lastOk;
+      for (const step of [0.4, 0.05]) {
+        while (xHi + step <= xBoundHi + 1e-5 && isSinglePlacementInSafeZone(rot, xHi + step, yMm)) {
+          xHi += step;
+        }
+      }
+      return xLo <= xHi + 1e-5 ? [xLo, xHi] : null;
+    };
+
+    const findColValidYInterval = (rot, xMm) => {
+      const info = gridInfoByRot[rot];
+      const yBoundLo = safeMinY - info.cMinY;
+      const yBoundHi = safeMaxY - info.cMaxY;
+      if (yBoundLo > yBoundHi + 1e-4) return null;
+
+      let firstOk = null;
+      for (let y = yBoundLo; y <= yBoundHi + 1e-4; y += 2.0) {
+        const ty = y > yBoundHi ? yBoundHi : y;
+        if (isSinglePlacementInSafeZone(rot, xMm, ty)) {
+          firstOk = ty;
+          break;
+        }
+        if (y >= yBoundHi) break;
+      }
+      if (firstOk === null) {
+        const yMid = (yBoundLo + yBoundHi) * 0.5;
+        if (isSinglePlacementInSafeZone(rot, xMm, yMid)) firstOk = yMid;
+        else return null;
+      }
+      let yLo = firstOk;
+      for (const step of [0.4, 0.05]) {
+        while (yLo - step >= yBoundLo - 1e-5 && isSinglePlacementInSafeZone(rot, xMm, yLo - step)) {
+          yLo -= step;
+        }
+      }
+
+      let lastOk = firstOk;
+      for (let y = yBoundHi; y >= firstOk - 1e-4; y -= 2.0) {
+        if (isSinglePlacementInSafeZone(rot, xMm, y)) {
+          lastOk = y;
+          break;
+        }
+      }
+      let yHi = lastOk;
+      for (const step of [0.4, 0.05]) {
+        while (yHi + step <= yBoundHi + 1e-5 && isSinglePlacementInSafeZone(rot, xMm, yHi + step)) {
+          yHi += step;
+        }
+      }
+      return yLo <= yHi + 1e-5 ? [yLo, yHi] : null;
+    };
+
+    let bestDutchPlacements = [];
+
+    for (const rotA of [0, 90]) {
+      const rotB = rotA === 0 ? 90 : 0;
+      const infoA = gridInfoByRot[rotA];
+      const infoB = gridInfoByRot[rotB];
+
+      // 1) Horizontal 2-Band & 3-Band Sandwich: (rTop @ rotB) + (rMid @ rotA) + (rBot @ rotB)
+      const maxEdgeRowsB = Math.min(4, Math.max(1, Math.floor((usableH - infoB.itemH + 1e-4) / infoB.pitchY)));
+      for (let rTop = 0; rTop <= maxEdgeRowsB; rTop++) {
+        for (let rBot = 0; rBot <= maxEdgeRowsB; rBot++) {
+          if (rTop + rBot === 0) continue;
+          const hTop = rTop > 0 ? (rTop - 1) * infoB.pitchY + infoB.itemH : 0;
+          const hBot = rBot > 0 ? (rBot - 1) * infoB.pitchY + infoB.itemH : 0;
+          const usedEdgeH = (rTop > 0 ? hTop + orthoGap : 0) + (rBot > 0 ? hBot + orthoGap : 0);
+          const availMidH = usableH - usedEdgeH;
+          if (availMidH < infoA.itemH - 1e-4) continue;
+
+          const rMid = Math.floor((availMidH - infoA.itemH + 1e-4) / infoA.pitchY) + 1;
+          const hMid = (rMid - 1) * infoA.pitchY + infoA.itemH;
+          const totalStackH = usedEdgeH + hMid;
+          if (totalStackH > usableH + 1e-3) continue;
+
+          const slackH = Math.max(0, usableH - totalStackH);
+          const startYs = [safeMinY + slackH * 0.5];
+          if (slackH > 0.6) {
+            startYs.push(safeMinY + 0.15, safeMaxY - totalStackH - 0.15);
+          }
+
+          for (const stackTopY of startYs) {
+            const accepted = [];
+            let curVisualY = stackTopY;
+
+            const appendHorizBand = (rot, rowCount, info) => {
+              for (let r = 0; r < rowCount; r++) {
+                const rowVisualTop = curVisualY + r * info.pitchY;
+                const yMm = r4(rowVisualTop - info.cMinY);
+                const xRange = findRowValidXInterval(rot, yMm);
+                if (!xRange) continue;
+                const [xLo, xHi] = xRange;
+                const rowCols = Math.floor((xHi - xLo + 1e-4) / info.pitchX) + 1;
+                if (rowCols < 1) continue;
+                const spanX = (rowCols - 1) * info.pitchX;
+                const xStart = xLo + (xHi - xLo - spanX) * 0.5;
+                for (let c = 0; c < rowCols; c++) {
+                  const px = r4(xStart + c * info.pitchX);
+                  if (isCandidateValidAgainstList(rot, px, yMm, accepted)) {
+                    accepted.push({ xMm: px, yMm, rotationDeg: rot });
+                  }
+                }
+              }
+            };
+
+            if (rTop > 0) {
+              appendHorizBand(rotB, rTop, infoB);
+              curVisualY += hTop + orthoGap;
+            }
+            appendHorizBand(rotA, rMid, infoA);
+            curVisualY += hMid + orthoGap;
+            if (rBot > 0) {
+              appendHorizBand(rotB, rBot, infoB);
+            }
+
+            if (accepted.length > bestDutchPlacements.length) {
+              bestDutchPlacements = accepted;
+            }
+          }
+        }
+      }
+
+      // 2) Vertical 2-Band & 3-Band Sandwich: (cLeft @ rotB) + (cMid @ rotA) + (cRight @ rotB)
+      const maxEdgeColsB = Math.min(4, Math.max(1, Math.floor((usableW - infoB.itemW + 1e-4) / infoB.pitchX)));
+      for (let cLeft = 0; cLeft <= maxEdgeColsB; cLeft++) {
+        for (let cRight = 0; cRight <= maxEdgeColsB; cRight++) {
+          if (cLeft + cRight === 0) continue;
+          const wLeft = cLeft > 0 ? (cLeft - 1) * infoB.pitchX + infoB.itemW : 0;
+          const wRight = cRight > 0 ? (cRight - 1) * infoB.pitchX + infoB.itemW : 0;
+          const usedEdgeW = (cLeft > 0 ? wLeft + orthoGap : 0) + (cRight > 0 ? wRight + orthoGap : 0);
+          const availMidW = usableW - usedEdgeW;
+          if (availMidW < infoA.itemW - 1e-4) continue;
+
+          const cMid = Math.floor((availMidW - infoA.itemW + 1e-4) / infoA.pitchX) + 1;
+          const wMid = (cMid - 1) * infoA.pitchX + infoA.itemW;
+          const totalStackW = usedEdgeW + wMid;
+          if (totalStackW > usableW + 1e-3) continue;
+
+          const slackW = Math.max(0, usableW - totalStackW);
+          const startXs = [safeMinX + slackW * 0.5];
+          if (slackW > 0.6) {
+            startXs.push(safeMinX + 0.15, safeMaxX - totalStackW - 0.15);
+          }
+
+          for (const stackLeftX of startXs) {
+            const accepted = [];
+            let curVisualX = stackLeftX;
+
+            const appendVertBand = (rot, colCount, info) => {
+              for (let c = 0; c < colCount; c++) {
+                const colVisualLeft = curVisualX + c * info.pitchX;
+                const xMm = r4(colVisualLeft - info.cMinX);
+                const yRange = findColValidYInterval(rot, xMm);
+                if (!yRange) continue;
+                const [yLo, yHi] = yRange;
+                const colRows = Math.floor((yHi - yLo + 1e-4) / info.pitchY) + 1;
+                if (colRows < 1) continue;
+                const spanY = (colRows - 1) * info.pitchY;
+                const yStart = yLo + (yHi - yLo - spanY) * 0.5;
+                for (let r = 0; r < colRows; r++) {
+                  const py = r4(yStart + r * info.pitchY);
+                  if (isCandidateValidAgainstList(rot, xMm, py, accepted)) {
+                    accepted.push({ xMm, yMm: py, rotationDeg: rot });
+                  }
+                }
+              }
+            };
+
+            if (cLeft > 0) {
+              appendVertBand(rotB, cLeft, infoB);
+              curVisualX += wLeft + orthoGap;
+            }
+            appendVertBand(rotA, cMid, infoA);
+            curVisualX += wMid + orthoGap;
+            if (cRight > 0) {
+              appendVertBand(rotB, cRight, infoB);
+            }
+
+            if (accepted.length > bestDutchPlacements.length) {
+              bestDutchPlacements = accepted;
+            }
+          }
+        }
+      }
+    }
+
+    if (bestDutchPlacements.length > baselineGridCount) {
+      const toppedUp = greedyFillRemaining(bestDutchPlacements, [0, 90], 4.0);
+      const chosenDutch = toppedUp.length > bestDutchPlacements.length ? toppedUp : bestDutchPlacements;
+      candidates.push({
+        strategy: 'dutch_cut_mixed_0_90',
+        placements: chosenDutch,
+        priority: 1,
+      });
+      if (chosenDutch.length > bestCountSoFar) {
+        bestCountSoFar = chosenDutch.length;
+      }
+    }
+  }
 
   // =========================================================================
   // STRATEGY B: Pair Interlock & Staggered Comb (0°/180° and 90°/270°)

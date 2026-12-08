@@ -3681,6 +3681,7 @@ export default function PdfEditor() {
                   : [{ pageNum: 1, contoursMm: payload?.contoursMm || [] }];
               const isSingleContourHandoff =
                 pagesList.length > 0 && pagesList.every((pg) => (pg?.contoursMm?.length || 0) === 1);
+              const isSinglePageSingleSkuHandoff = pagesList.length === 1 && isSingleContourHandoff;
               const initRuns = {};
               if (!isSingleContourHandoff) {
                 for (const pg of pagesList) {
@@ -3697,6 +3698,28 @@ export default function PdfEditor() {
               const is320x360 =
                 Math.abs((payload?.sourceSizeMm?.w || 0) - 320) < 3 &&
                 Math.abs((payload?.sourceSizeMm?.h || 0) - 360) < 3;
+              const applySameSkuGapAndBleedPolicy = (defaultMarginMm) => {
+                const effMargin = isSinglePageSingleSkuHandoff ? 8 : defaultMarginMm;
+                setMarginTop(effMargin);
+                setMarginBottom(effMargin);
+                setMarginLeft(effMargin);
+                setMarginRight(effMargin);
+                const bleedVal = Number(payload?.bleedOffsetMm) || 0;
+                const gapMm = isSinglePageSingleSkuHandoff
+                  ? 2.0
+                  : Math.max(2, Number((bleedVal * 2 + 0.2).toFixed(1)));
+                setGutterX(gapMm);
+                setGutterY(gapMm);
+                if (isSinglePageSingleSkuHandoff && bleedVal * 2 + 0.15 > gapMm) {
+                  setV1BleedPolicy('allow_overlap');
+                  setV1BleedOverlapConfirmed(true);
+                  setV1BleedOverlapJustification(
+                    'Cùng 1 mẫu tem lặp lại (Step & Repeat): khe dao ≥ 2mm an toàn, chỉ giao nhẹ vành Bleed cùng màu trong vùng đề-xê'
+                  );
+                } else {
+                  setV1BleedPolicy('strict');
+                }
+              };
               if (is320x330) {
                 setPaperSizeKey('D320x330');
                 setCustomPaperWidth('320');
@@ -3722,29 +3745,15 @@ export default function PdfEditor() {
                 setCustomPaperWidth('320');
                 setCustomPaperHeight('360');
                 setOrientation('portrait');
-                setMarginTop(12.5);
-                setMarginBottom(12.5);
-                setMarginLeft(12.5);
-                setMarginRight(12.5);
                 setPontMarginMm(10);
                 setPontSizeMm(5);
-                const safeGap = Math.max(2, Number(((payload?.bleedOffsetMm || 0) * 2 + 0.2).toFixed(1)));
-                setGutterX(safeGap);
-                setGutterY(safeGap);
-                setV1BleedPolicy('strict');
+                applySameSkuGapAndBleedPolicy(12.5);
               } else {
                 setPaperSizeKey('D330x390');
                 setOrientation('portrait');
-                setMarginTop(14.5);
-                setMarginBottom(14.5);
-                setMarginLeft(14.5);
-                setMarginRight(14.5);
                 setPontMarginMm(10);
                 setPontSizeMm(5);
-                const safeGap = Math.max(2, Number(((payload?.bleedOffsetMm || 0) * 2 + 0.2).toFixed(1)));
-                setGutterX(safeGap);
-                setGutterY(safeGap);
-                setV1BleedPolicy('strict');
+                applySameSkuGapAndBleedPolicy(14.5);
               }
               const wantFreeformNest =
                 payload?.preferredLayout === 'nesting' || Boolean(payload?.multiShapeTrueNest);

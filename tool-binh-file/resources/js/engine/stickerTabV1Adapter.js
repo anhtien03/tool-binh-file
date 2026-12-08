@@ -1846,9 +1846,35 @@ export async function buildV1StickerTabPlan({
         handledByMultiShapeTrueNest = true;
       }
     }
-    if (stickerLayout === 'nesting' && isSingleSkuJobSet) {
+    const isOptimalDutchCutEligible =
+      stickerLayout === 'optimal' &&
+      isSingleSkuJobSet &&
+      stickerUnit === 'single' &&
+      allowRotationMode === ROTATION_MODES.ROT_90_180 &&
+      !selectedImpositionOptionId &&
+      Math.abs(cutGapXMm - cutGapYMm) < 0.05 &&
+      Math.abs(pageEntries[0].maxW - pageEntries[0].maxH) > 0.5;
+
+    if ((stickerLayout === 'nesting' && isSingleSkuJobSet) || isOptimalDutchCutEligible) {
       const entry0 = pageEntries[0];
       const baseJob0 = entry0.pageJobs[0];
+      const uniformOptimalCap = isOptimalDutchCutEligible
+        ? (() => {
+            const uo = chooseGridOrientation({
+              cellW: entry0.maxW,
+              cellH: entry0.maxH,
+              safeW,
+              safeH,
+              cutGapXMm,
+              cutGapYMm,
+              stickerLayout,
+              allowRotationMode,
+              forcedRotationDeg: null,
+            });
+            return uo.fits ? uo.maxFitCols * uo.maxFitRows : 0;
+          })()
+        : 0;
+
       const hasMarksActive = profile.markMode !== 'none' && pontType !== 'none';
       const interlockQuietZoneRectsMm = hasMarksActive
         ? getMarkQuietZoneRectsMm({
@@ -1860,9 +1886,20 @@ export async function buildV1StickerTabPlan({
         })
         : [];
 
-      let resolvedSafePolygonMm =
-        Array.isArray(config.safePolygonMm) && config.safePolygonMm.length >= 3 ? config.safePolygonMm : null;
-      if (!resolvedSafePolygonMm && hasMarksActive) {
+      const rawUserMaxMargin = Math.max(
+        Number(config.marginTop ?? 8),
+        Number(config.marginRight ?? 8),
+        Number(config.marginBottom ?? 8),
+        Number(config.marginLeft ?? 8)
+      );
+      const honorExplicitLargeMargins = isOptimalDutchCutEligible && rawUserMaxMargin > 12;
+
+      let resolvedSafePolygonMm = honorExplicitLargeMargins
+        ? null
+        : Array.isArray(config.safePolygonMm) && config.safePolygonMm.length >= 3
+          ? config.safePolygonMm
+          : null;
+      if (!honorExplicitLargeMargins && !resolvedSafePolygonMm && hasMarksActive) {
         const isGraphtecT2 = machineProfileId === 'graphtec_arms_t2' || pontType === 'graphtecType2';
         const defaultCornerStyle = isGraphtecT2
           ? SAFE_ZONE_CORNER_STYLES.CHAMFER_45
@@ -1885,12 +1922,19 @@ export async function buildV1StickerTabPlan({
         resolvedSafePolygonMm = paramLayout.safePolygonMm;
       }
 
-      const rawInterlockMarginsMm = {
-        top: Math.max(0, Number(config.marginTop ?? 6)),
-        right: Math.max(0, Number(config.marginRight ?? 6)),
-        bottom: Math.max(0, Number(config.marginBottom ?? 6)),
-        left: Math.max(0, Number(config.marginLeft ?? 6)),
-      };
+      const rawInterlockMarginsMm = honorExplicitLargeMargins
+        ? marginsMm
+        : {
+            top: Math.max(0, Number(config.marginTop ?? 6)),
+            right: Math.max(0, Number(config.marginRight ?? 6)),
+            bottom: Math.max(0, Number(config.marginBottom ?? 6)),
+            left: Math.max(0, Number(config.marginLeft ?? 6)),
+          };
+
+      const allowSameSkuBleedOverlap =
+        stickerLayout === 'nesting' ||
+        bleedPolicy === 'allow_overlap' ||
+        (entry0.effectiveBleedMm > 0 && cutGapMm < entry0.effectiveBleedMm * 2 + 0.15);
 
       const interlockRes = await runTrueShapeInterlockAsync(
         {
@@ -1904,7 +1948,7 @@ export async function buildV1StickerTabPlan({
           safePolygonMm: resolvedSafePolygonMm,
           marginsMm: rawInterlockMarginsMm,
           quietZoneRectsMm: interlockQuietZoneRectsMm,
-          allowSameJobBleedOverlap: true,
+          allowSameJobBleedOverlap: allowSameSkuBleedOverlap,
         },
         {
           signal: abortSignal,
@@ -1917,14 +1961,19 @@ export async function buildV1StickerTabPlan({
         throw createComputeAbortError();
       }
 
-      if (interlockRes && interlockRes.count >= 1) {
+      const shouldAcceptInterlock =
+        interlockRes &&
+        interlockRes.count >= 1 &&
+        (!isOptimalDutchCutEligible || interlockRes.count > uniformOptimalCap);
+
+      if (shouldAcceptInterlock) {
         const builtInterlock = buildSingleSkuCustomLayoutTemplates({
-          templatePrefix: 'TPL-INTERLOCK',
+          templatePrefix: isOptimalDutchCutEligible ? 'TPL-DUTCHCUT' : 'TPL-INTERLOCK',
           allPlacements: interlockRes.placements,
           baseJob: baseJob0,
           sheetWidthMm,
           sheetHeightMm,
-          marginsMm,
+          marginsMm: honorExplicitLargeMargins ? marginsMm : rawInterlockMarginsMm,
           cutGapMm,
           stickerUnit,
           safeRunCount,
