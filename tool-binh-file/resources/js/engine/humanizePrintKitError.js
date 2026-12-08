@@ -79,6 +79,22 @@ export function humanizePrintKitMessage(rawMessage, context = {}) {
     };
   }
 
+  // 2b. Bleed overlap accepted under color-unverified policy (informational Vietnamese warning)
+  if (/POLICY_ACCEPTED_COLOR_UNVERIFIED|GEOMETRY_SAFE_COLOR_UNVERIFIED/i.test(raw)) {
+    const pairMatch = raw.match(/(\d+)\s+BLEED\s+overlap\s+pair/i);
+    const areaMatch = raw.match(/\(([\d.]+)\s*mm²\)/i);
+    const pairText = pairMatch ? `${pairMatch[1]} cặp tem` : 'một số cặp tem';
+    const areaText = areaMatch ? ` (${Number(areaMatch[1]).toFixed(2)} mm²)` : '';
+    return {
+      title: 'Vùng tràn nền giao nhau nhẹ trong mức an toàn',
+      detail: `${pairText} có phần tràn nền (bleed) chạm nhẹ ở vùng giấy bỏ${areaText}. Đường bế vẫn an toàn; kiểm tra nhanh màu nền các tem kế nhau trước khi in.`,
+      severity: 'warning',
+      code: 'BLEED_OVERLAP_ACCEPTED',
+      raw,
+      actions: [],
+    };
+  }
+
   // 3. Bleed or cut intrudes into neighbor CUT interior
   if (/intrudes\s+into\s+CUT\s+interior|CUT_COLLISION/i.test(raw)) {
     return {

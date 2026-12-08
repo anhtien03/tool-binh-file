@@ -4,6 +4,11 @@ import { PkIcon } from './PrintKitUI';
 import OptimizationProgressCard from './OptimizationProgressCard';
 import { humanizePrintKitMessage } from '../engine/humanizePrintKitError.js';
 import {
+  getCachedFileBytes,
+  getCachedBleedStudioDoc,
+  setCachedBleedStudioDoc,
+} from '../engine/workspaceDocumentCache.js';
+import {
   buildPaperTransparentCanvas,
   drawContourBleedFillPreview,
   buildBleedFilledExportCanvas,
@@ -229,8 +234,8 @@ export default function BleedAndContourStudio({
     setActivePdfPage(safePage);
     const page = await pdf.getPage(safePage);
     const vp1 = page.getViewport({ scale: 1.0 });
-    const wMm = vp1.width / MM_TO_PT;
-    const hMm = vp1.height / MM_TO_PT;
+    const wMm = Math.round((vp1.width / MM_TO_PT) * 100) / 100;
+    const hMm = Math.round((vp1.height / MM_TO_PT) * 100) / 100;
     setSizeMm({ w: wMm, h: hMm });
 
     // Render at true 300 DPI (300 / 72 = 4.1667x scale), safely capped at 4800px max dimension
@@ -564,21 +569,67 @@ export default function BleedAndContourStudio({
       onSharedFileChange(file);
     }
     setError(null);
+
+    // Fast path (0ms): restore 300 DPI page cache + vector extraction + contours from shared workspace cache
+    const cachedBleed = getCachedBleedStudioDoc(file);
+    if (cachedBleed) {
+      if (cachedBleed.sourceType === 'pdf' && cachedBleed.bytes && cachedBleed.pageCache instanceof Map) {
+        setSourceType('pdf');
+        pdfPageCacheRef.current = cachedBleed.pageCache;
+        pdfFileSigRef.current = cachedBleed.fileSig || '';
+        pdfBytesRef.current = cachedBleed.bytes;
+        setPageStates(cachedBleed.pageStates || {});
+        setHandoffWarning('');
+        const targetPage = Math.max(1, Number(cachedBleed.activePdfPage) || 1);
+        if (cachedBleed.pageCache.has(targetPage)) {
+          await renderPdfPageAt(cachedBleed.bytes, targetPage, cachedBleed.fileSig);
+          return;
+        }
+      } else if (cachedBleed.sourceType === 'image' && cachedBleed.canvas) {
+        setSourceType('image');
+        pdfPageCacheRef.current = new Map();
+        pdfFileSigRef.current = '';
+        pdfBytesRef.current = null;
+        setPageStates({});
+        setHandoffWarning('');
+        setVectorImportResult(null);
+        setForceRasterFallback(false);
+        setOffsetMm(0.5);
+        setImagePlacementsMm([]);
+        setTotalPdfPages(1);
+        setActivePdfPage(1);
+        setSizeMm(cachedBleed.sizeMm || { w: 100, h: 100 });
+        setActualDpi(cachedBleed.actualDpi || TARGET_PRINT_DPI);
+        setRenderedCanvas(cachedBleed.canvas);
+        return;
+      }
+    }
+
     setLoading(true);
     try {
       if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
         setSourceType('pdf');
-        const bytes = new Uint8Array(await file.arrayBuffer());
+        const bytes = await getCachedFileBytes(file);
         const fileSig = computeFileSignature(bytes, file.name);
-        pdfPageCacheRef.current.clear();
+        const sharedPageMap = new Map();
+        pdfPageCacheRef.current = sharedPageMap;
         pdfFileSigRef.current = fileSig;
         pdfBytesRef.current = bytes;
         setPageStates({});
         setHandoffWarning('');
         await renderPdfPageAt(bytes, 1, fileSig);
+        const firstEntry = sharedPageMap.get(1);
+        setCachedBleedStudioDoc(file, {
+          sourceType: 'pdf',
+          bytes,
+          fileSig,
+          activePdfPage: 1,
+          pageCache: sharedPageMap,
+          pageStates: firstEntry?.totalPages ? createInitialPageStates(firstEntry.totalPages, fileSig) : {},
+        });
       } else {
         setSourceType('image');
-        pdfPageCacheRef.current.clear();
+        pdfPageCacheRef.current = new Map();
         pdfFileSigRef.current = '';
         pdfBytesRef.current = null;
         setPageStates({});
@@ -599,13 +650,20 @@ export default function BleedAndContourStudio({
         // Default 300 DPI assumption for PNG/JPG -> mm (editable by user)
         const wMm = Math.round(((img.width / 300) * 25.4) * 10) / 10;
         const hMm = Math.round(((img.height / 300) * 25.4) * 10) / 10;
-        setSizeMm({ w: Math.max(10, wMm), h: Math.max(10, hMm) });
+        const resolvedSize = { w: Math.max(10, wMm), h: Math.max(10, hMm) };
+        setSizeMm(resolvedSize);
         setActualDpi(TARGET_PRINT_DPI);
         const c = document.createElement('canvas');
         c.width = img.width;
         c.height = img.height;
-        c.getContext('2d').drawImage(img, 0, 0);
+        c.getContext('2d', { willReadFrequently: true }).drawImage(img, 0, 0);
         setRenderedCanvas(c);
+        setCachedBleedStudioDoc(file, {
+          sourceType: 'image',
+          canvas: c,
+          sizeMm: resolvedSize,
+          actualDpi: TARGET_PRINT_DPI,
+        });
         URL.revokeObjectURL(url);
       }
     } catch (err) {
@@ -622,6 +680,16 @@ export default function BleedAndContourStudio({
       handleUpload(initialFile, false);
     }
   }, [initialFile]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Keep shared workspace Bleed cache in sync with active page & page readiness statuses
+  useEffect(() => {
+    if (!sourceFile || sourceType !== 'pdf') return;
+    const cachedBleed = getCachedBleedStudioDoc(sourceFile);
+    if (cachedBleed && cachedBleed.sourceType === 'pdf') {
+      cachedBleed.activePdfPage = activePdfPage;
+      cachedBleed.pageStates = pageStates;
+    }
+  }, [sourceFile, sourceType, activePdfPage, pageStates]);
 
   // Re-trace contours asynchronously with stale-run cancellation so UI never shows outdated results
   const traceSeqRef = useRef(0);
@@ -741,6 +809,7 @@ export default function BleedAndContourStudio({
         }
 
         // Vector First Pipeline for PDFs (Points A, B, C, E)
+        let vectorSkippedInnerOrnament = false;
         if (sourceType === 'pdf' && vectorImportResult && !forceRasterFallback) {
           const resolved = resolveVectorFirstContours(vectorImportResult, {
             offsetMm,
@@ -752,7 +821,81 @@ export default function BleedAndContourStudio({
           });
           if (runSeq !== traceSeqRef.current) return;
 
-          if (resolved.mode === 'VECTOR_ORIGINAL' || resolved.mode === 'VECTOR_TRANSFORMED') {
+          // Guard against PDFs without an explicit CutContour layer where inner vector ornaments
+          // (e.g. small circular cap artwork inside a raster/compound bottle label) cover only a tiny
+          // fraction (< 35%) of the actual ink area on the sheet.
+          let looksLikeInnerVectorOrnamentsOnly = false;
+          if (
+            (resolved.mode === 'VECTOR_ORIGINAL' || resolved.mode === 'VECTOR_TRANSFORMED') &&
+            vectorImportResult?.selectionMode !== 'EXPLICIT_CUT_LAYER' &&
+            Array.isArray(resolved.contoursMm) &&
+            resolved.contoursMm.length > 0 &&
+            renderedCanvas
+          ) {
+            try {
+              const ctx = renderedCanvas.getContext('2d', { willReadFrequently: true });
+              if (ctx && renderedCanvas.width > 16 && renderedCanvas.height > 16) {
+                const { width: cw, height: ch } = renderedCanvas;
+                const imgData = ctx.getImageData(0, 0, cw, ch).data;
+                const stride = Math.max(4, Math.floor(Math.min(cw, ch) / 160));
+                let inkSamples = 0;
+                let totalSamples = 0;
+                for (let py = 0; py < ch; py += stride) {
+                  for (let px = 0; px < cw; px += stride) {
+                    const i4 = (py * cw + px) * 4;
+                    totalSamples += 1;
+                    if (
+                      imgData[i4 + 3] > 20 &&
+                      (imgData[i4] < 242 || imgData[i4 + 1] < 242 || imgData[i4 + 2] < 242)
+                    ) {
+                      inkSamples += 1;
+                    }
+                  }
+                }
+                const sheetAreaMm2 = Math.max(1, sizeMm.w * sizeMm.h);
+                const estimatedInkAreaMm2 = totalSamples > 0 ? (inkSamples / totalSamples) * sheetAreaMm2 : 0;
+                const vectorAreaMm2 = resolved.contoursMm.reduce((acc, c) => {
+                  const pts = Array.isArray(c?.cutMm)
+                    ? c.cutMm
+                    : Array.isArray(c?.ptsMm)
+                      ? c.ptsMm
+                      : Array.isArray(c)
+                        ? c
+                        : null;
+                  if (pts && pts.length >= 2) {
+                    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+                    for (const pt of pts) {
+                      const px = Number(pt?.[0]);
+                      const py = Number(pt?.[1]);
+                      if (Number.isFinite(px) && Number.isFinite(py)) {
+                        if (px < minX) minX = px;
+                        if (px > maxX) maxX = px;
+                        if (py < minY) minY = py;
+                        if (py > maxY) maxY = py;
+                      }
+                    }
+                    if (maxX > minX && maxY > minY) {
+                      return acc + (maxX - minX) * (maxY - minY);
+                    }
+                  }
+                  const bw = Number(c?.bboxMm?.w ?? c?.widthMm ?? 0);
+                  const bh = Number(c?.bboxMm?.h ?? c?.heightMm ?? 0);
+                  return acc + Math.max(0, bw * bh);
+                }, 0);
+                if (estimatedInkAreaMm2 > 400 && vectorAreaMm2 > 0 && vectorAreaMm2 < estimatedInkAreaMm2 * 0.35) {
+                  looksLikeInnerVectorOrnamentsOnly = true;
+                  vectorSkippedInnerOrnament = true;
+                }
+              }
+            } catch {
+              // ignore sampling errors
+            }
+          }
+
+          if (
+            !looksLikeInnerVectorOrnamentsOnly &&
+            (resolved.mode === 'VECTOR_ORIGINAL' || resolved.mode === 'VECTOR_TRANSFORMED')
+          ) {
             setContoursMm(resolved.contoursMm);
             setContourProvenance({
               provenance: resolved.provenance,
@@ -869,9 +1012,11 @@ export default function BleedAndContourStudio({
 
         const isPdfFallback = sourceType === 'pdf';
         const fallbackReason = isPdfFallback
-          ? forceRasterFallback
-            ? (vectorImportResult?.reasons?.join(', ') || 'USER_CONFIRMED_RASTER_FALLBACK')
-            : (vectorImportResult?.reasons?.join(', ') || 'NO_VECTOR_CONTOURS')
+          ? vectorSkippedInnerOrnament
+            ? 'AUTO_RASTER_INNER_VECTOR_ORNAMENTS'
+            : forceRasterFallback
+              ? (vectorImportResult?.reasons?.join(', ') || 'USER_CONFIRMED_RASTER_FALLBACK')
+              : (vectorImportResult?.reasons?.join(', ') || 'NO_VECTOR_CONTOURS')
           : null;
         setContourProvenance({
           provenance: CONTOUR_PROVENANCE.RASTER_DERIVED,
@@ -1443,8 +1588,8 @@ export default function BleedAndContourStudio({
                 </span>
               );
             })()}
-            <span className="px-2 py-0.5 rounded bg-white border border-[#E2E8F0] text-[#17212F] font-semibold">
-              {sizeMm.w} × {sizeMm.h} mm
+            <span className="px-2 py-0.5 rounded bg-white border border-[#E2E8F0] text-[#17212F] font-semibold whitespace-nowrap">
+              {Number(sizeMm.w).toFixed(1)} × {Number(sizeMm.h).toFixed(1)} mm
             </span>
             {sourceType === 'pdf' && totalPdfPages > 1 && (
               <div className="flex items-center gap-1.5 bg-white border border-[#E2E8F0] rounded px-1.5 py-0.5">
@@ -1575,7 +1720,18 @@ export default function BleedAndContourStudio({
                 title={progressTitle}
                 subtitle={progressSubtitle}
                 percent={progressPercent}
-                onCancel={batchProgress ? () => { batchCancelRef.current = true; } : null}
+                onCancel={
+                  batchProgress
+                    ? () => {
+                        batchCancelRef.current = true;
+                      }
+                    : isTracing
+                      ? () => {
+                          traceSeqRef.current += 1;
+                          setIsTracing(false);
+                        }
+                      : null
+                }
               />
             );
           })()}
@@ -1829,7 +1985,7 @@ export default function BleedAndContourStudio({
             </div>
             {renderedCanvas && (
               <div className="text-[10.5px] font-mono text-[#64748B] mt-0.5">
-                {sizeMm.w} × {sizeMm.h} mm · {contoursMm.length} tem
+                {Number(sizeMm.w).toFixed(1)} × {Number(sizeMm.h).toFixed(1)} mm · {contoursMm.length} tem
               </div>
             )}
           </div>
@@ -2376,7 +2532,9 @@ export default function BleedAndContourStudio({
                   <input
                     type="number"
                     min="10"
-                    value={sizeMm.w}
+                    max="5000"
+                    step="0.1"
+                    value={Math.round(Number(sizeMm.w || 10) * 100) / 100}
                     onChange={(e) => setSizeMm((s) => ({ ...s, w: Math.max(10, parseFloat(e.target.value) || 10) }))}
                     className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono"
                   />
@@ -2386,7 +2544,9 @@ export default function BleedAndContourStudio({
                   <input
                     type="number"
                     min="10"
-                    value={sizeMm.h}
+                    max="5000"
+                    step="0.1"
+                    value={Math.round(Number(sizeMm.h || 10) * 100) / 100}
                     onChange={(e) => setSizeMm((s) => ({ ...s, h: Math.max(10, parseFloat(e.target.value) || 10) }))}
                     className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono"
                   />
@@ -2395,10 +2555,10 @@ export default function BleedAndContourStudio({
 
               {subMode === 'contour' ? (
                 <div className="flex flex-col gap-3 pt-2 border-t border-slate-100">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-800">Chỉnh đường bế (CutContour)</span>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-800 whitespace-nowrap">Chỉnh đường bế (CutContour)</span>
                     {renderedCanvas && (
-                      <span className="px-2 py-0.5 rounded-full bg-[#E6F4EF] text-[#146C53] text-[10px] font-bold">
+                      <span className="px-2 py-0.5 rounded-full bg-[#E6F4EF] text-[#087F5B] text-[10px] font-bold whitespace-nowrap shrink-0">
                         Đã nhận diện {contoursMm.length} tem
                       </span>
                     )}
@@ -2990,18 +3150,18 @@ export default function BleedAndContourStudio({
                   <span className="text-lg shrink-0">🔗</span>
                   <div className="min-w-0">
                     <div className="text-xs font-bold text-slate-600">Bình lồng ghép tự do</div>
-                    <div className="text-[11px] text-slate-400 truncate">Chưa hỗ trợ trong V1 · Không fallback Legacy</div>
+                    <div className="text-[11px] text-slate-400 truncate">Dùng "Bình bài Bế Tem" ở trên để giữ đường bế chính xác</div>
                   </div>
                 </div>
-                <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 text-[9px] font-extrabold shrink-0">
-                  V1 KHÓA
+                <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 text-[9px] font-extrabold whitespace-nowrap shrink-0">
+                  Sắp có
                 </span>
               </button>
 
               {!settingsOpen && (
                 <button
                   onClick={() => setSettingsOpen(true)}
-                  className="text-[11px] font-semibold text-slate-500 hover:text-[#146C53] text-center pt-0.5 cursor-pointer"
+                  className="text-[11px] font-semibold text-slate-500 hover:text-[#087F5B] text-center pt-0.5 cursor-pointer"
                 >
                   Quay lại chỉnh sửa bù xén
                 </button>

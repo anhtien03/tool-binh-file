@@ -21,6 +21,7 @@ import {
 } from '../engine/vdpEngine';
 import { useDragPan } from '../hooks/useDragPan';
 import { PkIcon, PkUploadDropzone } from './PrintKitUI';
+import { getCachedFileBytes } from '../engine/workspaceDocumentCache';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -320,9 +321,9 @@ export default function PrepressToolsStudio({
   const [vdpGutterMm, setVdpGutterMm] = useState(2);
   const [vdpRepeatParts, setVdpRepeatParts] = useState(1);
   const [vdpFields, setVdpFields] = useState([
-    { id: 'f1', type: 'text', col: 'HoTen', template: '', xMm: 18, yMm: 22, fontSizePt: 13, color: '#17212F', qrSizeMm: 18 },
-    { id: 'f2', type: 'text', col: 'MaThe', template: '', xMm: 18, yMm: 30, fontSizePt: 10, color: '#087F5B', qrSizeMm: 18 },
-    { id: 'f3', type: 'qr', col: 'LinkQR', template: '', xMm: 62, yMm: 14, fontSizePt: 11, color: '#17212F', qrSizeMm: 18 },
+    { id: 'f1', type: 'text', col: 'HoTen', template: '', xMm: 14, yMm: 18, fontSizePt: 13, color: '#17212F', qrSizeMm: 18 },
+    { id: 'f2', type: 'text', col: 'MaThe', template: '', xMm: 14, yMm: 28, fontSizePt: 10, color: '#087F5B', qrSizeMm: 18 },
+    { id: 'f3', type: 'qr', col: 'LinkQR', template: '', xMm: 78, yMm: 14, fontSizePt: 11, color: '#17212F', qrSizeMm: 18 },
   ]);
   const [activeVdpFieldId, setActiveVdpFieldId] = useState('f1');
 
@@ -411,7 +412,7 @@ export default function PrepressToolsStudio({
     setSourceFile(file);
     if (notifyParent && onSharedFileChange) onSharedFileChange(file);
     try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
+      const bytes = await getCachedFileBytes(file);
       setPdfBytes(bytes);
       const isLocal = window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost';
       const pdf = await pdfjsLib.getDocument({
@@ -1209,8 +1210,9 @@ export default function PrepressToolsStudio({
                 <div>
                   <h2 className="text-base font-bold text-[#17212F]">Bảng Dự Toán Giá Thành &amp; Báo Giá In</h2>
                   <p className="text-xs text-[#64748B]">
-                    Tự động đồng bộ từ kết quả bình bài ({itemsPerSheet} con/tờ · Khổ{' '}
-                    {imposeSheetDim ? `${imposeSheetDim.width}×${imposeSheetDim.height}mm` : '330×480mm'})
+                    {imposeSummary?.itemsPerSheet
+                      ? `Tự động đồng bộ từ kết quả bình bài (${itemsPerSheet} con/tờ · Khổ ${imposeSheetDim ? `${imposeSheetDim.width}×${imposeSheetDim.height}mm` : '330×480mm'})`
+                      : `Mẫu ước tính mặc định (${itemsPerSheet} con/tờ · Khổ ${imposeSheetDim ? `${imposeSheetDim.width}×${imposeSheetDim.height}mm` : '330×480mm'} — tự cập nhật khi bình bài)`}
                   </p>
                 </div>
                 <span className="px-2.5 py-1 rounded-md bg-[#DDF5EC] text-[#064E3B] text-xs font-mono font-bold">
@@ -1246,17 +1248,17 @@ export default function PrepressToolsStudio({
                 <div className="divide-y divide-[#E2E8F0]">
                   <div className="grid grid-cols-3 px-3.5 py-2">
                     <span>Tiền giấy in</span>
-                    <span className="text-right font-mono text-[#64748B]">{totalSheetsWithWaste} × {paperCostPerSheet.toLocaleString()}</span>
+                    <span className="text-right font-mono text-[#64748B]">{totalSheetsWithWaste.toLocaleString('vi-VN')} × {paperCostPerSheet.toLocaleString('vi-VN')}</span>
                     <span className="text-right font-mono font-semibold">{formatVnd(totalPaperCost)}</span>
                   </div>
                   <div className="grid grid-cols-3 px-3.5 py-2">
                     <span>Công in ({duplexSides} mặt)</span>
-                    <span className="text-right font-mono text-[#64748B]">{totalSheetsWithWaste * duplexSides} lượt × {printCostPerSide.toLocaleString()}</span>
+                    <span className="text-right font-mono text-[#64748B]">{(totalSheetsWithWaste * duplexSides).toLocaleString('vi-VN')} lượt × {printCostPerSide.toLocaleString('vi-VN')}</span>
                     <span className="text-right font-mono font-semibold">{formatVnd(totalPrintCost)}</span>
                   </div>
                   <div className="grid grid-cols-3 px-3.5 py-2">
                     <span>Cán màng ({laminationType === 'none' ? 'Không' : laminationType === 'matte' ? 'Mờ' : 'Bóng'})</span>
-                    <span className="text-right font-mono text-[#64748B]">{laminationType === 'none' ? '0' : `${totalSheetsWithWaste} × ${lamCostPerSheet.toLocaleString()}`}</span>
+                    <span className="text-right font-mono text-[#64748B]">{laminationType === 'none' ? '0' : `${totalSheetsWithWaste.toLocaleString('vi-VN')} × ${lamCostPerSheet.toLocaleString('vi-VN')}`}</span>
                     <span className="text-right font-mono font-semibold">{formatVnd(totalLamCost)}</span>
                   </div>
                   <div className="grid grid-cols-3 px-3.5 py-2">
@@ -1265,7 +1267,7 @@ export default function PrepressToolsStudio({
                     <span className="text-right font-mono font-semibold">{formatVnd(finishingCost)}</span>
                   </div>
                   <div className="grid grid-cols-3 px-3.5 py-2.5 bg-[#F8FAFC] font-bold text-sm">
-                    <span className="text-[#064E3B]">TỔNG GIÁ BÁN ({quoteQty.toLocaleString()} sp)</span>
+                    <span className="text-[#064E3B]">TỔNG GIÁ BÁN ({quoteQty.toLocaleString('vi-VN')} sp)</span>
                     <span className="text-right font-mono text-xs text-[#64748B] self-center">Lãi {profitPct}%</span>
                     <span className="text-right font-mono text-[#087F5B]">{formatVnd(sellPrice)}</span>
                   </div>
@@ -1382,7 +1384,7 @@ export default function PrepressToolsStudio({
                           borderLeft: '1.5px dashed #334155',
                         }}
                       >
-                        <span className="absolute top-1.5 left-1 px-1 py-0.5 rounded bg-slate-800/80 text-white text-[9px] font-mono leading-none whitespace-nowrap">
+                        <span className="absolute bottom-1.5 left-1 px-1.5 py-0.5 rounded bg-slate-800/85 text-white text-[9px] font-mono leading-none whitespace-nowrap">
                           Cấn dọc {numPerfPosMm}mm
                         </span>
                       </div>
@@ -1821,26 +1823,26 @@ export default function PrepressToolsStudio({
                 </label>
 
                 {numPerfEnabled && (
-                  <div className="grid grid-cols-2 gap-1.5">
+                  <div className="grid grid-cols-[1fr_92px] gap-1.5 items-center">
                     <select
                       value={numPerfAxis}
                       onChange={(e) => setNumPerfAxis(e.target.value)}
-                      className="bg-white border border-[#E2E8F0] rounded-md px-2 py-1 text-xs"
+                      className="min-w-0 bg-white border border-[#E2E8F0] rounded-md px-2 py-1 text-xs"
                     >
                       <option value="vertical">Cấn dọc (Từ trái)</option>
                       <option value="horizontal">Cấn ngang (Từ trên)</option>
                     </select>
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-1 shrink-0">
                       <input
                         type="number"
                         min="0"
                         step="0.5"
                         value={numPerfPosMm}
                         onChange={(e) => setNumPerfPosMm(parseFloat(e.target.value) || 0)}
-                        className="w-full bg-white border border-[#E2E8F0] rounded-md px-2 py-1 font-mono text-xs"
+                        className="w-full min-w-0 bg-white border border-[#E2E8F0] rounded-md px-1.5 py-1 font-mono text-xs"
                         title="Vị trí đường cấn (mm)"
                       />
-                      <span className="text-[10px] text-[#64748B] font-mono">mm</span>
+                      <span className="text-[10px] text-[#64748B] font-mono whitespace-nowrap shrink-0">mm</span>
                     </div>
                   </div>
                 )}
@@ -2012,15 +2014,15 @@ export default function PrepressToolsStudio({
             </div>
 
             <div className="flex items-center justify-between pt-1">
-              <span className="text-xs font-bold text-[#17212F]">Các trường đặt lên mẫu</span>
-              <div className="flex gap-1">
+              <span className="text-xs font-bold text-[#17212F] whitespace-nowrap truncate min-w-0">Trường dữ liệu</span>
+              <div className="flex items-center gap-1 shrink-0">
                 <button
                   onClick={() => {
                     const id = `f-${Date.now()}`;
                     setVdpFields((p) => [...p, { id, type: 'text', col: parsedVdp.headers[0] || '', template: '', xMm: 20, yMm: 20, fontSizePt: 11, color: '#17212F', qrSizeMm: 16 }]);
                     setActiveVdpFieldId(id);
                   }}
-                  className="px-2 py-1 rounded bg-[#DDF5EC] text-[#064E3B] text-[10px] font-bold cursor-pointer"
+                  className="px-2 py-1 rounded bg-[#DDF5EC] text-[#064E3B] text-[10px] font-bold whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   + Chữ
                 </button>
@@ -2030,7 +2032,7 @@ export default function PrepressToolsStudio({
                     setVdpFields((p) => [...p, { id, type: 'qr', col: parsedVdp.headers[parsedVdp.headers.length - 1] || '', template: '', xMm: 50, yMm: 15, fontSizePt: 11, color: '#17212F', qrSizeMm: 16 }]);
                     setActiveVdpFieldId(id);
                   }}
-                  className="px-2 py-1 rounded bg-[#F3F5F7] border border-[#E2E8F0] text-[#17212F] text-[10px] font-bold cursor-pointer"
+                  className="px-2 py-1 rounded bg-[#F3F5F7] border border-[#E2E8F0] text-[#17212F] text-[10px] font-bold whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   + QR
                 </button>
@@ -2055,7 +2057,7 @@ export default function PrepressToolsStudio({
                     ]);
                     setActiveVdpFieldId(id);
                   }}
-                  className="px-2 py-1 rounded bg-[#17212F] text-white text-[10px] font-bold cursor-pointer"
+                  className="px-2 py-1 rounded bg-[#17212F] text-white text-[10px] font-bold whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   + Barcode
                 </button>
@@ -2099,14 +2101,29 @@ export default function PrepressToolsStudio({
                     {active && (
                       <>
                         <div className="grid grid-cols-3 gap-1.5 text-[11px] font-mono">
-                          <input type="number" value={f.xMm} onChange={(e) => setVdpFields((p) => p.map((x) => (x.id === f.id ? { ...x, xMm: parseFloat(e.target.value) || 0 } : x)))} className="border border-[#E2E8F0] rounded px-1.5 py-0.5 bg-white" title="X mm" />
-                          <input type="number" value={f.yMm} onChange={(e) => setVdpFields((p) => p.map((x) => (x.id === f.id ? { ...x, yMm: parseFloat(e.target.value) || 0 } : x)))} className="border border-[#E2E8F0] rounded px-1.5 py-0.5 bg-white" title="Y mm" />
+                          <label className="flex flex-col gap-0.5">
+                            <span className="text-[9px] font-sans text-[#64748B]">X (mm)</span>
+                            <input type="number" step="0.5" value={f.xMm} onChange={(e) => setVdpFields((p) => p.map((x) => (x.id === f.id ? { ...x, xMm: parseFloat(e.target.value) || 0 } : x)))} className="w-full border border-[#E2E8F0] rounded px-1.5 py-0.5 bg-white" title="X mm" />
+                          </label>
+                          <label className="flex flex-col gap-0.5">
+                            <span className="text-[9px] font-sans text-[#64748B]">Y (mm)</span>
+                            <input type="number" step="0.5" value={f.yMm} onChange={(e) => setVdpFields((p) => p.map((x) => (x.id === f.id ? { ...x, yMm: parseFloat(e.target.value) || 0 } : x)))} className="w-full border border-[#E2E8F0] rounded px-1.5 py-0.5 bg-white" title="Y mm" />
+                          </label>
                           {f.type === 'qr' ? (
-                            <input type="number" min="6" value={f.qrSizeMm} onChange={(e) => setVdpFields((p) => p.map((x) => (x.id === f.id ? { ...x, qrSizeMm: parseFloat(e.target.value) || 12 } : x)))} className="border border-[#E2E8F0] rounded px-1.5 py-0.5 bg-white" title="Cỡ QR mm" />
+                            <label className="flex flex-col gap-0.5">
+                              <span className="text-[9px] font-sans text-[#64748B]">Cỡ QR (mm)</span>
+                              <input type="number" min="6" step="0.5" value={f.qrSizeMm} onChange={(e) => setVdpFields((p) => p.map((x) => (x.id === f.id ? { ...x, qrSizeMm: parseFloat(e.target.value) || 12 } : x)))} className="w-full border border-[#E2E8F0] rounded px-1.5 py-0.5 bg-white" title="Cỡ QR mm" />
+                            </label>
                           ) : f.type === 'barcode' ? (
-                            <input type="number" min="12" value={f.barWidthMm || 38} onChange={(e) => setVdpFields((p) => p.map((x) => (x.id === f.id ? { ...x, barWidthMm: parseFloat(e.target.value) || 38 } : x)))} className="border border-[#E2E8F0] rounded px-1.5 py-0.5 bg-white" title="Rộng mã mm" />
+                            <label className="flex flex-col gap-0.5">
+                              <span className="text-[9px] font-sans text-[#64748B]">Rộng (mm)</span>
+                              <input type="number" min="12" step="0.5" value={f.barWidthMm || 38} onChange={(e) => setVdpFields((p) => p.map((x) => (x.id === f.id ? { ...x, barWidthMm: parseFloat(e.target.value) || 38 } : x)))} className="w-full border border-[#E2E8F0] rounded px-1.5 py-0.5 bg-white" title="Rộng mã mm" />
+                            </label>
                           ) : (
-                            <input type="number" min="5" value={f.fontSizePt} onChange={(e) => setVdpFields((p) => p.map((x) => (x.id === f.id ? { ...x, fontSizePt: parseFloat(e.target.value) || 10 } : x)))} className="border border-[#E2E8F0] rounded px-1.5 py-0.5 bg-white" title="Cỡ chữ pt" />
+                            <label className="flex flex-col gap-0.5">
+                              <span className="text-[9px] font-sans text-[#64748B]">Cỡ chữ (pt)</span>
+                              <input type="number" min="5" step="0.5" value={f.fontSizePt} onChange={(e) => setVdpFields((p) => p.map((x) => (x.id === f.id ? { ...x, fontSizePt: parseFloat(e.target.value) || 10 } : x)))} className="w-full border border-[#E2E8F0] rounded px-1.5 py-0.5 bg-white" title="Cỡ chữ pt" />
+                            </label>
                           )}
                         </div>
                         <div className="flex flex-col gap-0.5">
@@ -2328,7 +2345,7 @@ export default function PrepressToolsStudio({
             <div className="mt-auto pt-3 border-t border-[#E2E8F0]">
               <button
                 onClick={() => {
-                  const msg = `BÁO GIÁ IN ẤN (PrintKit)\n- Số lượng: ${quoteQty.toLocaleString()} sp (${itemsPerSheet} con/tờ)\n- Tổng tiền: ${formatVnd(sellPrice)} (${formatVnd(unitSellPrice)}/sp)`;
+                  const msg = `BÁO GIÁ IN ẤN (PrintKit)\n- Số lượng: ${quoteQty.toLocaleString('vi-VN')} sp (${itemsPerSheet} con/tờ)\n- Tổng tiền: ${formatVnd(sellPrice)} (${formatVnd(unitSellPrice)}/sp)`;
                   navigator.clipboard?.writeText(msg);
                   setCopiedQuote(true);
                   setTimeout(() => setCopiedQuote(false), 2000);

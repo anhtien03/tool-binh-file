@@ -51,6 +51,7 @@ import {
 import { computeParametricMarkLayout, SAFE_ZONE_CORNER_STYLES } from './parametricMarkGeometry.js';
 import {
   runTrueShapeInterlockAsync,
+  runHoneycombPackAsync,
   createComputeAbortError,
   isComputeAbortError,
 } from './workerComputeClient.js';
@@ -86,13 +87,6 @@ export function checkV1StickerConfigCompatibility(config = {}) {
   const unsupportedReasons = [];
   const warnings = [];
 
-  const layout = config.stickerLayout || 'optimal';
-  if (layout === 'honeycomb') {
-    unsupportedReasons.push(
-      'Kiểu xếp "Tổ ong (Honeycomb)" chưa được hỗ trợ trong PrintKit V1/H.2. Hãy chọn "Xếp tối ưu (Lưới)" hoặc "Lưới cơ bản".'
-    );
-  }
-
   if (config.clusterSplit && config.clusterSplit !== 'none') {
     unsupportedReasons.push(
       `Tính năng chia cụm "${config.clusterSplit}" chưa được hỗ trợ trong PrintKit V1/H.2. Hãy đặt về "Không chia cụm".`
@@ -109,6 +103,29 @@ export function checkV1StickerConfigCompatibility(config = {}) {
     unsupportedReasons.push(
       `V1 đang bảo toàn đường bế gốc (pdfContour), không hỗ trợ ép đổi hình sang "${config.stickerShape}" tại tab Bình Tem.`
     );
+  }
+
+  const isCustom2DaoLayout =
+    config.stickerLayout === 'honeycomb' || config.stickerLayout === 'nesting';
+  if (
+    isCustom2DaoLayout &&
+    (Boolean(config.singleCut1Dao) || Boolean(config.straightGridCutlines1Dao))
+  ) {
+    warnings.push(
+      'Cảnh báo xưởng: Đã tự động vô hiệu hóa Bế 1 dao kẻ lưới thẳng — Xếp Tổ ong / Lồng khớp chỉ xuất đường bế cong rời từng con (2 dao).'
+    );
+  }
+  if (
+    isCustom2DaoLayout &&
+    (config.gutterX !== undefined || config.gutterY !== undefined)
+  ) {
+    const gx = Math.max(0, Number(config.gutterX ?? config.gutterY) || 0);
+    const gy = Math.max(0, Number(config.gutterY ?? config.gutterX) || 0);
+    if (Math.min(gx, gy) < 2.0 - 1e-6) {
+      warnings.push(
+        'Cảnh báo xưởng: Xếp Tổ ong / Lồng khớp là bế rời từng con (2 dao), khuyến nghị khe hở dao ≥ 2 mm để dễ lột đề-xê.'
+      );
+    }
   }
 
   const pontType = config.pontType || 'graphtec';
@@ -521,6 +538,8 @@ export function buildPreviewPlanFromH2Batch(
     spareStickers = 0,
     marginsMm = null,
     fillSpareSlots = false,
+    stickerLayout = 'optimal',
+    cutGapMm = null,
   } = {}
 ) {
   const imp = batchPlan.impositionPlan;
@@ -708,6 +727,7 @@ export function buildPreviewPlanFromH2Batch(
       quietZoneRectsMm,
       v1TrimMarks,
       paperGuides,
+      straightGridCutlines: null,
       stickerCutPaths,
       stickerBleedPaths,
       stickerPontMarks: pontMarks,
@@ -862,6 +882,20 @@ export function buildPreviewPlanFromH2Batch(
       level: 'warn',
       title: 'Lề tờ in sát mép / sát vùng boong bế',
       detail: `Khoảng cách tối thiểu tới mép giấy là ${Number.isFinite(minEdgeClearanceMm) ? minEdgeClearanceMm.toFixed(1) : '0.0'}mm. Nên giữ lề ≥10mm khi có boong để máy bế đọc ổn định.`,
+    });
+  }
+
+  if (
+    (stickerLayout === 'honeycomb' || stickerLayout === 'nesting') &&
+    Number.isFinite(Number(cutGapMm)) &&
+    Number(cutGapMm) < 2.0 - 1e-6
+  ) {
+    jobChecks.push({
+      id: 'low_2dao_cut_gap',
+      level: 'warn',
+      title: `Khe hở bế 2 dao hẹp (${Number(cutGapMm).toFixed(1)}mm < 2.0mm)`,
+      detail:
+        'Cảnh báo xưởng: Xếp Tổ ong / Lồng khớp là bế rời từng con (2 dao), khuyến nghị khe hở dao ≥ 2 mm để dễ lột đề-xê.',
     });
   }
 
@@ -1043,7 +1077,11 @@ function chooseGridOrientation({ cellW, cellH, safeW, safeH, cutGapXMm, cutGapYM
     allowRotationMode === ROTATION_MODES.ROT_90 ||
     allowRotationMode === ROTATION_MODES.ROT_90_180;
 
-  if (allowRot90 && (stickerLayout === 'optimal' || stickerLayout === 'nesting') && Math.abs(cellW - cellH) > 0.05) {
+  if (
+    allowRot90 &&
+    (stickerLayout === 'optimal' || stickerLayout === 'nesting' || stickerLayout === 'honeycomb') &&
+    Math.abs(cellW - cellH) > 0.05
+  ) {
     const fits90 = cellH <= safeW + 1e-6 && cellW <= safeH + 1e-6;
     const cols90 = fits90 ? Math.max(1, Math.floor((safeW + cutGapXMm + 1e-6) / Math.max(0.1, cellH + cutGapXMm))) : 0;
     const rows90 = fits90 ? Math.max(1, Math.floor((safeH + cutGapYMm + 1e-6) / Math.max(0.1, cellW + cutGapYMm))) : 0;
@@ -1096,6 +1134,100 @@ function buildGridSpecForSheet({ rows, columns, effW, effH, cutGapXMm, cutGapYMm
     gridSpec.originYmm = Math.max(marginsMm.top, Math.floor(rawBottomOrigin * 1000) / 1000);
   }
   return gridSpec;
+}
+
+function buildSingleSkuCustomLayoutTemplates({
+  templatePrefix,
+  allPlacements,
+  baseJob,
+  sheetWidthMm,
+  sheetHeightMm,
+  marginsMm,
+  cutGapMm,
+  stickerUnit,
+  safeRunCount,
+  rawPageRun,
+  rawPageQty,
+  exactNoSpare,
+}) {
+  const fullSheetCap = allPlacements.length;
+  const requestedQty =
+    Number.isFinite(Number(rawPageQty)) && Number(rawPageQty) >= 1
+      ? Math.round(Number(rawPageQty))
+      : 0;
+
+  const blueprintSlices = [];
+  if (stickerUnit === 'sheet') {
+    let neededRuns = safeRunCount;
+    if (Number.isFinite(Number(rawPageRun)) && Number(rawPageRun) >= 1) {
+      neededRuns = Math.max(1, Math.round(Number(rawPageRun)));
+    } else if (requestedQty > 0) {
+      neededRuns = Math.max(1, requestedQty);
+    }
+    blueprintSlices.push({ count: fullSheetCap, runCount: neededRuns });
+  } else if (requestedQty > 0) {
+    if (exactNoSpare) {
+      const fullRuns = Math.floor(requestedQty / fullSheetCap);
+      const remQty = requestedQty % fullSheetCap;
+      if (fullRuns >= 1) {
+        blueprintSlices.push({ count: fullSheetCap, runCount: fullRuns });
+      }
+      if (remQty >= 1) {
+        blueprintSlices.push({ count: remQty, runCount: 1 });
+      }
+    } else {
+      const neededRuns = Math.max(1, Math.ceil(requestedQty / fullSheetCap));
+      blueprintSlices.push({ count: fullSheetCap, runCount: neededRuns });
+    }
+  } else {
+    const neededRuns =
+      Number.isFinite(Number(rawPageRun)) && Number(rawPageRun) >= 1
+        ? Math.max(1, Math.round(Number(rawPageRun)))
+        : safeRunCount;
+    blueprintSlices.push({ count: fullSheetCap, runCount: neededRuns });
+  }
+
+  const ledgerQty = blueprintSlices.reduce((sum, s) => sum + s.count * s.runCount, 0);
+  const adjustedJob =
+    baseJob.order.quantity === ledgerQty
+      ? baseJob
+      : updateStickerJobOrder(baseJob, { quantity: ledgerQty });
+
+  const orderedPlacements = blueprintSlices.some((s) => s.count < fullSheetCap)
+    ? [...allPlacements].sort((a, b) =>
+        Math.abs(a.yMm - b.yMm) > 0.25 ? a.yMm - b.yMm : a.xMm - b.xMm
+      )
+    : allPlacements;
+
+  const templates = blueprintSlices.map((slice, idx) => {
+    const explicitPlacements = orderedPlacements
+      .slice(0, slice.count)
+      .map((p) => ({ ...p, jobId: adjustedJob.jobId }));
+    return {
+      templateId: `${templatePrefix}-${idx + 1}`,
+      sheetWidthMm,
+      sheetHeightMm,
+      marginsMm,
+      runCount: slice.runCount,
+      gridSpec: {
+        rows: slice.count,
+        columns: 1,
+        cutGapMm,
+        explicitPlacements,
+        skipRectSafeCheck: true,
+      },
+      items: [{ jobId: adjustedJob.jobId, copiesPerRun: slice.count }],
+    };
+  });
+
+  const primarySheetCount = blueprintSlices[0]?.count || fullSheetCap;
+  return {
+    adjustedJob,
+    templates,
+    ledgerQty,
+    primarySheetCount,
+    fullSheetCap,
+  };
 }
 
 function computeSourceBatchKey(payloadPages, baseName) {
@@ -1221,7 +1353,10 @@ export async function buildV1StickerTabPlan({
     (stickerLayout === 'simple' ? ROTATION_MODES.NONE : ROTATION_MODES.ROT_90_180);
   const smartClusterMode = config.smartClusterMode || CLUSTER_MODES.NONE;
   const selectedImpositionOptionId = config.selectedImpositionOptionId || null;
-  const resolvedFillSpareSlots = Boolean(fillSpareSlots ?? config?.fillSpareSlots ?? false);
+  const rawFillSpareParam = fillSpareSlots ?? config?.fillSpareSlots;
+  const resolvedFillSpareSlots = Boolean(rawFillSpareParam ?? false);
+  const exactCustomNoSpare =
+    rawFillSpareParam === false || (!resolvedFillSpareSlots && !autoFillSheet);
   const resolvedSpareStrategy = spareStrategy || config?.spareStrategy || SPARE_STRATEGIES.BALANCED;
   const orderIdByPage = config.orderIdByPage || null;
   const stickerTrimMarks = config.stickerTrimMarks || 'none';
@@ -1264,7 +1399,8 @@ export async function buildV1StickerTabPlan({
     `rotm=${allowRotationMode}`,
     `scm=${smartClusterMode}`,
     `opt=${selectedImpositionOptionId || ''}`,
-    `fsp=${resolvedFillSpareSlots ? 1 : 0}:${resolvedSpareStrategy}`,
+    `fsp=${resolvedFillSpareSlots ? 1 : 0}:${exactCustomNoSpare ? 'exact' : 'fill'}:${resolvedSpareStrategy}`,
+    `d1=${config?.singleCut1Dao ? 1 : 0}:${config?.straightGridCutlines1Dao ? 1 : 0}`,
     `tm=${stickerTrimMarks}`,
     `pg=${showPaperGuides ? 1 : 0}`,
     `slug=${showSlugLine ? 1 : 0}:${customSlugText}`,
@@ -1427,6 +1563,7 @@ export async function buildV1StickerTabPlan({
     pageEntries.length === 1 && !pageEntries[0].isMultiDistinct && pageEntries[0].pageJobs.length === 1;
   const extraAdapterWarnings = [];
   let trueShapeInterlockMeta = null;
+  let honeycombMeta = null;
   let effectiveBleedPolicy = bleedPolicy;
   let effectiveBleedOverlapConfirmed = bleedOverlapConfirmed;
   let effectiveBleedOverlapJustification = bleedOverlapJustification;
@@ -1436,8 +1573,24 @@ export async function buildV1StickerTabPlan({
       'Chế độ Lồng khớp hình thật (True-Shape Interlock) tối ưu cho mẫu đơn (1 SKU); lô nhiều mẫu đang tự động dùng lưới cụm thông minh để đảm bảo an toàn bế.'
     );
   }
+  if (stickerLayout === 'honeycomb' && !isSingleSkuJobSet) {
+    extraAdapterWarnings.push(
+      'Chế độ Xếp Tổ Ong (Honeycomb) tối ưu cho mẫu đơn (1 SKU); lô nhiều mẫu đang tự động dùng lưới cụm thông minh để đảm bảo an toàn bế.'
+    );
+  }
+
+  if (
+    (stickerLayout === 'honeycomb' || stickerLayout === 'nesting') &&
+    cutGapMm < 2.0 - 1e-6 &&
+    !compat.warnings.some((w) => w.includes('khuyến nghị khe hở dao ≥ 2 mm'))
+  ) {
+    extraAdapterWarnings.push(
+      'Cảnh báo xưởng: Xếp Tổ ong / Lồng khớp là bế rời từng con (2 dao), khuyến nghị khe hở dao ≥ 2 mm để dễ lột đề-xê.'
+    );
+  }
 
   let handledByTrueShapeInterlock = false;
+  let handledByHoneycomb = false;
   if (stickerLayout === 'nesting' && isSingleSkuJobSet) {
     const entry0 = pageEntries[0];
     const baseJob0 = entry0.pageJobs[0];
@@ -1510,66 +1663,34 @@ export async function buildV1StickerTabPlan({
     }
 
     if (interlockRes && interlockRes.count >= 1) {
-      const rawPageRun = runCountByPage?.[entry0.pageNum];
-      const rawPageQty = quantityByPage?.[entry0.pageNum];
-      const requestedQty =
-        Number.isFinite(Number(rawPageQty)) && Number(rawPageQty) >= 1 ? Math.round(Number(rawPageQty)) : 0;
-
-      let placedCount = interlockRes.count;
-      let neededRuns = safeRunCount;
-      if (stickerUnit === 'sheet') {
-        if (Number.isFinite(Number(rawPageRun)) && Number(rawPageRun) >= 1) {
-          neededRuns = Math.max(1, Math.round(Number(rawPageRun)));
-        } else if (requestedQty > 0) {
-          neededRuns = Math.max(1, requestedQty);
-        }
-      } else if (requestedQty > 0) {
-        if (!autoFillSheet && !resolvedFillSpareSlots && requestedQty < interlockRes.count) {
-          placedCount = requestedQty;
-          neededRuns = 1;
-        } else {
-          placedCount = interlockRes.count;
-          neededRuns = Math.max(1, Math.ceil(requestedQty / interlockRes.count));
-        }
-      } else if (Number.isFinite(Number(rawPageRun)) && Number(rawPageRun) >= 1) {
-        placedCount = interlockRes.count;
-        neededRuns = Math.max(1, Math.round(Number(rawPageRun)));
-      }
-
-      const ledgerQty = placedCount * neededRuns;
-      const job0 =
-        baseJob0.order.quantity === ledgerQty ? baseJob0 : updateStickerJobOrder(baseJob0, { quantity: ledgerQty });
-      allJobs.push(job0);
-      allAssets.push(...entry0.assets);
-
-      const activeExplicitPlacements = interlockRes.placements
-        .slice(0, placedCount)
-        .map((p) => ({ ...p, jobId: job0.jobId }));
-
-      sheetTemplates.push({
-        templateId: 'TPL-INTERLOCK-1',
+      const builtInterlock = buildSingleSkuCustomLayoutTemplates({
+        templatePrefix: 'TPL-INTERLOCK',
+        allPlacements: interlockRes.placements,
+        baseJob: baseJob0,
         sheetWidthMm,
         sheetHeightMm,
         marginsMm,
-        runCount: neededRuns,
-        gridSpec: {
-          rows: placedCount,
-          columns: 1,
-          cutGapMm,
-          explicitPlacements: activeExplicitPlacements,
-          skipRectSafeCheck: true,
-        },
-        items: [{ jobId: job0.jobId, copiesPerRun: placedCount }],
+        cutGapMm,
+        stickerUnit,
+        safeRunCount,
+        rawPageRun: runCountByPage?.[entry0.pageNum],
+        rawPageQty: quantityByPage?.[entry0.pageNum],
+        exactNoSpare: exactCustomNoSpare,
       });
+
+      allJobs.push(builtInterlock.adjustedJob);
+      allAssets.push(...entry0.assets);
+      sheetTemplates.push(...builtInterlock.templates);
 
       if (interlockRes.requiresBleedOverlap) {
         effectiveBleedPolicy = 'allow_overlap';
         effectiveBleedOverlapConfirmed = true;
         effectiveBleedOverlapJustification =
           effectiveBleedOverlapJustification ||
-          'Cùng mẫu tem lồng khớp True-Shape: khe dao >= 2mm, chỉ giao nhẹ vành Bleed cùng màu';
+          'Cùng mẫu tem lồng khớp True-Shape: khe dao an toàn, chỉ giao nhẹ vành Bleed cùng màu';
       }
 
+      const placedCount = builtInterlock.primarySheetCount;
       const baselineGridCount = Number(interlockRes.baselineGridCount) || 0;
       const gainCount =
         placedCount === interlockRes.count
@@ -1585,6 +1706,8 @@ export async function buildV1StickerTabPlan({
       trueShapeInterlockMeta = {
         active: true,
         count: placedCount,
+        fullSheetCapacity: builtInterlock.fullSheetCap,
+        totalProduced: builtInterlock.ledgerQty,
         baselineGridCount,
         gainCount,
         gainPercent,
@@ -1597,14 +1720,147 @@ export async function buildV1StickerTabPlan({
     }
   }
 
+  if (stickerLayout === 'honeycomb' && isSingleSkuJobSet) {
+    const entry0 = pageEntries[0];
+    const baseJob0 = entry0.pageJobs[0];
+    const hasMarksActive = profile.markMode !== 'none' && pontType !== 'none';
+    const hcMachineProf = getMachineProfile(machineProfileId) || inferMachineProfileFromPontType(pontType);
+    const hcQuietZoneMm = Math.max(4, Number(hcMachineProf?.quietZoneMm) || 4);
+    const hcQuietZoneRectsMm = hasMarksActive
+      ? getMarkQuietZoneRectsMm({
+          sheetWidthMm,
+          sheetHeightMm,
+          markInsetMm: profile.markInsetMm || 10,
+          markSizeMm: profile.markSizeMm || 5,
+          quietZoneMm: hcQuietZoneMm,
+        })
+      : [];
+
+    let resolvedSafePolygonMm =
+      Array.isArray(config.safePolygonMm) && config.safePolygonMm.length >= 3 ? config.safePolygonMm : null;
+    if (!resolvedSafePolygonMm && hasMarksActive) {
+      const isGraphtecT2 = machineProfileId === 'graphtec_arms_t2' || pontType === 'graphtecType2';
+      const defaultCornerStyle = isGraphtecT2
+        ? SAFE_ZONE_CORNER_STYLES.CHAMFER_45
+        : SAFE_ZONE_CORNER_STYLES.NOTCH_90;
+      const paramLayout = computeParametricMarkLayout({
+        sheetWidthMm,
+        sheetHeightMm,
+        profileId:
+          machineProfileId ||
+          (isGraphtecT2 ? 'graphtec_arms_t2' : pontType === 'graphtec' ? 'sheet_l_inward' : 'cn_circle'),
+        pontType,
+        markInsetMm: profile.markInsetMm || 10,
+        markSizeMm: profile.markSizeMm || 5,
+        strokeMm: resolvedMarkStrokeMm || 0.4,
+        quietZoneMm: hcQuietZoneMm,
+        cornerStyle: config.cornerStyle || defaultCornerStyle,
+        orientationDotsCount: resolvedOrientationDotsCount,
+        orientationDotStyle: resolvedOrientationDotStyle,
+      });
+      resolvedSafePolygonMm = paramLayout.safePolygonMm;
+    }
+
+    const rawHoneycombMarginsMm = {
+      top: Math.max(0, Number(config.marginTop ?? 6)),
+      right: Math.max(0, Number(config.marginRight ?? 6)),
+      bottom: Math.max(0, Number(config.marginBottom ?? 6)),
+      left: Math.max(0, Number(config.marginLeft ?? 6)),
+    };
+
+    const hcRes = await runHoneycombPackAsync(
+      {
+        contourMm: baseJob0.productionGeometry.cutTargetMm,
+        bleedContourMm: baseJob0.productionGeometry.bleedTargetMm,
+        targetSizeMm: baseJob0.order.targetSizeMm,
+        sheetWidthMm,
+        sheetHeightMm,
+        cutGapMm,
+        bleedOutsetMm: entry0.effectiveBleedMm,
+        safePolygonMm: resolvedSafePolygonMm,
+        marginsMm: rawHoneycombMarginsMm,
+        quietZoneRectsMm: hcQuietZoneRectsMm,
+        allowSameJobBleedOverlap: true,
+      },
+      {
+        signal: abortSignal,
+        onProgress: onComputeProgress,
+        ...(customWorkerFactory ? { workerFactory: customWorkerFactory } : {}),
+      }
+    );
+
+    if (abortSignal?.aborted) {
+      throw createComputeAbortError();
+    }
+
+    if (hcRes && hcRes.count >= 1) {
+      const builtHoneycomb = buildSingleSkuCustomLayoutTemplates({
+        templatePrefix: 'TPL-HONEYCOMB',
+        allPlacements: hcRes.placements,
+        baseJob: baseJob0,
+        sheetWidthMm,
+        sheetHeightMm,
+        marginsMm,
+        cutGapMm,
+        stickerUnit,
+        safeRunCount,
+        rawPageRun: runCountByPage?.[entry0.pageNum],
+        rawPageQty: quantityByPage?.[entry0.pageNum],
+        exactNoSpare: exactCustomNoSpare,
+      });
+
+      allJobs.push(builtHoneycomb.adjustedJob);
+      allAssets.push(...entry0.assets);
+      sheetTemplates.push(...builtHoneycomb.templates);
+
+      if (hcRes.requiresBleedOverlap) {
+        effectiveBleedPolicy = 'allow_overlap';
+        effectiveBleedOverlapConfirmed = true;
+        effectiveBleedOverlapJustification =
+          effectiveBleedOverlapJustification ||
+          'Cùng mẫu tem xếp Tổ Ong (Honeycomb): khe dao an toàn, chỉ giao nhẹ vành Bleed cùng màu';
+      }
+
+      const placedCount = builtHoneycomb.primarySheetCount;
+      const baselineGridCount = Number(hcRes.baselineGridCount) || 0;
+      const gainCount =
+        placedCount === hcRes.count
+          ? Number(hcRes.gainCount) || Math.max(0, placedCount - baselineGridCount)
+          : Math.max(0, placedCount - baselineGridCount);
+      const gainPercent =
+        placedCount === hcRes.count && Number.isFinite(Number(hcRes.gainPercent))
+          ? Number(hcRes.gainPercent)
+          : baselineGridCount > 0
+          ? Math.round((gainCount / baselineGridCount) * 1000) / 10
+          : 0;
+
+      honeycombMeta = {
+        active: true,
+        count: placedCount,
+        fullSheetCapacity: builtHoneycomb.fullSheetCap,
+        totalProduced: builtHoneycomb.ledgerQty,
+        baselineGridCount,
+        gainCount,
+        gainPercent,
+        rowPitchMm: Number.isFinite(Number(hcRes.rowPitchMm)) ? Number(hcRes.rowPitchMm) : 0,
+        colPitchMm: Number.isFinite(Number(hcRes.colPitchMm)) ? Number(hcRes.colPitchMm) : 0,
+        minCurveClearanceMm: Number.isFinite(Number(hcRes.minCurveClearanceMm))
+          ? Number(hcRes.minCurveClearanceMm)
+          : cutGapMm,
+      };
+      handledByHoneycomb = true;
+    }
+  }
+
   const useSmartBlueprintPath =
     !handledByTrueShapeInterlock &&
+    !handledByHoneycomb &&
     Boolean(activeSmartOption) &&
     stickerUnit === 'single' &&
     pageEntries.every((e) => !e.isMultiDistinct && e.pageJobs.length === 1) &&
     (Boolean(selectedImpositionOptionId) ||
       collation === 'mixed' ||
-      (stickerLayout === 'nesting' && pageEntries.length > 1) ||
+      ((stickerLayout === 'nesting' || stickerLayout === 'honeycomb') && pageEntries.length > 1) ||
       smartClusterMode !== CLUSTER_MODES.NONE ||
       allowRotationMode === ROTATION_MODES.ROT_180);
 
@@ -1618,14 +1874,15 @@ export async function buildV1StickerTabPlan({
 
   const canPackMultiSkuNup =
     !handledByTrueShapeInterlock &&
+    !handledByHoneycomb &&
     !useSmartBlueprintPath &&
     collation === 'sequential' &&
     stickerUnit === 'single' &&
     pageEntries.length > 1 &&
     pageEntries.every((e) => !e.isMultiDistinct && e.pageJobs.length === 1);
 
-  if (handledByTrueShapeInterlock) {
-    // sheetTemplates, allJobs, and allAssets already populated by True-Shape Interlock solver
+  if (handledByTrueShapeInterlock || handledByHoneycomb) {
+    // sheetTemplates, allJobs, and allAssets already populated by True-Shape Interlock or Honeycomb solver
   } else if (useSmartBlueprintPath && activeSmartOption) {
     const entryByPageNum = new Map(pageEntries.map((e) => [e.pageNum, e]));
     const totalProducedByJobId = new Map();
@@ -1942,6 +2199,21 @@ export async function buildV1StickerTabPlan({
     }
   }
 
+  const maxTemplatePlacements = sheetTemplates.reduce(
+    (mx, t) =>
+      Math.max(
+        mx,
+        (t.items || []).reduce((s, it) => s + (Number(it.copiesPerRun) || 0), 0)
+      ),
+    0
+  );
+  const resolvedFlatnessMm =
+    Number.isFinite(Number(config?.flatnessMm)) && Number(config.flatnessMm) > 0
+      ? Number(config.flatnessMm)
+      : maxTemplatePlacements >= 250
+      ? 0.145
+      : undefined;
+
   const uiParams = {
     sheetTemplates,
     cutGapMm,
@@ -1953,6 +2225,7 @@ export async function buildV1StickerTabPlan({
       effectiveBleedPolicy === 'allow_overlap'
         ? effectiveBleedOverlapJustification || 'Các tem dùng cùng màu nền tràn viền, chỉ chồng BLEED trong vùng rác'
         : null,
+    ...(resolvedFlatnessMm !== undefined ? { flatnessMm: resolvedFlatnessMm } : {}),
     productionProfile: profile,
     markStrokeMm: resolvedMarkStrokeMm,
     orientationDotsCount: resolvedOrientationDotsCount,
@@ -1987,13 +2260,22 @@ export async function buildV1StickerTabPlan({
     }
     return { runCount: rc, items: Array.from(byJob.values()) };
   });
-  const totalRequestedForMetrics = smartPlannerItems.reduce((sum, it) => {
+  const totalProducedForMetrics = activeBlueprintsForMetrics.reduce(
+    (sum, bp) =>
+      sum +
+      Math.max(1, Number(bp.runCount) || 1) *
+        bp.items.reduce((s, it) => s + (Number(it.copiesPerRun) || 0), 0),
+    0
+  );
+  const rawRequestedForMetrics = smartPlannerItems.reduce((sum, it) => {
     if (it.isMultiDistinct) return sum + (it.contourCount || 1) * Math.max(1, it.runCount || 1);
     if (Number.isFinite(Number(it.quantity)) && Number(it.quantity) >= 1) {
       return sum + Math.round(Number(it.quantity));
     }
     return sum;
   }, 0);
+  const totalRequestedForMetrics =
+    rawRequestedForMetrics > 0 ? rawRequestedForMetrics : totalProducedForMetrics;
   const wasteMetrics = computeImpositionMetrics({
     sheetWidthMm,
     sheetHeightMm,
@@ -2016,6 +2298,8 @@ export async function buildV1StickerTabPlan({
     spareStickers: wasteMetrics.spareStickers,
     marginsMm,
     fillSpareSlots: resolvedFillSpareSlots,
+    stickerLayout,
+    cutGapMm,
   });
 
   // Attach cluster metadata onto preview sheets so Pair Thumbnails & Overlay Inspector display cluster tags
@@ -2074,6 +2358,16 @@ export async function buildV1StickerTabPlan({
     orientationDotStyle: resolvedOrientationDotStyle,
     customSlugText,
     trueShapeInterlockMeta,
+    honeycombMeta,
+    straightGridCutlines: null,
+    singleCut1Dao:
+      stickerLayout === 'honeycomb' || stickerLayout === 'nesting'
+        ? false
+        : Boolean(config?.singleCut1Dao),
+    straightGridCutlines1Dao:
+      stickerLayout === 'honeycomb' || stickerLayout === 'nesting'
+        ? false
+        : Boolean(config?.straightGridCutlines1Dao),
     requireSpotCutContour,
     showSlugLine,
     stickerUnit,
@@ -2267,7 +2561,9 @@ function findTrueShapeQuietZoneIntrusionPoint(pathObj, qzRects) {
 }
 
 function buildMachineValidationPlanView(v1PlanState) {
-  if (!v1PlanState?.trueShapeInterlockMeta?.active) return v1PlanState;
+  if (!v1PlanState?.trueShapeInterlockMeta?.active && !v1PlanState?.honeycombMeta?.active) {
+    return v1PlanState;
+  }
   const imp = v1PlanState?.checkpoint?.batchPlan?.impositionPlan;
   const prevSheets = v1PlanState?.previewPlan?.sheets || [];
   if (!imp || !Array.isArray(imp.sheets)) return v1PlanState;
@@ -2747,6 +3043,7 @@ export async function exportV1StickerBatchBundle({
           pontType,
           requireSpotCutContour: true,
           spotColorName: 'CutContour',
+          straightGridCutlines: null,
           baseFileName: safeBase,
         })
       : [];

@@ -453,7 +453,7 @@ export default function DielineStudio({
             >
               {/* Top-left Spec & Hover Pill */}
               <div className="sticky top-0 left-0 z-10 h-0 flex items-start justify-between w-full pointer-events-none">
-                <div className="bg-slate-900/85 backdrop-blur border border-slate-700 rounded-md px-2.5 py-1 text-[11px] font-mono text-slate-200 shadow-sm">
+                <div className="bg-slate-900/85 backdrop-blur border border-slate-700 rounded-md px-2.5 py-1 text-[11px] font-mono text-slate-200 shadow-sm whitespace-nowrap">
                   {tpl.code} · {dieline.bounds.width}×{dieline.bounds.height} mm
                   {hoveredPanel && (
                     <span className="ml-2 text-emerald-300 font-bold">
@@ -463,10 +463,15 @@ export default function DielineStudio({
                 </div>
               </div>
 
-              <div className="m-auto shrink-0">
+              <div className={`m-auto ${zoom2D === 1 ? 'w-full flex items-center justify-center' : 'shrink-0'}`}>
                 <svg
                   viewBox={`-22 -22 ${dieline.bounds.width + 44} ${dieline.bounds.height + 44}`}
-                  style={{ width: `${Math.round(620 * zoom2D)}px`, height: 'auto' }}
+                  preserveAspectRatio="xMidYMid meet"
+                  style={
+                    zoom2D === 1
+                      ? { width: '100%', maxWidth: canvasMode === 'split' ? '100%' : '680px', maxHeight: '72vh', height: 'auto' }
+                      : { width: `${Math.round(620 * zoom2D)}px`, height: 'auto' }
+                  }
                   className="block select-none"
                 >
                   {/* 1. Pacora-style glowing Bleed Silhouette around box panels */}
@@ -541,20 +546,26 @@ export default function DielineStudio({
                   {/* 5. Pacora-style Floating White Label Pills + Dimensions inside each panel */}
                   {showPanelLabels2D &&
                     flatPanels.map((fp) => {
-                      if (fp.w < 14 || fp.h < 12) return null;
+                      if (fp.w < 12 || fp.h < 12) return null;
                       const isHover = hoveredPanelId === fp.id;
-                      const pillW = Math.min(fp.w * 0.86, Math.max(22, fp.label.length * 3.1 + 8));
-                      const pillH = 9.5;
+                      const isNarrowVertical = fp.w < 26 && fp.h > fp.w * 2.1;
+                      const spanForPill = isNarrowVertical ? fp.h : fp.w;
+                      const pillW = Math.min(spanForPill * 0.84, Math.max(20, fp.label.length * 2.9 + 7));
+                      const pillH = isNarrowVertical ? Math.min(8.5, fp.w * 0.72) : 9.5;
                       const dimText = `${fp.w}×${fp.h}`;
-                      const showDim = fp.w >= 26 && fp.h >= 24;
+                      const showDim = !isNarrowVertical && fp.w >= 26 && fp.h >= 24;
                       return (
-                        <g key={`lbl-${fp.id}`} className="pointer-events-none">
+                        <g
+                          key={`lbl-${fp.id}`}
+                          className="pointer-events-none"
+                          transform={isNarrowVertical ? `rotate(-90 ${fp.cx} ${fp.cy})` : undefined}
+                        >
                           <rect
                             x={fp.cx - pillW / 2}
                             y={fp.cy - (showDim ? 6.5 : pillH / 2)}
                             width={pillW}
                             height={pillH}
-                            rx="3.5"
+                            rx="3.2"
                             fill={isHover ? '#087F5B' : '#ffffff'}
                             fillOpacity="0.94"
                             stroke={isHover ? '#064E3B' : '#cbd5e1'}
@@ -566,7 +577,7 @@ export default function DielineStudio({
                             textAnchor="middle"
                             dominantBaseline="middle"
                             fill={isHover ? '#ffffff' : '#1e293b'}
-                            fontSize="4.2"
+                            fontSize={isNarrowVertical ? '3.5' : '4.2'}
                             fontWeight="700"
                             fontFamily="Inter, sans-serif"
                           >
@@ -660,7 +671,7 @@ export default function DielineStudio({
                     </span>
                   )}
                 </div>
-                <div className="pointer-events-auto bg-white/92 backdrop-blur border border-slate-200 rounded-full p-1 flex flex-wrap items-center gap-0.5 text-[10px] font-semibold shadow-xs">
+                <div className="pointer-events-auto bg-white/92 backdrop-blur border border-slate-200 rounded-xl px-2 py-1 flex flex-wrap items-center gap-1 text-[10px] font-semibold shadow-xs max-w-full">
                   {[
                     ['iso', 'Phối cảnh'],
                     ['front', 'Trước'],
@@ -673,17 +684,17 @@ export default function DielineStudio({
                     <button
                       key={k}
                       onClick={() => setCameraPreset(k)}
-                      className={`px-2 py-0.5 rounded-full cursor-pointer ${
+                      className={`px-2 py-0.5 rounded-full whitespace-nowrap cursor-pointer ${
                         cameraPreset === k ? 'bg-[#087F5B] text-white' : 'text-slate-600 hover:bg-slate-100'
                       }`}
                     >
                       {label}
                     </button>
                   ))}
-                  <span className="w-px h-3 bg-slate-200 mx-1" />
+                  <span className="w-px h-3 bg-slate-200 mx-0.5" />
                   <button
                     onClick={() => setAutoRotate((v) => !v)}
-                    className={`px-2 py-0.5 rounded-full cursor-pointer ${
+                    className={`px-2 py-0.5 rounded-full whitespace-nowrap cursor-pointer ${
                       autoRotate ? 'bg-[#E6F4EF] text-[#087F5B]' : 'text-slate-500'
                     }`}
                   >
@@ -691,7 +702,7 @@ export default function DielineStudio({
                   </button>
                   <button
                     onClick={() => setShowEdges3D((v) => !v)}
-                    className={`px-2 py-0.5 rounded-full cursor-pointer ${
+                    className={`px-2 py-0.5 rounded-full whitespace-nowrap cursor-pointer ${
                       showEdges3D ? 'bg-[#DDF5EC] text-[#064E3B]' : 'text-slate-500'
                     }`}
                   >
@@ -699,24 +710,24 @@ export default function DielineStudio({
                   </button>
                   <button
                     onClick={() => setShowLabels3D((v) => !v)}
-                    className={`px-2 py-0.5 rounded-full cursor-pointer ${
+                    className={`px-2 py-0.5 rounded-full whitespace-nowrap cursor-pointer ${
                       showLabels3D ? 'bg-[#DDF5EC] text-[#064E3B]' : 'text-slate-500'
                     }`}
                   >
                     Nhãn 3D
                   </button>
-                  <span className="w-px h-3 bg-slate-200 mx-1" />
+                  <span className="w-px h-3 bg-slate-200 mx-0.5" />
                   <button
                     onClick={handleCapturePng3D}
                     title="Chụp ảnh Mockup 3D nền trong suốt (.PNG)"
-                    className="px-2 py-0.5 rounded-full bg-slate-100 hover:bg-[#DDF5EC] text-[#17212F] hover:text-[#064E3B] cursor-pointer"
+                    className="px-2 py-0.5 rounded-full whitespace-nowrap bg-slate-100 hover:bg-[#DDF5EC] text-[#17212F] hover:text-[#064E3B] cursor-pointer"
                   >
                     📸 PNG 3D
                   </button>
                   <button
                     onClick={handleExportGlb}
                     title="Xuất file mô hình 3D (.GLB) gửi khách xem trên điện thoại/Blender"
-                    className="px-2 py-0.5 rounded-full bg-slate-100 hover:bg-[#DDF5EC] text-[#17212F] hover:text-[#064E3B] cursor-pointer"
+                    className="px-2 py-0.5 rounded-full whitespace-nowrap bg-slate-100 hover:bg-[#DDF5EC] text-[#17212F] hover:text-[#064E3B] cursor-pointer"
                   >
                     📦 .GLB
                   </button>
@@ -920,9 +931,9 @@ export default function DielineStudio({
           settingsCollapsed || isFocusMode
             ? 'hidden'
             : 'w-[288px] xl:w-[320px] flex'
-        } pk-panel-transition bg-white border-l border-[#E2E8F0] p-3.5 flex-col justify-between gap-3.5 overflow-y-auto h-full shrink-0`}
+        } pk-panel-transition bg-white border-l border-[#E2E8F0] flex-col overflow-hidden h-full shrink-0`}
       >
-        <div className="flex flex-col gap-3.5">
+        <div className="flex-1 min-h-0 overflow-y-auto p-3.5 flex flex-col gap-3.5">
           {/* Penpot Inspector Header + Independent Collapse */}
           <div className="flex items-center justify-between gap-2 border-b border-[#E2E8F0] pb-2">
             <div className="flex items-center gap-2 min-w-0">
@@ -1052,7 +1063,8 @@ export default function DielineStudio({
                 <input
                   type="number"
                   min="0.1"
-                  step="0.05"
+                  max="10"
+                  step="0.01"
                   value={params.thickness}
                   onChange={(e) => updateParam('thickness', e.target.value)}
                   className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono"
@@ -1150,7 +1162,7 @@ export default function DielineStudio({
           </div>
         </div>
 
-        <div className="flex flex-col gap-2 pt-3 border-t border-slate-100">
+        <div className="shrink-0 bg-white flex flex-col gap-2 px-3.5 py-2.5 border-t border-slate-200 shadow-[0_-4px_12px_rgba(15,23,42,0.05)]">
           <button
             onClick={handleExportPdf}
             disabled={exporting}

@@ -11,6 +11,11 @@ import {
 } from '../engine/pdfFontRegistry';
 import { PkIcon, PkUploadDropzone, PkZoomBar } from './PrintKitUI';
 import {
+  getCachedFileBytes,
+  getCachedFilePrepDoc,
+  setCachedFilePrepDoc,
+} from '../engine/workspaceDocumentCache';
+import {
   ANCHOR_LOCATIONS,
   parsePageExpression,
   parseShuffleExpression,
@@ -27,6 +32,12 @@ import {
   analyzePdfColorsAndStrokes,
   transformPdfColorsAndStrokes,
 } from '../engine/pdfColorEngine';
+import {
+  detectInkBoundingBoxFromRgba,
+  applyAutoTrimBoxesToPdf,
+  detectDistinctStickerIslandsFromRgba,
+  exportSplitStickerSheetPdf,
+} from '../engine/customerFileRescueEngine';
 
 function hexToPdfRgb(hex) {
   const clean = String(hex || '#DC2626').replace('#', '').trim();
@@ -72,6 +83,13 @@ const FILEPREP_SUBTABS = [
     badge: 'CẮT KHỔ TRANG (CROP PDF)',
     title: 'CẮT KHỔ TRANG (CROP)',
     subtitle: 'Cắt bỏ lề thừa / bon cắt cũ theo 4 cạnh hoặc vùng mực',
+  },
+  {
+    id: 'splitSheet',
+    shortLabel: 'Tách tờ tem',
+    badge: 'TÁCH TỜ TEM GỘP (SPLIT STICKER SHEET)',
+    title: 'TÁCH TỜ TEM GỘP (SPLIT SHEET)',
+    subtitle: 'Tự nhận diện & tách trang bày nhiều mẫu tem thành từng trang vector lẻ',
   },
   {
     id: 'trimShift',
@@ -258,13 +276,30 @@ export default function FilePrepStudio({
   const [addBleedMm, setAddBleedMm] = useState(0);
   const [resizeScope, setResizeScope] = useState('all'); // 'all' | 'current'
 
-  // 3. Crop state (mm inset from 4 sides)
+  // 3. Crop state (mm inset from 4 sides) + 1-Click Auto-Trim White Margin rescue
   const [cropTopMm, setCropTopMm] = useState(0);
   const [cropBottomMm, setCropBottomMm] = useState(0);
   const [cropLeftMm, setCropLeftMm] = useState(0);
   const [cropRightMm, setCropRightMm] = useState(0);
   const [cropBoxTarget, setCropBoxTarget] = useState('both'); // 'both' (MediaBox + TrimBox) | 'trimOnly' (chỉ gán TrimBox, giữ Bleed ngoài)
   const [cropScope, setCropScope] = useState('all'); // 'all' | 'current' | 'odd' | 'even'
+  const [autoTrimPaddingMm, setAutoTrimPaddingMm] = useState(0);
+  const [autoTrimIgnoreEdgeMm, setAutoTrimIgnoreEdgeMm] = useState(0);
+  const [autoTrimSyncAllPages, setAutoTrimSyncAllPages] = useState(true);
+  const [autoTrimDetecting, setAutoTrimDetecting] = useState(false);
+  const [autoTrimSummary, setAutoTrimSummary] = useState(null);
+  const [autoTrimPageBoxes, setAutoTrimPageBoxes] = useState(null);
+
+  // 3B. Split Composite Sticker Sheet state ('splitSheet')
+  const [splitMinGapMm, setSplitMinGapMm] = useState(2.5);
+  const [splitPaddingMm, setSplitPaddingMm] = useState(1.5);
+  const [splitMinSizeMm, setSplitMinSizeMm] = useState(8);
+  const [splitIgnoreEdgeMm, setSplitIgnoreEdgeMm] = useState(0);
+  const [splitAutoStraighten, setSplitAutoStraighten] = useState(false);
+  const [splitAllPages, setSplitAllPages] = useState(false);
+  const [splitIslands, setSplitIslands] = useState([]);
+  const [splitScanning, setSplitScanning] = useState(false);
+  const pageRgbaCacheRef = useRef({ pdfBytes: null, pages: new Map() });
 
   // 4. Trim & Shift state
   const [oddShiftX, setOddShiftX] = useState(0);
@@ -339,6 +374,244 @@ export default function FilePrepStudio({
   const [colorHairlineMinPt, setColorHairlineMinPt] = useState(DEFAULT_HAIRLINE_MIN_PT);
   const [colorSwatchRemap, setColorSwatchRemap] = useState({});
 
+  const renderPdfPagesToRgba = async (bytes, pageIndices, targetDpi = 135) => {
+    const isLocalDesktop =
+      typeof window !== 'undefined' &&
+      (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost');
+    const pdf = await pdfjsLib.getDocument({
+      data: bytes.slice(),
+      cMapUrl: isLocalDesktop ? '/cmaps/' : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.0.227/cmaps/',
+      cMapPacked: true,
+      standardFontDataUrl: isLocalDesktop
+        ? '/standard_fonts/'
+        : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.0.227/standard_fonts/',
+    }).promise;
+
+    try {
+      const results = [];
+      for (const pageIdx of pageIndices) {
+        const safeNum = Math.max(1, Math.min(pdf.numPages, pageIdx + 1));
+        const page = await pdf.getPage(safeNum);
+        const vp1 = page.getViewport({ scale: 1.0 });
+        const pageWidthMm = Math.round((vp1.width / MM_TO_PT) * 100) / 100;
+        const pageHeightMm = Math.round((vp1.height / MM_TO_PT) * 100) / 100;
+        const rawScale = targetDpi / 72;
+        const scale = Math.min(rawScale, 2000 / Math.max(1, vp1.width, vp1.height));
+        const vp = page.getViewport({ scale });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(vp.width));
+        canvas.height = Math.max(1, Math.round(vp.height));
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({ canvasContext: ctx, viewport: vp }).promise;
+        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        results.push({
+          pageIndex: safeNum - 1,
+          data: imgData.data,
+          width: canvas.width,
+          height: canvas.height,
+          pageWidthMm,
+          pageHeightMm,
+        });
+      }
+      return results;
+    } finally {
+      if (typeof pdf.destroy === 'function') {
+        try {
+          await pdf.destroy();
+        } catch {
+          // ignore cleanup error
+        }
+      }
+    }
+  };
+
+  const ensureRenderedRgbaPages = async (bytes, pageIndices, forceRender = false) => {
+    let cache = pageRgbaCacheRef.current;
+    if (forceRender || !cache || cache.pdfBytes !== bytes) {
+      cache = { pdfBytes: bytes, pages: new Map() };
+      pageRgbaCacheRef.current = cache;
+    }
+    const missing = pageIndices.filter((idx) => !cache.pages.has(idx));
+    if (missing.length > 0) {
+      const freshlyRendered = await renderPdfPagesToRgba(bytes, missing, 135);
+      for (const item of freshlyRendered) {
+        cache.pages.set(item.pageIndex, item);
+      }
+    }
+    return pageIndices.map((idx) => cache.pages.get(idx)).filter(Boolean);
+  };
+
+  const handleAutoTrimDetect = async (opts = null) => {
+    if (!pdfBytes || rawPages.length === 0) return;
+    const isNumericArg = typeof opts === 'number';
+    const overridePaddingMm = isNumericArg ? opts : opts?.paddingMm ?? null;
+    const overrideIgnoreEdgeMm =
+      !isNumericArg && opts && opts.ignoreEdgeMarginMm !== undefined
+        ? opts.ignoreEdgeMarginMm
+        : null;
+    const forceAllPages = !isNumericArg && opts?.forceAllPages === true;
+
+    const padVal = Math.max(
+      0,
+      Number(overridePaddingMm !== null ? overridePaddingMm : autoTrimPaddingMm) ?? 0
+    );
+    const ignoreEdgeVal = Math.max(
+      0,
+      Number(overrideIgnoreEdgeMm !== null ? overrideIgnoreEdgeMm : autoTrimIgnoreEdgeMm) ?? 0
+    );
+    if (forceAllPages) {
+      setAutoTrimSyncAllPages(true);
+      setCropScope('all');
+    }
+
+    setAutoTrimDetecting(true);
+    setError(null);
+    try {
+      const safeActiveIdx = Math.min(activePageIdx, Math.max(0, rawPages.length - 1));
+      const scanAll =
+        rawPages.length > 1 &&
+        (forceAllPages || (autoTrimSyncAllPages && cropScope === 'all'));
+      const indicesToScan = scanAll
+        ? rawPages.map((_, idx) => idx)
+        : [safeActiveIdx];
+      const rendered = await ensureRenderedRgbaPages(pdfBytes, indicesToScan, false);
+
+      const perPage = new Array(rawPages.length).fill(null);
+      let activeBox = null;
+      for (const item of rendered) {
+        const box = detectInkBoundingBoxFromRgba({
+          data: item.data,
+          width: item.width,
+          height: item.height,
+          pageWidthMm: item.pageWidthMm,
+          pageHeightMm: item.pageHeightMm,
+          marginPaddingMm: padVal,
+          ignoreEdgeMarginMm: ignoreEdgeVal,
+        });
+        const enriched = { ...box, pageIndex: item.pageIndex };
+        perPage[item.pageIndex] = enriched;
+        if (item.pageIndex === safeActiveIdx || !activeBox) {
+          activeBox = enriched;
+        }
+      }
+
+      if (activeBox && activeBox.found) {
+        setCropTopMm(activeBox.trimTopMm);
+        setCropBottomMm(activeBox.trimBottomMm);
+        setCropLeftMm(activeBox.trimLeftMm);
+        setCropRightMm(activeBox.trimRightMm);
+        setAutoTrimSummary(activeBox);
+        setAutoTrimPageBoxes(scanAll ? perPage : null);
+      } else {
+        setAutoTrimSummary(activeBox);
+        setAutoTrimPageBoxes(scanAll ? perPage : null);
+      }
+    } catch (e) {
+      console.error(e);
+      setError('Không thể quét vùng mực tự động trên trang PDF này.');
+    } finally {
+      setAutoTrimDetecting(false);
+    }
+  };
+
+  // Sync displayed 4-edge crop margins & preview when stepping through pages in multi-page Auto-Trim mode
+  useEffect(() => {
+    if (!autoTrimPageBoxes || rawPages.length <= 1) return;
+    const safeIdx = Math.min(activePageIdx, Math.max(0, rawPages.length - 1));
+    const pageBox = autoTrimPageBoxes[safeIdx];
+    if (pageBox && pageBox.found) {
+      setCropTopMm(pageBox.trimTopMm);
+      setCropBottomMm(pageBox.trimBottomMm);
+      setCropLeftMm(pageBox.trimLeftMm);
+      setCropRightMm(pageBox.trimRightMm);
+      setAutoTrimSummary(pageBox);
+    }
+  }, [activePageIdx, autoTrimPageBoxes, rawPages.length]);
+
+  const computeSplitIslandsForPages = (renderedPages) => {
+    const isMulti = rawPages.length > 1;
+    const combined = [];
+    for (const pg of renderedPages) {
+      const detected = detectDistinctStickerIslandsFromRgba({
+        data: pg.data,
+        width: pg.width,
+        height: pg.height,
+        pageWidthMm: pg.pageWidthMm,
+        pageHeightMm: pg.pageHeightMm,
+        minGapMm: Math.max(0.5, Number(splitMinGapMm) || 2.5),
+        minStickerSizeMm: Math.max(1, Number(splitMinSizeMm) || 8),
+        paddingMm: Math.max(0, Number(splitPaddingMm) ?? 1.5),
+        ignoreEdgeMarginMm: Math.max(0, Number(splitIgnoreEdgeMm) || 0),
+        pageIndex: pg.pageIndex,
+      });
+      for (const item of detected) {
+        combined.push({
+          ...item,
+          displayLabel: isMulti ? `T${pg.pageIndex + 1} ${item.label}` : item.label,
+        });
+      }
+    }
+    return combined;
+  };
+
+  const runSplitSheetScan = async (forceRender = false) => {
+    if (!pdfBytes || rawPages.length === 0) return;
+    const targetIdx = Math.min(activePageIdx, Math.max(0, rawPages.length - 1));
+    const indicesToScan =
+      splitAllPages && rawPages.length > 1
+        ? rawPages.map((_, idx) => idx)
+        : [targetIdx];
+    setSplitScanning(true);
+    setError(null);
+    try {
+      const rendered = await ensureRenderedRgbaPages(pdfBytes, indicesToScan, forceRender);
+      setSplitIslands(computeSplitIslandsForPages(rendered));
+    } catch (e) {
+      console.error(e);
+      setError('Không thể quét tách mẫu tem trên trang PDF này.');
+    } finally {
+      setSplitScanning(false);
+    }
+  };
+
+  useEffect(() => {
+    if (currentTool !== 'splitSheet' || !pdfBytes || rawPages.length === 0) return;
+    let cancelled = false;
+    (async () => {
+      const targetIdx = Math.min(activePageIdx, Math.max(0, rawPages.length - 1));
+      const indicesToScan =
+        splitAllPages && rawPages.length > 1
+          ? rawPages.map((_, idx) => idx)
+          : [targetIdx];
+      setSplitScanning(true);
+      try {
+        const rendered = await ensureRenderedRgbaPages(pdfBytes, indicesToScan, false);
+        if (!cancelled) {
+          setSplitIslands(computeSplitIslandsForPages(rendered));
+        }
+      } catch (e) {
+        console.error(e);
+      } finally {
+        if (!cancelled) setSplitScanning(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    currentTool,
+    pdfBytes,
+    rawPages.length,
+    splitAllPages ? -1 : activePageIdx,
+    splitAllPages,
+    splitMinGapMm,
+    splitMinSizeMm,
+    splitPaddingMm,
+    splitIgnoreEdgeMm,
+  ]); // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
     if (currentTool !== 'colorManage' || !pdfBytes) return;
     let cancelled = false;
@@ -407,14 +680,43 @@ export default function FilePrepStudio({
 
   const handleUpload = async (file, notifyParent = true) => {
     if (!file) return;
-    setLoading(true);
     setError(null);
     setSourceFile(file);
     if (notifyParent && onSharedFileChange) {
       onSharedFileChange(file);
     }
+
+    // Fast path (0ms): hydrate directly from shared workspace cache when switching back to FilePrep
+    const cachedDoc = getCachedFilePrepDoc(file);
+    if (cachedDoc && cachedDoc.pdfBytes && Array.isArray(cachedDoc.rawPages) && cachedDoc.rawPages.length > 0) {
+      setPdfBytes(cachedDoc.pdfBytes);
+      setRawPages(cachedDoc.rawPages);
+      setOrganizedPages(
+        cachedDoc.rawPages.map((pg, idx) => ({
+          id: `pg-${idx}-${Date.now()}`,
+          origIndex: pg.origIndex,
+          isBlank: false,
+          rotate: 0,
+          wMm: pg.widthMm,
+          hMm: pg.heightMm,
+        }))
+      );
+      setActivePageIdx(0);
+      setAutoTrimSummary(null);
+      setAutoTrimPageBoxes(null);
+      setSplitIslands([]);
+      setSplitAllPages(false);
+      pageRgbaCacheRef.current = { pdfBytes: cachedDoc.pdfBytes, pages: new Map() };
+      if (cachedDoc.rawPages[0]) {
+        setTrimFinalWmm(cachedDoc.rawPages[0].widthMm);
+        setTrimFinalHmm(cachedDoc.rawPages[0].heightMm);
+      }
+      return;
+    }
+
+    setLoading(true);
     try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
+      const bytes = await getCachedFileBytes(file);
       setPdfBytes(bytes);
       const isLocalDesktop = window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost';
       const pdf = await pdfjsLib.getDocument({
@@ -439,7 +741,7 @@ export default function FilePrepStudio({
         const c = document.createElement('canvas');
         c.width = Math.round(vp.width);
         c.height = Math.round(vp.height);
-        await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+        await page.render({ canvasContext: c.getContext('2d', { willReadFrequently: true }), viewport: vp }).promise;
         const inkCropMm = detectInkCropMm(c, wMm, hMm);
         loaded.push({
           origIndex: p - 1,
@@ -449,6 +751,7 @@ export default function FilePrepStudio({
           inkCropMm,
         });
       }
+      setCachedFilePrepDoc(file, { pdfBytes: bytes, rawPages: loaded });
       setRawPages(loaded);
       setOrganizedPages(
         loaded.map((pg, idx) => ({
@@ -461,6 +764,11 @@ export default function FilePrepStudio({
         }))
       );
       setActivePageIdx(0);
+      setAutoTrimSummary(null);
+      setAutoTrimPageBoxes(null);
+      setSplitIslands([]);
+      setSplitAllPages(false);
+      pageRgbaCacheRef.current = { pdfBytes: bytes, pages: new Map() };
       if (loaded[0]) {
         setTrimFinalWmm(loaded[0].widthMm);
         setTrimFinalHmm(loaded[0].heightMm);
@@ -568,6 +876,42 @@ export default function FilePrepStudio({
       return res.pdfBytes;
     }
 
+    if (currentTool === 'splitSheet') {
+      const selectedIslands = splitIslands.filter((it) => it && it.selected !== false);
+      if (selectedIslands.length === 0) {
+        throw new Error('Vui lòng chọn ít nhất 1 mẫu tem để tách trang PDF vector.');
+      }
+      const res = await exportSplitStickerSheetPdf(pdfBytes, selectedIslands, {
+        pageIndex: Math.min(activePageIdx, Math.max(0, rawPages.length - 1)),
+        autoStraighten: splitAutoStraighten,
+      });
+      return res.pdfBytes;
+    }
+
+    if (currentTool === 'crop') {
+      const perPageSpecs = rawPages.map((_, i) => {
+        const applyHere =
+          cropScope === 'all' ||
+          (cropScope === 'current' && i === activePageIdx) ||
+          (cropScope === 'odd' && (i + 1) % 2 === 1) ||
+          (cropScope === 'even' && (i + 1) % 2 === 0);
+        if (!applyHere) return null;
+        if (autoTrimPageBoxes && autoTrimPageBoxes[i]?.found) {
+          return autoTrimPageBoxes[i];
+        }
+        return {
+          trimTopMm: Math.max(0, Number(cropTopMm) || 0),
+          trimBottomMm: Math.max(0, Number(cropBottomMm) || 0),
+          trimLeftMm: Math.max(0, Number(cropLeftMm) || 0),
+          trimRightMm: Math.max(0, Number(cropRightMm) || 0),
+        };
+      });
+      const res = await applyAutoTrimBoxesToPdf(pdfBytes, perPageSpecs, {
+        setMediaBox: cropBoxTarget !== 'trimOnly',
+      });
+      return res.pdfBytes;
+    }
+
     const srcDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
     const outDoc = await PDFDocument.create();
 
@@ -645,37 +989,6 @@ export default function FilePrepStudio({
           dy = 0;
         }
         newPage.drawPage(embedded, { x: dx, y: dy, width: drawW, height: drawH });
-      }
-    } else if (currentTool === 'crop') {
-      const srcPages = srcDoc.getPages();
-      for (let i = 0; i < srcPages.length; i++) {
-        const [copied] = await outDoc.copyPages(srcDoc, [i]);
-        const applyHere =
-          cropScope === 'all' ||
-          (cropScope === 'current' && i === activePageIdx) ||
-          (cropScope === 'odd' && (i + 1) % 2 === 1) ||
-          (cropScope === 'even' && (i + 1) % 2 === 0);
-
-        if (applyHere) {
-          const { x, y, width, height } = copied.getMediaBox();
-          const cL = Math.max(0, Number(cropLeftMm) || 0) * MM_TO_PT;
-          const cR = Math.max(0, Number(cropRightMm) || 0) * MM_TO_PT;
-          const cT = Math.max(0, Number(cropTopMm) || 0) * MM_TO_PT;
-          const cB = Math.max(0, Number(cropBottomMm) || 0) * MM_TO_PT;
-          const newW = Math.max(10 * MM_TO_PT, width - cL - cR);
-          const newH = Math.max(10 * MM_TO_PT, height - cT - cB);
-          const newX = x + cL;
-          const newY = y + cB;
-
-          if (cropBoxTarget === 'trimOnly') {
-            copied.setTrimBox(newX, newY, newW, newH);
-          } else {
-            copied.setMediaBox(newX, newY, newW, newH);
-            copied.setCropBox(newX, newY, newW, newH);
-            copied.setTrimBox(newX, newY, newW, newH);
-          }
-        }
-        outDoc.addPage(copied);
       }
     } else if (currentTool === 'trimShift') {
       const srcPages = srcDoc.getPages();
@@ -823,7 +1136,7 @@ export default function FilePrepStudio({
     return await outDoc.save();
   };
 
-  const handleExportOrImpose = async (action = 'download') => {
+  const handleExportOrImpose = async (action = 'download', targetMode = undefined) => {
     if (!pdfBytes) return;
     setLoading(true);
     setError(null);
@@ -881,6 +1194,10 @@ export default function FilePrepStudio({
           ? `Resize_${targetWmm}x${targetHmm}mm`
           : currentTool === 'crop'
           ? 'Crop'
+          : currentTool === 'splitSheet'
+          ? `TachTem_${splitIslands.filter((it) => it && it.selected !== false).length}trang`
+          : currentTool === 'colorManage'
+          ? 'ChuanMau'
           : currentTool === 'overlay'
           ? 'Watermark'
           : currentTool === 'headerFooter'
@@ -901,7 +1218,11 @@ export default function FilePrepStudio({
         await handleUpload(f, false);
         onApplyToWorkspace(f);
       } else if ((action === 'impose' || action === true) && onSendToImpose) {
-        onSendToImpose(f);
+        if (targetMode !== undefined) {
+          onSendToImpose(f, targetMode);
+        } else {
+          onSendToImpose(f);
+        }
       } else {
         const blob = new Blob([outBytes], { type: 'application/pdf' });
         const url = URL.createObjectURL(blob);
@@ -922,6 +1243,7 @@ export default function FilePrepStudio({
   };
 
   const curPage = rawPages[Math.min(activePageIdx, Math.max(0, rawPages.length - 1))] || null;
+  const selectedSplitCount = splitIslands.filter((it) => it && it.selected !== false).length;
 
   // Organizer helper actions
   const rotateItem = (idx, deltaDeg = 90) => {
@@ -972,7 +1294,7 @@ export default function FilePrepStudio({
                 key={tab.id}
                 type="button"
                 onClick={() => handleSelectTool(tab.id)}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap transition-colors cursor-pointer shrink-0 ${
+                className={`px-2 py-1 rounded-md text-[10.5px] font-bold whitespace-nowrap transition-colors cursor-pointer shrink-0 ${
                   isActive
                     ? 'bg-[#087F5B] text-white shadow-2xs'
                     : 'bg-[#F8FAFC] text-[#475569] hover:bg-[#E6F4EF] hover:text-[#087F5B] border border-[#E2E8F0]'
@@ -1249,16 +1571,44 @@ export default function FilePrepStudio({
               if (currentTool === 'crop') {
                 const wPx = Math.round(curPage.widthMm * basePxPerMm);
                 const hPx = Math.round(curPage.heightMm * basePxPerMm);
-                const cL = Math.min(curPage.widthMm * 0.45, Math.max(0, Number(cropLeftMm) || 0)) * basePxPerMm;
-                const cR = Math.min(curPage.widthMm * 0.45, Math.max(0, Number(cropRightMm) || 0)) * basePxPerMm;
-                const cT = Math.min(curPage.heightMm * 0.45, Math.max(0, Number(cropTopMm) || 0)) * basePxPerMm;
-                const cB = Math.min(curPage.heightMm * 0.45, Math.max(0, Number(cropBottomMm) || 0)) * basePxPerMm;
-                const croppedW = Math.max(1, curPage.widthMm - (Number(cropLeftMm) || 0) - (Number(cropRightMm) || 0));
-                const croppedH = Math.max(1, curPage.heightMm - (Number(cropTopMm) || 0) - (Number(cropBottomMm) || 0));
+                const safeIdx = Math.min(activePageIdx, Math.max(0, rawPages.length - 1));
+                const activePerPageBox = autoTrimPageBoxes?.[safeIdx]?.found
+                  ? autoTrimPageBoxes[safeIdx]
+                  : null;
+                const effLeftMm = activePerPageBox ? activePerPageBox.trimLeftMm : Number(cropLeftMm) || 0;
+                const effRightMm = activePerPageBox ? activePerPageBox.trimRightMm : Number(cropRightMm) || 0;
+                const effTopMm = activePerPageBox ? activePerPageBox.trimTopMm : Number(cropTopMm) || 0;
+                const effBottomMm = activePerPageBox ? activePerPageBox.trimBottomMm : Number(cropBottomMm) || 0;
+
+                const cL = Math.min(curPage.widthMm * 0.45, Math.max(0, effLeftMm)) * basePxPerMm;
+                const cR = Math.min(curPage.widthMm * 0.45, Math.max(0, effRightMm)) * basePxPerMm;
+                const cT = Math.min(curPage.heightMm * 0.45, Math.max(0, effTopMm)) * basePxPerMm;
+                const cB = Math.min(curPage.heightMm * 0.45, Math.max(0, effBottomMm)) * basePxPerMm;
+                const croppedW = Math.max(1, curPage.widthMm - effLeftMm - effRightMm);
+                const croppedH = Math.max(1, curPage.heightMm - effTopMm - effBottomMm);
+                const ignorePxX =
+                  autoTrimIgnoreEdgeMm > 0
+                    ? Math.min(curPage.widthMm * 0.42, autoTrimIgnoreEdgeMm) * basePxPerMm
+                    : 0;
+                const ignorePxY =
+                  autoTrimIgnoreEdgeMm > 0
+                    ? Math.min(curPage.heightMm * 0.42, autoTrimIgnoreEdgeMm) * basePxPerMm
+                    : 0;
 
                 return (
                   <div className="m-auto relative bg-white shadow-xl border border-slate-400 shrink-0" style={{ width: wPx, height: hPx }}>
                     <img src={curPage.dataUrl} alt="Crop preview" className="w-full h-full block" />
+                    {autoTrimIgnoreEdgeMm > 0 && (
+                      <div
+                        className="absolute border border-dashed border-amber-400/85 pointer-events-none"
+                        style={{
+                          left: ignorePxX,
+                          top: ignorePxY,
+                          right: ignorePxX,
+                          bottom: ignorePxY,
+                        }}
+                      />
+                    )}
                     {/* Dark shaded mask outside crop region */}
                     <div className="absolute top-0 left-0 right-0 bg-slate-900/45 pointer-events-none" style={{ height: cT }} />
                     <div className="absolute bottom-0 left-0 right-0 bg-slate-900/45 pointer-events-none" style={{ height: cB }} />
@@ -1276,7 +1626,119 @@ export default function FilePrepStudio({
                       style={{ left: cL, top: cT, right: cR, bottom: cB }}
                     />
                     <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-rose-600 text-white text-[11px] font-mono font-bold">
-                      Sau cắt: {croppedW.toFixed(1)} × {croppedH.toFixed(1)} mm
+                      {activePerPageBox
+                        ? `Trang ${safeIdx + 1} (Độc lập): ${croppedW.toFixed(1)} × ${croppedH.toFixed(1)} mm`
+                        : `Sau cắt: ${croppedW.toFixed(1)} × ${croppedH.toFixed(1)} mm`}
+                    </div>
+                  </div>
+                );
+              }
+
+              if (currentTool === 'splitSheet') {
+                const wPx = Math.round(curPage.widthMm * basePxPerMm);
+                const hPx = Math.round(curPage.heightMm * basePxPerMm);
+                const safeIdx = Math.min(activePageIdx, Math.max(0, rawPages.length - 1));
+                const visiblePageIslands = splitIslands.filter(
+                  (it) => (it.pageIndex ?? safeIdx) === safeIdx
+                );
+                const ignorePxX =
+                  splitIgnoreEdgeMm > 0
+                    ? Math.min(curPage.widthMm * 0.42, splitIgnoreEdgeMm) * basePxPerMm
+                    : 0;
+                const ignorePxY =
+                  splitIgnoreEdgeMm > 0
+                    ? Math.min(curPage.heightMm * 0.42, splitIgnoreEdgeMm) * basePxPerMm
+                    : 0;
+
+                return (
+                  <div className="m-auto flex flex-col items-center gap-2.5 shrink-0 select-none">
+                    <div
+                      className="relative bg-white shadow-xl border border-slate-400"
+                      style={{ width: wPx, height: hPx }}
+                    >
+                      <img src={curPage.dataUrl} alt="Split sticker sheet preview" className="w-full h-full block" />
+                      {splitIgnoreEdgeMm > 0 && (
+                        <div
+                          className="absolute border border-dashed border-amber-400/90 pointer-events-none"
+                          style={{
+                            left: ignorePxX,
+                            top: ignorePxY,
+                            right: ignorePxX,
+                            bottom: ignorePxY,
+                          }}
+                        />
+                      )}
+                      {visiblePageIslands.map((island) => {
+                        const isSel = island.selected !== false;
+                        const padBox = island.paddedBoxMm || island;
+                        const padLeftPx = padBox.xMm * basePxPerMm;
+                        const padTopPx = padBox.yMm * basePxPerMm;
+                        const padWpx = padBox.widthMm * basePxPerMm;
+                        const padHpx = padBox.heightMm * basePxPerMm;
+
+                        const tightLeftPx = island.xMm * basePxPerMm;
+                        const tightTopPx = island.yMm * basePxPerMm;
+                        const tightWpx = island.widthMm * basePxPerMm;
+                        const tightHpx = island.heightMm * basePxPerMm;
+                        const alignRight = tightLeftPx > wPx * 0.55;
+                        const placeInsideTop = tightTopPx < 22;
+
+                        return (
+                          <React.Fragment key={island.id}>
+                            {isSel && (
+                              <div
+                                className="absolute border border-dashed border-[#087F5B]/65 pointer-events-none rounded-xs"
+                                style={{
+                                  left: padLeftPx,
+                                  top: padTopPx,
+                                  width: padWpx,
+                                  height: padHpx,
+                                }}
+                              />
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSplitIslands((prev) =>
+                                  prev.map((it) =>
+                                    it.id === island.id ? { ...it, selected: it.selected === false } : it
+                                  )
+                                )
+                              }
+                              title={`${island.displayLabel || island.label}: ${island.widthMm.toFixed(1)} × ${island.heightMm.toFixed(1)} mm — Bấm để chọn / bỏ chọn`}
+                              className={`absolute transition-all cursor-pointer rounded-xs ${
+                                isSel
+                                  ? 'border-2 border-[#087F5B] bg-[#087F5B]/10 hover:bg-[#087F5B]/20'
+                                  : 'border border-dashed border-slate-400 bg-slate-500/15 opacity-55 hover:opacity-85'
+                              }`}
+                              style={{
+                                left: tightLeftPx,
+                                top: tightTopPx,
+                                width: tightWpx,
+                                height: tightHpx,
+                              }}
+                            >
+                              <span
+                                className={`absolute ${placeInsideTop ? 'top-0.5' : '-top-5'} ${alignRight ? 'right-0' : 'left-0'} max-w-[170px] truncate px-1.5 py-0.5 rounded text-[10px] font-mono font-extrabold whitespace-nowrap shadow-xs z-10 ${
+                                  isSel ? 'bg-[#087F5B] text-white' : 'bg-slate-600 text-white'
+                                }`}
+                              >
+                                {island.displayLabel || island.label} · {island.widthMm.toFixed(1)}×{island.heightMm.toFixed(1)}mm
+                                {Math.abs(island.estimatedTiltDeg || 0) >= 1.5
+                                  ? ` · ${island.estimatedTiltDeg > 0 ? '+' : ''}${island.estimatedTiltDeg}°`
+                                  : ''}
+                              </span>
+                            </button>
+                          </React.Fragment>
+                        );
+                      })}
+                    </div>
+                    <div className="px-3 py-1 rounded-full bg-[#087F5B] text-white text-[11px] font-mono font-bold shadow whitespace-nowrap">
+                      {splitScanning
+                        ? 'Đang quét nhận diện mẫu tem...'
+                        : splitAllPages && rawPages.length > 1
+                        ? `Trang ${safeIdx + 1}/${rawPages.length}: ${visiblePageIslands.length} tem · Toàn bộ ${rawPages.length} trang: ${selectedSplitCount}/${splitIslands.length} trang vector`
+                        : `Đã phát hiện ${splitIslands.length} tem · Chọn xuất ${selectedSplitCount} trang vector`}
                     </div>
                   </div>
                 );
@@ -1417,7 +1879,7 @@ export default function FilePrepStudio({
                       </div>
                     )}
                     <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-slate-900/80 text-white text-[11px] font-mono">
-                      Mã lệnh in · {isTargeted ? `${effLoc}` : 'Bỏ qua trang này'} · {matchedIndices.length}/{rawPages.length} trang
+                      Mã lệnh in · {isTargeted ? (ANCHOR_GRID_CELLS.find((c) => c.key === effLoc)?.label || effLoc) : 'Bỏ qua trang này'} · {matchedIndices.length}/{rawPages.length} trang
                     </div>
                   </div>
                 );
@@ -1536,6 +1998,22 @@ export default function FilePrepStudio({
                 );
               }
 
+              if (currentTool === 'colorManage') {
+                const wPx = Math.round(curPage.widthMm * basePxPerMm);
+                const hPx = Math.round(curPage.heightMm * basePxPerMm);
+                return (
+                  <div
+                    className="m-auto relative bg-white shadow-xl overflow-hidden border border-slate-400 shrink-0"
+                    style={{ width: wPx, height: hPx }}
+                  >
+                    <img src={curPage.dataUrl} alt="Color management preview" className="w-full h-full block" />
+                    <div className="absolute bottom-2 right-2 px-2.5 py-0.5 rounded bg-slate-900/85 text-white text-[11px] font-mono whitespace-nowrap">
+                      Quản lý màu &amp; Nét mảnh · Trang {activePageIdx + 1}/{rawPages.length}
+                    </div>
+                  </div>
+                );
+              }
+
               // Trim & Shift preview
               const isOdd = (activePageIdx + 1) % 2 === 1;
               const sxMm = isOdd ? Number(oddShiftX) || 0 : Number(evenShiftX) || 0;
@@ -1578,8 +2056,9 @@ export default function FilePrepStudio({
           settingsCollapsed || isFocusMode
             ? 'hidden'
             : 'w-[288px] xl:w-[320px] flex'
-        } pk-panel-transition bg-white border-l border-[#E2E8F0] p-3.5 flex-col gap-3 overflow-y-auto h-full shrink-0`}
+        } pk-panel-transition bg-white border-l border-[#E2E8F0] flex-col overflow-hidden h-full shrink-0`}
       >
+        <div className="flex-1 min-h-0 overflow-y-auto p-3.5 flex flex-col gap-3">
         <div className="flex items-start justify-between gap-2 border-b border-[#E2E8F0] pb-2">
           <div className="min-w-0">
             <div className="text-[11.5px] font-extrabold text-[#17212F] uppercase truncate">
@@ -1792,20 +2271,163 @@ export default function FilePrepStudio({
 
         {currentTool === 'crop' && (
           <div className="flex flex-col gap-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-800">1. Lề cắt bỏ 4 cạnh (mm)</span>
+            {/* 1-CLICK AUTO-TRIM WHITE MARGIN RESCUE CARD */}
+            <div className="rounded-xl bg-[#E6F4EF]/75 border border-[#087F5B]/35 p-2.5 flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="text-[11.5px] font-extrabold text-[#064E3B]">
+                  Tự động cắt sát viền trắng (1-Click Auto-Trim)
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[10.5px] font-semibold text-[#064E3B]">
+                  Chừa lề quanh vùng mực (mm)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.5"
+                  value={autoTrimPaddingMm}
+                  onChange={(e) => setAutoTrimPaddingMm(Math.max(0, parseFloat(e.target.value) || 0))}
+                  className="w-16 bg-white border border-[#087F5B]/40 rounded-lg px-2 py-1 text-xs font-mono font-bold text-[#087F5B] text-right"
+                />
+              </div>
+
+              <div className="grid grid-cols-4 gap-1">
+                {[0, 1, 2, 3].map((pad) => (
+                  <button
+                    key={pad}
+                    type="button"
+                    onClick={() => {
+                      setAutoTrimPaddingMm(pad);
+                      if (pdfBytes && rawPages.length > 0) {
+                        handleAutoTrimDetect({ paddingMm: pad });
+                      }
+                    }}
+                    className={`py-1 rounded-lg text-[10.5px] font-mono font-bold border cursor-pointer transition-colors ${
+                      Number(autoTrimPaddingMm) === pad
+                        ? 'bg-[#087F5B] text-white border-[#087F5B]'
+                        : 'bg-white text-[#064E3B] border-[#087F5B]/25 hover:bg-[#DDF5EC]'
+                    }`}
+                  >
+                    {pad} mm
+                  </button>
+                ))}
+              </div>
+
+              {/* Ignore old printer corner crop marks (`ignoreEdgeMarginMm`) */}
+              <div className="pt-1 border-t border-[#087F5B]/15 flex flex-col gap-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[10.5px] font-semibold text-[#064E3B]">
+                    Bỏ qua bon cắt cũ sát mép (mm)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="80"
+                    step="1"
+                    value={autoTrimIgnoreEdgeMm}
+                    onChange={(e) =>
+                      setAutoTrimIgnoreEdgeMm(Math.max(0, parseFloat(e.target.value) || 0))
+                    }
+                    className="w-16 bg-white border border-[#087F5B]/40 rounded-lg px-2 py-1 text-xs font-mono font-bold text-[#087F5B] text-right"
+                  />
+                </div>
+                <div className="grid grid-cols-4 gap-1">
+                  {[
+                    { val: 0, label: 'Tắt (0)' },
+                    { val: 5, label: '5 mm' },
+                    { val: 10, label: '10 mm' },
+                    { val: 15, label: '15 mm' },
+                  ].map((pill) => (
+                    <button
+                      key={pill.val}
+                      type="button"
+                      onClick={() => {
+                        setAutoTrimIgnoreEdgeMm(pill.val);
+                        if (pdfBytes && rawPages.length > 0) {
+                          handleAutoTrimDetect({ ignoreEdgeMarginMm: pill.val });
+                        }
+                      }}
+                      className={`py-1 rounded-lg text-[10px] font-mono font-bold border cursor-pointer transition-colors ${
+                        Number(autoTrimIgnoreEdgeMm) === pill.val
+                          ? 'bg-[#087F5B] text-white border-[#087F5B]'
+                          : 'bg-white text-[#064E3B] border-[#087F5B]/25 hover:bg-[#DDF5EC]'
+                      }`}
+                    >
+                      {pill.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {rawPages.length > 1 && (
+                <label className="flex items-center justify-between gap-2 text-[10.5px] font-semibold text-[#064E3B] cursor-pointer">
+                  <span>Áp dụng đồng bộ tất cả trang (Quét độc lập)</span>
+                  <input
+                    type="checkbox"
+                    checked={autoTrimSyncAllPages}
+                    onChange={(e) => {
+                      setAutoTrimSyncAllPages(e.target.checked);
+                      if (e.target.checked) setCropScope('all');
+                      else setAutoTrimPageBoxes(null);
+                    }}
+                    className="accent-[#087F5B]"
+                  />
+                </label>
+              )}
+
               <button
+                type="button"
+                data-testid="auto-trim-detect-btn"
+                onClick={() => handleAutoTrimDetect()}
+                disabled={!pdfBytes || rawPages.length === 0 || autoTrimDetecting}
+                className="w-full py-2 px-2.5 rounded-xl bg-[#087F5B] hover:bg-[#06694B] text-white text-xs font-bold cursor-pointer disabled:opacity-40 shadow-2xs transition-colors"
+              >
+                {autoTrimDetecting
+                  ? 'Đang quét vùng mực...'
+                  : rawPages.length > 1 && !autoTrimSyncAllPages
+                  ? `✨ Quét vùng mực trang #${activePageIdx + 1}`
+                  : '✨ Quét vùng mực tự động'}
+              </button>
+
+              {rawPages.length > 1 && (
+                <button
+                  type="button"
+                  data-testid="auto-trim-all-pages-btn"
+                  onClick={() => handleAutoTrimDetect({ forceAllPages: true })}
+                  disabled={!pdfBytes || rawPages.length === 0 || autoTrimDetecting}
+                  className="w-full py-1.5 px-2.5 rounded-xl bg-white hover:bg-[#DDF5EC] border border-[#087F5B] text-[#087F5B] text-[11px] font-extrabold cursor-pointer disabled:opacity-40 transition-colors"
+                >
+                  {`✨ Auto-Trim tất cả các trang (${rawPages.length} trang độc lập)`}
+                </button>
+              )}
+
+              {autoTrimSummary?.found && (
+                <div className="rounded-lg bg-white border border-[#087F5B]/30 px-2 py-1.5 text-[10.5px] font-mono font-semibold text-[#064E3B] leading-snug">
+                  {autoTrimPageBoxes && rawPages.length > 1
+                    ? `Đã quét độc lập ${autoTrimPageBoxes.filter((b) => b?.found).length}/${rawPages.length} trang · Trang #${activePageIdx + 1}: ${autoTrimSummary.widthMm} × ${autoTrimSummary.heightMm} mm (T:${autoTrimSummary.trimTopMm} · D:${autoTrimSummary.trimBottomMm} · Tr:${autoTrimSummary.trimLeftMm} · P:${autoTrimSummary.trimRightMm} mm)`
+                    : `Đã phát hiện vùng mực: ${autoTrimSummary.widthMm} × ${autoTrimSummary.heightMm} mm (cắt bỏ T:${autoTrimSummary.trimTopMm} · D:${autoTrimSummary.trimBottomMm} · Tr:${autoTrimSummary.trimLeftMm} · P:${autoTrimSummary.trimRightMm} mm)`}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-800 whitespace-nowrap">1. Lề cắt bỏ 4 cạnh (mm)</span>
+              <button
+                type="button"
                 onClick={() => {
-                  if (!curPage?.inkCropMm) return;
-                  setCropTopMm(curPage.inkCropMm.top);
-                  setCropBottomMm(curPage.inkCropMm.bottom);
-                  setCropLeftMm(curPage.inkCropMm.left);
-                  setCropRightMm(curPage.inkCropMm.right);
+                  setAutoTrimPageBoxes(null);
+                  setAutoTrimSummary(null);
+                  setCropTopMm(0);
+                  setCropBottomMm(0);
+                  setCropLeftMm(0);
+                  setCropRightMm(0);
                 }}
                 disabled={!curPage}
-                className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[#087F5B] text-[11px] font-bold cursor-pointer disabled:opacity-40"
+                className="px-2 py-0.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-600 text-[10.5px] font-semibold whitespace-nowrap cursor-pointer disabled:opacity-40 shrink-0"
               >
-                ✨ Tự bắt sát vùng mực
+                Đặt lại 0
               </button>
             </div>
 
@@ -1817,7 +2439,10 @@ export default function FilePrepStudio({
                   min="0"
                   step="0.5"
                   value={cropTopMm}
-                  onChange={(e) => setCropTopMm(Math.max(0, parseFloat(e.target.value) || 0))}
+                  onChange={(e) => {
+                    setAutoTrimPageBoxes(null);
+                    setCropTopMm(Math.max(0, parseFloat(e.target.value) || 0));
+                  }}
                   className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-mono"
                 />
               </div>
@@ -1828,7 +2453,10 @@ export default function FilePrepStudio({
                   min="0"
                   step="0.5"
                   value={cropBottomMm}
-                  onChange={(e) => setCropBottomMm(Math.max(0, parseFloat(e.target.value) || 0))}
+                  onChange={(e) => {
+                    setAutoTrimPageBoxes(null);
+                    setCropBottomMm(Math.max(0, parseFloat(e.target.value) || 0));
+                  }}
                   className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-mono"
                 />
               </div>
@@ -1839,7 +2467,10 @@ export default function FilePrepStudio({
                   min="0"
                   step="0.5"
                   value={cropLeftMm}
-                  onChange={(e) => setCropLeftMm(Math.max(0, parseFloat(e.target.value) || 0))}
+                  onChange={(e) => {
+                    setAutoTrimPageBoxes(null);
+                    setCropLeftMm(Math.max(0, parseFloat(e.target.value) || 0));
+                  }}
                   className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-mono"
                 />
               </div>
@@ -1850,7 +2481,10 @@ export default function FilePrepStudio({
                   min="0"
                   step="0.5"
                   value={cropRightMm}
-                  onChange={(e) => setCropRightMm(Math.max(0, parseFloat(e.target.value) || 0))}
+                  onChange={(e) => {
+                    setAutoTrimPageBoxes(null);
+                    setCropRightMm(Math.max(0, parseFloat(e.target.value) || 0));
+                  }}
                   className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-mono"
                 />
               </div>
@@ -1861,6 +2495,7 @@ export default function FilePrepStudio({
                 <button
                   key={v}
                   onClick={() => {
+                    setAutoTrimPageBoxes(null);
                     setCropTopMm(v);
                     setCropBottomMm(v);
                     setCropLeftMm(v);
@@ -1895,6 +2530,242 @@ export default function FilePrepStudio({
                 <option value="even">Chỉ trang Chẵn (2, 4, 6...)</option>
                 <option value="current">Chỉ trang đang xem (#{activePageIdx + 1})</option>
               </select>
+            </div>
+          </div>
+        )}
+
+        {currentTool === 'splitSheet' && (
+          <div data-testid="split-sheet-panel" className="flex flex-col gap-2.5">
+            {rawPages.length > 1 && (
+              <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-2.5 flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10.5px] font-bold text-slate-700">Trang nguồn cần tách:</span>
+                  <select
+                    value={Math.min(activePageIdx, rawPages.length - 1)}
+                    onChange={(e) => setActivePageIdx(Number(e.target.value) || 0)}
+                    className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono font-bold text-[#087F5B]"
+                  >
+                    {rawPages.map((pg, idx) => (
+                      <option key={pg.origIndex} value={idx}>
+                        {`Trang ${idx + 1}/${rawPages.length} (${pg.widthMm}×${pg.heightMm}mm)`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <label className="flex items-center justify-between gap-2 text-[11px] font-bold text-[#064E3B] bg-[#E6F4EF]/80 px-2.5 py-1.5 rounded-lg border border-[#087F5B]/30 cursor-pointer">
+                  <span>{`Tách toàn bộ các trang (${rawPages.length} trang)`}</span>
+                  <input
+                    type="checkbox"
+                    data-testid="split-all-pages-toggle"
+                    checked={splitAllPages}
+                    onChange={(e) => setSplitAllPages(e.target.checked)}
+                    className="accent-[#087F5B]"
+                  />
+                </label>
+              </div>
+            )}
+
+            <div className="rounded-xl bg-[#E6F4EF]/75 border border-[#087F5B]/30 p-2.5 flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11.5px] font-extrabold text-[#064E3B]">
+                  Thông số nhận diện &amp; tách tem
+                </span>
+                <button
+                  type="button"
+                  onClick={() => runSplitSheetScan(true)}
+                  disabled={!pdfBytes || rawPages.length === 0 || splitScanning}
+                  className="px-2.5 py-1 rounded-lg bg-[#087F5B] hover:bg-[#06694B] text-white text-[11px] font-bold cursor-pointer disabled:opacity-40 shadow-2xs"
+                >
+                  {splitScanning ? 'Đang quét...' : '↻ Quét lại'}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[10.5px] font-semibold text-slate-700">
+                    Khoảng hở tách mẫu (mm)
+                  </label>
+                  <input
+                    type="number"
+                    min="0.5"
+                    max="50"
+                    step="0.5"
+                    value={splitMinGapMm}
+                    onChange={(e) => setSplitMinGapMm(Math.max(0.5, parseFloat(e.target.value) || 2.5))}
+                    className="w-20 bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono font-bold text-[#087F5B] text-right"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[10.5px] font-semibold text-slate-700">
+                    Lề bù Bleed quanh mỗi tem (mm)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="20"
+                    step="0.5"
+                    value={splitPaddingMm}
+                    onChange={(e) => setSplitPaddingMm(Math.max(0, parseFloat(e.target.value) ?? 1.5))}
+                    className="w-20 bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono font-bold text-slate-800 text-right"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[10.5px] font-semibold text-slate-700">
+                    Kích thước tem tối thiểu (mm)
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="200"
+                    step="1"
+                    value={splitMinSizeMm}
+                    onChange={(e) => setSplitMinSizeMm(Math.max(1, parseFloat(e.target.value) || 8))}
+                    className="w-20 bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono font-bold text-slate-800 text-right"
+                  />
+                </div>
+
+                {/* Ignore old printer corner crop marks (`ignoreEdgeMarginMm`) */}
+                <div className="pt-1.5 border-t border-[#087F5B]/15 flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[10.5px] font-semibold text-[#064E3B]">
+                      Bỏ qua bon cắt cũ sát mép (mm)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="80"
+                      step="1"
+                      value={splitIgnoreEdgeMm}
+                      onChange={(e) =>
+                        setSplitIgnoreEdgeMm(Math.max(0, parseFloat(e.target.value) || 0))
+                      }
+                      className="w-20 bg-white border border-[#087F5B]/35 rounded-lg px-2 py-1 text-xs font-mono font-bold text-[#087F5B] text-right"
+                    />
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {[
+                      { val: 0, label: 'Tắt (0)' },
+                      { val: 5, label: '5 mm' },
+                      { val: 10, label: '10 mm' },
+                      { val: 15, label: '15 mm' },
+                    ].map((pill) => (
+                      <button
+                        key={pill.val}
+                        type="button"
+                        onClick={() => setSplitIgnoreEdgeMm(pill.val)}
+                        className={`py-1 rounded-lg text-[10px] font-mono font-bold border cursor-pointer transition-colors ${
+                          Number(splitIgnoreEdgeMm) === pill.val
+                            ? 'bg-[#087F5B] text-white border-[#087F5B]'
+                            : 'bg-white text-[#064E3B] border-[#087F5B]/25 hover:bg-[#DDF5EC]'
+                        }`}
+                      >
+                        {pill.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <label className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[#064E3B] bg-white px-2.5 py-1.5 rounded-lg border border-[#087F5B]/25 cursor-pointer">
+                <span>Tự nắn thẳng tem bị nghiêng</span>
+                <input
+                  type="checkbox"
+                  checked={splitAutoStraighten}
+                  onChange={(e) => setSplitAutoStraighten(e.target.checked)}
+                  className="accent-[#087F5B]"
+                />
+              </label>
+            </div>
+
+            <div className="rounded-xl bg-white border border-slate-200 p-2.5 flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[11px] font-extrabold text-slate-800">
+                  Danh sách mẫu tem ({selectedSplitCount}/{splitIslands.length})
+                </span>
+                {splitIslands.length > 0 && (
+                  <div className="flex items-center gap-1.5 text-[10.5px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSplitIslands((prev) => prev.map((it) => ({ ...it, selected: true })))
+                      }
+                      className="text-[#087F5B] hover:underline cursor-pointer"
+                    >
+                      Chọn tất cả
+                    </button>
+                    <span className="text-slate-300">|</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSplitIslands((prev) => prev.map((it) => ({ ...it, selected: false })))
+                      }
+                      className="text-slate-500 hover:text-rose-600 hover:underline cursor-pointer"
+                    >
+                      Bỏ chọn
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {splitIslands.length === 0 ? (
+                <div className="text-[11px] text-slate-400 py-2 text-center">
+                  {!pdfBytes
+                    ? 'Tải tờ PDF gộp nhiều mẫu tem để tự động nhận diện...'
+                    : splitScanning
+                    ? 'Đang quét tách các cụm mẫu tem trên trang...'
+                    : 'Không tìm thấy mẫu tem rời nào thỏa điều kiện kích thước.'}
+                </div>
+              ) : (
+                <div className="flex flex-col gap-1 max-h-56 overflow-y-auto pr-0.5">
+                  {splitIslands.map((island) => {
+                    const isSel = island.selected !== false;
+                    return (
+                      <label
+                        key={island.id}
+                        className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg border text-[11px] cursor-pointer transition-colors ${
+                          isSel
+                            ? 'bg-[#E6F4EF]/65 border-[#087F5B]/35 text-[#064E3B]'
+                            : 'bg-slate-50 border-slate-200 text-slate-400'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={isSel}
+                            onChange={(e) =>
+                              setSplitIslands((prev) =>
+                                prev.map((it) =>
+                                  it.id === island.id ? { ...it, selected: e.target.checked } : it
+                                )
+                              )
+                            }
+                            className="accent-[#087F5B] shrink-0"
+                          />
+                          <span className="font-mono font-bold truncate">
+                            {`${island.displayLabel || island.label}: ${island.widthMm.toFixed(1)} × ${island.heightMm.toFixed(1)} mm`}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0 text-[10px] font-mono">
+                          {Math.abs(island.estimatedTiltDeg || 0) >= 1.5 && (
+                            <span className="px-1 py-0.5 rounded bg-amber-100 text-amber-800 font-bold">
+                              {island.estimatedTiltDeg > 0 ? '+' : ''}
+                              {island.estimatedTiltDeg}°
+                            </span>
+                          )}
+                          <span className="text-slate-500">{island.areaCm2}cm²</span>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="text-[10px] text-[#064E3B] bg-[#DDF5EC]/60 rounded-lg px-2 py-1.5 leading-snug">
+                Xuất <strong>100% Vector gốc</strong> qua <code>embedPage(clipBox)</code> — giữ nguyên độ nét chữ nhỏ, mã vạch &amp; màu CMYK/Spot.
+              </div>
             </div>
           </div>
         )}
@@ -2375,7 +3246,7 @@ export default function FilePrepStudio({
             />
 
             <div>
-              <label className="text-[10px] text-slate-500">Trang lấy từ file chèn (insertPagesExpr)</label>
+              <label className="text-[10px] text-slate-500">Trang lấy từ file chèn (VD: all, 1-3, 5)</label>
               <input
                 type="text"
                 value={insertPagesExpr}
@@ -2828,33 +3699,67 @@ export default function FilePrepStudio({
           </div>
         )}
 
-        {/* ACTION BUTTONS */}
-        <div className="mt-auto pt-3 border-t border-slate-100 flex flex-col gap-2">
-          <button
-            onClick={() => handleExportOrImpose('apply')}
-            disabled={loading || !pdfBytes}
-            className="w-full py-2.5 rounded-xl bg-[#087F5B] hover:bg-[#06694B] text-white text-xs font-bold cursor-pointer disabled:opacity-40 shadow-xs"
-          >
-            ✅ Áp dụng lên File đang mở (Làm tiếp công cụ khác)
-          </button>
-          <button
-            onClick={() => handleExportOrImpose('impose')}
-            disabled={loading || !pdfBytes}
-            className="w-full py-2.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold cursor-pointer disabled:opacity-40 shadow-xs"
-          >
-            🚀 Áp dụng &amp; Đưa sang Bình Bài In
-          </button>
-          <button
-            onClick={() => handleExportOrImpose('download')}
-            disabled={loading || !pdfBytes}
-            className="w-full py-2 rounded-lg bg-[#17212F] hover:bg-slate-800 text-white text-xs font-bold cursor-pointer disabled:opacity-40"
-          >
-            {loading
-              ? 'Đang xử lý PDF...'
-              : currentTool === 'split' && rawPages.length > Math.max(1, parseInt(splitChunkSize, 10) || 2000)
-              ? `Tải Gói ZIP (${Math.ceil(rawPages.length / Math.max(1, parseInt(splitChunkSize, 10) || 2000))} file PDF)`
-              : 'Tải File PDF Đã Xử Lý'}
-          </button>
+        </div>
+
+        {/* STICKY ACTION BUTTONS */}
+        <div className="shrink-0 bg-white px-3.5 py-2.5 border-t border-slate-200 shadow-[0_-4px_12px_rgba(15,23,42,0.05)] flex flex-col gap-1.5">
+          {(() => {
+            const missingSecondaryPdf =
+              (currentTool === 'insertPages' && !insertPdfBytes) ||
+              (currentTool === 'pdfOverlay' && !vectorOverlayBytes);
+            const commonDisabled =
+              loading ||
+              !pdfBytes ||
+              missingSecondaryPdf ||
+              (currentTool === 'splitSheet' && selectedSplitCount === 0);
+            return (
+              <>
+                <button
+                  onClick={() => handleExportOrImpose('apply')}
+                  disabled={commonDisabled}
+                  className="w-full py-2 rounded-xl bg-[#087F5B] hover:bg-[#06694B] text-white text-xs font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shadow-xs"
+                >
+                  ✅ Áp dụng lên File đang mở (Làm tiếp công cụ khác)
+                </button>
+                <button
+                  onClick={() =>
+                    handleExportOrImpose('impose', currentTool === 'splitSheet' ? 'sticker' : undefined)
+                  }
+                  disabled={commonDisabled}
+                  className="w-full py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shadow-xs"
+                >
+                  {currentTool === 'splitSheet'
+                    ? '🚀 Đẩy sang Bình Bài / Tạo Đường Cắt'
+                    : '🚀 Áp dụng & Đưa sang Bình Bài In'}
+                </button>
+                {currentTool === 'splitSheet' && (
+                  <button
+                    type="button"
+                    onClick={() => handleExportOrImpose('impose', 'bleed')}
+                    disabled={loading || !pdfBytes || selectedSplitCount === 0}
+                    className="w-full py-1.5 rounded-xl bg-[#E6F4EF] hover:bg-[#DDF5EC] border border-[#087F5B]/40 text-[#064E3B] text-xs font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    {`✂️ Đẩy sang Bù xén & Tạo Đường Cắt (${selectedSplitCount} tem)`}
+                  </button>
+                )}
+                <button
+                  onClick={() => handleExportOrImpose('download')}
+                  disabled={commonDisabled}
+                  className="w-full py-2 rounded-lg bg-[#17212F] hover:bg-slate-800 text-white text-xs font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  {loading
+                    ? 'Đang xử lý PDF...'
+                    : missingSecondaryPdf
+                    ? 'Chọn file PDF phụ ở trên trước khi xử lý'
+                    : currentTool === 'splitSheet'
+                    ? `Tải xuống PDF đã tách (${selectedSplitCount} trang)`
+                    : currentTool === 'split' && rawPages.length > Math.max(1, parseInt(splitChunkSize, 10) || 2000)
+                    ? `Tải Gói ZIP (${Math.ceil(rawPages.length / Math.max(1, parseInt(splitChunkSize, 10) || 2000))} file PDF)`
+                    : 'Tải File PDF Đã Xử Lý'}
+                </button>
+              </>
+            );
+          })()}
         </div>
       </aside>
     </div>

@@ -12,6 +12,11 @@ import {
 } from '../engine/pairPreviewEngine';
 import { useDragPan } from '../hooks/useDragPan';
 import { PrepressRulerBar } from './PrintKitUI';
+import {
+  getCachedFileBytes,
+  getCachedCanvasPreviewPages,
+  setCachedCanvasPreviewPages,
+} from '../engine/workspaceDocumentCache';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.mjs';
 
@@ -113,8 +118,7 @@ export default function PdfCanvasPreview({
         stage: `Đang đọc cấu trúc MediaBox / TrimBox & đường bế (${fileIdx}/${totalFiles})...`,
       });
       await new Promise((r) => setTimeout(r, 0));
-      const buffer = await entry.file.arrayBuffer();
-      const bytes = new Uint8Array(buffer);
+      const bytes = await getCachedFileBytes(entry.file);
 
       const boxesMeta = [];
       try {
@@ -219,7 +223,7 @@ export default function PdfCanvasPreview({
         const offscreen = document.createElement('canvas');
         offscreen.width = viewport.width;
         offscreen.height = viewport.height;
-        const offCtx = offscreen.getContext('2d');
+        const offCtx = offscreen.getContext('2d', { willReadFrequently: true });
         await page.render({ canvasContext: offCtx, viewport, background: 'rgba(0,0,0,0)' }).promise;
 
         // Preserve alpha transparency (PNG) for cut-out stickers so tightly nested previews
@@ -267,7 +271,7 @@ export default function PdfCanvasPreview({
         // Detect tight Ink Bounding Box (Auto-Crop whitespace around artwork)
         let inkBox = null;
         try {
-          const ctx2d = offscreen.getContext('2d');
+          const ctx2d = offscreen.getContext('2d', { willReadFrequently: true });
           const cw = offscreen.width;
           const ch = offscreen.height;
           const imgData = ctx2d.getImageData(0, 0, cw, ch).data;
@@ -322,6 +326,18 @@ export default function PdfCanvasPreview({
     };
 
     const syncAll = async () => {
+      // Hydrate local fileCacheRef instantaneously (0ms) from shared workspace cache on studio remount
+      for (const entry of sourceFiles) {
+        if (!fileCacheRef.current.has(entry.id)) {
+          const sharedPages = getCachedCanvasPreviewPages(entry.file);
+          if (sharedPages && sharedPages.length > 0) {
+            fileCacheRef.current.set(
+              entry.id,
+              sharedPages.map((p) => ({ ...p, fileId: entry.id, fileName: entry.file.name }))
+            );
+          }
+        }
+      }
       const missing = sourceFiles.filter((f) => !fileCacheRef.current.has(f.id));
       if (missing.length > 0) setPdfLoading(true);
       try {
@@ -329,7 +345,10 @@ export default function PdfCanvasPreview({
           if (cancelled) return;
           const entry = missing[idx];
           const parsed = await parseSingleFile(entry, idx + 1, missing.length);
-          if (!cancelled) fileCacheRef.current.set(entry.id, parsed);
+          if (!cancelled) {
+            fileCacheRef.current.set(entry.id, parsed);
+            setCachedCanvasPreviewPages(entry.file, parsed);
+          }
         }
 
         if (cancelled) return;
@@ -554,7 +573,8 @@ export default function PdfCanvasPreview({
         if (layerFilter === 'overlay') {
           ctx.globalAlpha = Math.max(0.1, Math.min(1, Number(overlayArtworkOpacity) || 0.72));
         }
-        for (const p of activeSheet.placements) {
+        for (let pIdx = 0; pIdx < activeSheet.placements.length; pIdx++) {
+          const p = activeSheet.placements[pIdx];
           const v1Pg =
             p.v1Placement && Array.isArray(v1ArtworkPages) && v1ArtworkPages[p.artworkPageIdx ?? 0]
               ? v1ArtworkPages[p.artworkPageIdx ?? 0]
@@ -607,6 +627,13 @@ export default function PdfCanvasPreview({
           const trimCenterXInMedia = (offLeft + srcTrimW / 2) * sx * scale;
           const trimCenterYInMedia = (offTop + srcTrimH / 2) * sy * scale;
 
+          const matchingCutPath =
+            !p.v1Placement &&
+              Array.isArray(activeSheet.stickerCutPaths) &&
+              activeSheet.stickerCutPaths.length === activeSheet.placements.length
+              ? activeSheet.stickerCutPaths[pIdx]
+              : null;
+
           ctx.save();
           ctx.beginPath();
           if (p.v1Placement && Array.isArray(p.bleedBeziersMm) && p.bleedBeziersMm.length >= 2) {
@@ -625,6 +652,21 @@ export default function PdfCanvasPreview({
               }
             }
             ctx.closePath();
+          } else if (matchingCutPath?.kind === 'ellipse') {
+            const bAvgX = (p.clipBleed.left + p.clipBleed.right) / 2;
+            const bAvgY = (p.clipBleed.top + p.clipBleed.bottom) / 2;
+            ctx.ellipse(
+              matchingCutPath.cx * scale,
+              matchingCutPath.cy * scale,
+              Math.max(1, (matchingCutPath.rx + bAvgX) * scale),
+              Math.max(1, (matchingCutPath.ry + bAvgY) * scale),
+              0,
+              0,
+              Math.PI * 2
+            );
+          } else if (matchingCutPath?.kind === 'rect' && (matchingCutPath.r || 0) > 0 && ctx.roundRect) {
+            const rad = Math.min(((matchingCutPath.r || 0) + Math.max(p.clipBleed.left, p.clipBleed.top)) * scale, clipW / 2, clipH / 2);
+            ctx.roundRect(clipX, clipY, clipW, clipH, rad);
           } else {
             ctx.rect(clipX, clipY, clipW, clipH);
           }
@@ -939,8 +981,9 @@ export default function PdfCanvasPreview({
         const y1Px = (Number.isFinite(dsl.y1) ? dsl.y1 : dsl.axis === 'horizontal' ? dsl.posMm : 0) * scale;
         const x2Px =
           (Number.isFinite(dsl.x2) ? dsl.x2 : dsl.axis === 'vertical' ? dsl.posMm : sheetDim.width) * scale;
-        const y2Px =
+        const rawY2Px =
           (Number.isFinite(dsl.y2) ? dsl.y2 : dsl.axis === 'horizontal' ? dsl.posMm : sheetDim.height) * scale;
+        const y2Px = dsl.axis === 'vertical' ? Math.min(rawY2Px, Math.max(y1Px + 10, canvasHeight - 7 * scale)) : rawY2Px;
 
         ctx.save();
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
@@ -1086,31 +1129,40 @@ export default function PdfCanvasPreview({
         ctx.save();
         if (activeSheet.isV1Authoritative) {
           ctx.fillStyle = '#0f172a';
-          ctx.font = `${Math.max(8, Math.round(2.6 * scale))}px Helvetica, Arial, sans-serif`;
+          ctx.font = `${Math.max(8, Math.round(2.5 * scale))}px Helvetica, Arial, sans-serif`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           if (v1SheetSlug?.rotationDeg === 90 && Number.isFinite(v1SheetSlug.xMm)) {
             const slugX = v1SheetSlug.xMm * scale;
             const slugY = (Number.isFinite(v1SheetSlug.yMm) ? v1SheetSlug.yMm : sheetDim.height / 2) * scale;
+            const maxVertW = Math.max(40, canvasHeight - 24 * scale);
             ctx.translate(slugX, slugY);
             ctx.rotate(-Math.PI / 2);
-            ctx.fillText(resolvedSlugText, 0, 0);
+            ctx.fillText(resolvedSlugText, 0, 0, maxVertW);
           } else {
             const slugX = Number.isFinite(v1SheetSlug?.xMm) ? v1SheetSlug.xMm * scale : canvasWidth / 2;
-            const slugY =
-              (Number.isFinite(v1SheetSlug?.yMm)
-                ? v1SheetSlug.yMm
-                : Number.isFinite(activeSheet.slugYmm)
-                  ? activeSheet.slugYmm
-                  : 8.5) * scale;
-            ctx.fillText(resolvedSlugText, slugX, slugY);
+            let slugYmm = Number.isFinite(v1SheetSlug?.yMm)
+              ? v1SheetSlug.yMm
+              : Number.isFinite(activeSheet.slugYmm)
+                ? activeSheet.slugYmm
+                : 8.5;
+            // Keep horizontal bottom slug cleanly inside the outer margin (below the magenta safe-zone border)
+            const safeBottomBorderMm = sheetDim.height - mB;
+            if (mB >= 5 && Math.abs(slugYmm - safeBottomBorderMm) < 2.2) {
+              slugYmm = Math.min(sheetDim.height - 2.2, safeBottomBorderMm + Math.max(2.6, mB * 0.45));
+            }
+            const maxHorizW = Math.max(40, canvasWidth - Math.max(20, (mL + mR)) * scale);
+            ctx.fillText(resolvedSlugText, slugX, slugYmm * scale, maxHorizW);
           }
         } else {
           ctx.fillStyle = '#334155';
-          ctx.font = `${Math.max(8, Math.round(2.4 * scale))}px monospace`;
-          ctx.textAlign = 'left';
+          const legacySlugFontPx = Math.max(7, Math.min(11, Math.round(2.1 * scale)));
+          ctx.font = `${legacySlugFontPx}px monospace`;
+          ctx.textAlign = 'center';
           ctx.textBaseline = 'bottom';
-          ctx.fillText(resolvedSlugText, 6 * scale, canvasHeight - 2 * scale);
+          const padPx = Math.max(12, 14 * scale);
+          const maxLegacySlugW = Math.max(40, canvasWidth - padPx * 2);
+          ctx.fillText(resolvedSlugText, canvasWidth / 2, canvasHeight - Math.max(3, 2.2 * scale), maxLegacySlugW);
         }
         ctx.restore();
       }
@@ -1255,8 +1307,8 @@ export default function PdfCanvasPreview({
       {!pdfLoading && !inspectedPage && parityCheck && !(parityCheck.summaryMessage || '').includes('Chưa có kế hoạch Preview V1 hợp lệ') && (parityCheck.status === PARITY_STATUS.MISMATCH || parityCheck.status === PARITY_STATUS.WARNING) && (
         <div
           className={`w-full px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold border-b shrink-0 ${parityCheck.status === PARITY_STATUS.MISMATCH
-              ? 'bg-rose-600 text-white border-rose-700'
-              : 'bg-amber-500 text-slate-950 border-amber-600'
+            ? 'bg-rose-600 text-white border-rose-700'
+            : 'bg-amber-500 text-slate-950 border-amber-600'
             }`}
         >
           <div className="flex items-center gap-2 min-w-0">
@@ -1279,10 +1331,10 @@ export default function PdfCanvasPreview({
           <div className="flex items-center gap-2 flex-wrap">
             <span
               className={`px-2 py-0.5 rounded font-mono font-extrabold text-[10px] ${overlayAnalysis.status === 'PASS'
-                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                  : overlayAnalysis.status === 'WARNING'
-                    ? 'bg-amber-500/20 text-amber-200 border border-amber-500/40'
-                    : 'bg-rose-500/25 text-rose-200 border border-rose-500/50'
+                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                : overlayAnalysis.status === 'WARNING'
+                  ? 'bg-amber-500/20 text-amber-200 border border-amber-500/40'
+                  : 'bg-rose-500/25 text-rose-200 border border-rose-500/50'
                 }`}
             >
               {overlayAnalysis.status === 'PASS'
@@ -1546,19 +1598,19 @@ export default function PdfCanvasPreview({
       </div>
 
       {/* BOTTOM NATIVE DESKTOP STATUS BAR & PRINT GUIDES LEGEND */}
-      <div className="h-8 px-3 bg-[#FFFFFF] border-t border-[#E2E8F0] flex items-center justify-between gap-3 text-[11px] text-[#64748B] shrink-0 select-none">
-        <div className="flex items-center gap-3 font-mono">
+      <div className="h-8 px-3 bg-[#FFFFFF] border-t border-[#E2E8F0] flex items-center justify-between gap-3 text-[11px] text-[#64748B] shrink-0 select-none overflow-hidden">
+        <div className="flex items-center gap-2.5 font-mono whitespace-nowrap shrink-0">
           {sheets.length > 0 && !inspectedPage ? (
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1 whitespace-nowrap shrink-0">
               <button
                 onClick={() => setCurrentSheetIndex(Math.max(0, safeIndex - 1))}
                 disabled={safeIndex === 0}
                 title="Tờ trước"
-                className="w-5 h-5 rounded hover:bg-[#F3F5F7] text-[#17212F] font-bold disabled:opacity-30 cursor-pointer flex items-center justify-center"
+                className="w-5 h-5 rounded hover:bg-[#F3F5F7] text-[#17212F] font-bold disabled:opacity-30 cursor-pointer flex items-center justify-center shrink-0"
               >
                 ‹
               </button>
-              <span className="font-semibold text-[#17212F]">
+              <span className="font-semibold text-[#17212F] whitespace-nowrap">
                 Tờ {activeSheet.physicalSheet}/{sheets.length}
                 {activeSheet.runCount > 1 ? ` (×${activeSheet.runCount})` : ''}
                 {plan.summary.physicalSheets > sheets.length ? ` · Tổng ${plan.summary.physicalSheets} tờ` : ''}
@@ -1567,11 +1619,11 @@ export default function PdfCanvasPreview({
                 onClick={() => setCurrentSheetIndex(Math.min(sheets.length - 1, safeIndex + 1))}
                 disabled={safeIndex >= sheets.length - 1}
                 title="Tờ sau"
-                className="w-5 h-5 rounded hover:bg-[#F3F5F7] text-[#17212F] font-bold disabled:opacity-30 cursor-pointer flex items-center justify-center"
+                className="w-5 h-5 rounded hover:bg-[#F3F5F7] text-[#17212F] font-bold disabled:opacity-30 cursor-pointer flex items-center justify-center shrink-0"
               >
                 ›
               </button>
-              <span className="text-[#087F5B] font-sans font-semibold ml-1">
+              <span className="text-[#087F5B] font-sans font-semibold ml-1 whitespace-nowrap">
                 {activeSheet.side === 'Front'
                   ? 'Mặt trước'
                   : activeSheet.side === 'Back'
@@ -1581,57 +1633,55 @@ export default function PdfCanvasPreview({
               </span>
             </div>
           ) : (
-            <span className="font-semibold text-[#17212F]">
+            <span className="font-semibold text-[#17212F] whitespace-nowrap">
               {pages.length > 0 ? `Trang ${(inspectedPageIndex ?? 0) + 1}/${pages.length}` : 'Chưa mở tài liệu'}
             </span>
           )}
-          <span className="text-[#CBD5E1]">|</span>
-          <span>
+          <span className="text-[#CBD5E1] shrink-0">|</span>
+          <span className="whitespace-nowrap shrink-0">
             {sheetDim.width.toFixed(1)} × {sheetDim.height.toFixed(1)} mm
           </span>
-          <span className="text-[#CBD5E1]">|</span>
-          <span>Zoom {Math.round(zoom * 100)}%</span>
+          <span className="text-[#CBD5E1] shrink-0">|</span>
+          <span className="whitespace-nowrap shrink-0">Zoom {Math.round(zoom * 100)}%</span>
           {cursorMm && (
             <>
-              <span className="text-[#CBD5E1]">|</span>
-              <span className="text-[#087F5B] font-semibold">
+              <span className="text-[#CBD5E1] shrink-0">|</span>
+              <span className="text-[#087F5B] font-semibold whitespace-nowrap shrink-0">
                 X: {cursorMm.x.toFixed(1)} mm · Y: {cursorMm.y.toFixed(1)} mm
               </span>
             </>
           )}
         </div>
 
-        <div className="hidden md:flex items-center gap-3 overflow-x-auto" data-testid="canvas-legend-bar">
+        <div className="hidden md:flex items-center gap-2.5 min-w-0 overflow-x-auto" data-testid="canvas-legend-bar">
           {parityCheck?.status === PARITY_STATUS.VERIFIED && (
-            <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[#064E3B] font-semibold text-[10px] whitespace-nowrap">
+            <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[#064E3B] font-semibold text-[10px] whitespace-nowrap shrink-0">
               ✓ Khớp PDF xuất
             </span>
           )}
-          <span className="flex items-center gap-1.5 whitespace-nowrap">
+          <span className="flex items-center gap-1.5 whitespace-nowrap shrink-0">
             <span className="w-3.5 border-t-[1.5px] border-[#e11d48] inline-block" /> Đường cắt (CutContour)
           </span>
-          <span className="flex items-center gap-1.5 whitespace-nowrap">
+          <span className="flex items-center gap-1.5 whitespace-nowrap shrink-0">
             <span className="w-3.5 border-t-[1.5px] border-dashed border-[#06b6d4] inline-block" /> Tràn nền (Bleed)
           </span>
           {(showSafeZoneOverlay || plan?.mode === 'sticker' || activeSheet?.isV1Authoritative) && (
-            <span className="flex items-center gap-1.5 whitespace-nowrap">
+            <span className="flex items-center gap-1.5 whitespace-nowrap shrink-0">
               <span className="w-3.5 border-t-[1.5px] border-[#ec008c] inline-block" /> Vùng in an toàn (tự ẩn khi xuất)
             </span>
           )}
-          {((Array.isArray(activeSheet?.quietZoneRectsMm) && activeSheet.quietZoneRectsMm.length > 0) ||
-            (Array.isArray(activeSheet?.pontMarks) && activeSheet.pontMarks.length > 0) ||
-            (Array.isArray(activeSheet?.marks?.registrations) && activeSheet.marks.registrations.length > 0)) && (
-              <span className="flex items-center gap-1.5 whitespace-nowrap">
-                <span className="w-3.5 border-t-[1.5px] border-dashed border-amber-500 inline-block" /> Vùng trống mắt đọc boong
-              </span>
-            )}
+          {Array.isArray(activeSheet?.quietZoneRectsMm) && activeSheet.quietZoneRectsMm.length > 0 && (
+            <span className="flex items-center gap-1.5 whitespace-nowrap shrink-0">
+              <span className="w-3.5 border-t-[1.5px] border-dashed border-amber-500 inline-block" /> Vùng trống mắt đọc boong
+            </span>
+          )}
           {activeSheet?.dutchSplitLineMm?.active && (
-            <span className="flex items-center gap-1.5 whitespace-nowrap text-amber-700 font-semibold">
+            <span className="flex items-center gap-1.5 whitespace-nowrap shrink-0 text-amber-700 font-semibold">
               <span className="w-3.5 border-t-[1.5px] border-dashed border-[#d97706] inline-block" /> Nhát dao 1 (Dutch Cut)
             </span>
           )}
           {showSafeArea && (
-            <span className="flex items-center gap-1.5 whitespace-nowrap">
+            <span className="flex items-center gap-1.5 whitespace-nowrap shrink-0">
               <span className="w-3.5 border-t-[1.5px] border-dashed border-[#087F5B] inline-block" /> Lề an toàn ({safeInsetMm}mm)
             </span>
           )}

@@ -761,12 +761,23 @@ export function ExportSplitButton({
   primaryDisabled = false,
   loading = false,
   menuItems = [],
+  dropUp = false,
+  fullWidth = false,
 }) {
   const [open, setOpen] = useState(false);
+  const [resolvedDropUp, setResolvedDropUp] = useState(Boolean(dropUp));
   const containerRef = useRef(null);
 
   useEffect(() => {
     if (!open) return undefined;
+
+    if (dropUp) {
+      setResolvedDropUp(true);
+    } else if (containerRef.current && typeof window !== 'undefined') {
+      const rect = containerRef.current.getBoundingClientRect();
+      const spaceBelow = window.innerHeight - rect.bottom;
+      setResolvedDropUp(spaceBelow < 320 && rect.top > spaceBelow);
+    }
 
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
@@ -787,18 +798,23 @@ export function ExportSplitButton({
       document.removeEventListener('keydown', handleKeyDown);
       document.removeEventListener('mousedown', handleMouseDown);
     };
-  }, [open]);
+  }, [open, dropUp]);
 
   const hasMenu = Array.isArray(menuItems) && menuItems.length > 0;
   const isBtnDisabled = primaryDisabled || loading;
+  const allMenuDisabled =
+    hasMenu && menuItems.filter((it) => it && it.label).every((it) => Boolean(it.disabled));
+  const isChevronDisabled = loading || allMenuDisabled;
 
   return (
-    <div ref={containerRef} className="relative inline-flex items-stretch">
+    <div ref={containerRef} className={`relative inline-flex items-stretch ${fullWidth ? 'w-full' : ''}`}>
       <button
         type="button"
         disabled={isBtnDisabled}
         onClick={() => !isBtnDisabled && onPrimaryClick && onPrimaryClick()}
-        className={`inline-flex items-center gap-1.5 h-8 px-3 text-xs font-bold text-white transition-colors ${
+        className={`inline-flex items-center justify-center gap-1.5 h-8 px-3 text-xs font-bold text-white transition-colors ${
+          fullWidth ? 'flex-1 min-w-0' : ''
+        } ${
           hasMenu ? 'rounded-l-lg' : 'rounded-lg'
         } ${
           isBtnDisabled
@@ -807,33 +823,40 @@ export function ExportSplitButton({
         }`}
       >
         {loading ? (
-          <svg className="w-3.5 h-3.5 animate-spin" viewBox="0 0 24 24" fill="none">
+          <svg className="w-3.5 h-3.5 animate-spin shrink-0" viewBox="0 0 24 24" fill="none">
             <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="2.5" opacity="0.3" />
             <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
           </svg>
         ) : (
           <PkIcon name="download" className="w-3.5 h-3.5 shrink-0" />
         )}
-        <span className="whitespace-nowrap">{primaryLabel}</span>
+        <span className="whitespace-nowrap truncate">{primaryLabel}</span>
       </button>
 
       {hasMenu && (
         <button
           type="button"
-          onClick={() => setOpen((v) => !v)}
+          disabled={isChevronDisabled}
+          onClick={() => !isChevronDisabled && setOpen((v) => !v)}
           aria-haspopup="menu"
           aria-expanded={open}
           aria-label="Tùy chọn xuất khác"
-          className="inline-flex items-center justify-center w-7 h-8 rounded-r-lg border-l border-white/25 bg-[#087F5B] hover:bg-[#076C4D] active:bg-[#065A40] text-white transition-colors cursor-pointer shadow-xs"
+          className={`inline-flex items-center justify-center w-8 h-8 rounded-r-lg border-l border-white/25 text-white transition-colors shrink-0 ${
+            isChevronDisabled
+              ? 'bg-[#087F5B]/55 cursor-not-allowed'
+              : 'bg-[#087F5B] hover:bg-[#076C4D] active:bg-[#065A40] cursor-pointer shadow-xs'
+          }`}
         >
-          <span className="text-[11px] leading-none">▾</span>
+          <span className="text-[11px] leading-none">{resolvedDropUp ? '▴' : '▾'}</span>
         </button>
       )}
 
       {open && hasMenu && (
         <div
           role="menu"
-          className="absolute right-0 top-full mt-1.5 w-64 rounded-xl border border-slate-200 bg-white shadow-xl z-50 py-1.5"
+          className={`absolute right-0 w-72 max-w-[90vw] max-h-[65vh] overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-xl z-50 py-1.5 ${
+            resolvedDropUp ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
+          }`}
         >
           {menuItems.map((item, idx) => {
             if (item.divider && !item.label) {

@@ -18,7 +18,7 @@ export default function OptimizationProgressCard({
   const barWidth = Math.max(6, clampedPct);
 
   const wrapperClass = floating
-    ? 'fixed bottom-5 right-5 z-40 w-[340px] max-w-[calc(100vw-2rem)] pointer-events-auto'
+    ? 'fixed bottom-12 left-5 z-40 w-[340px] max-w-[calc(100vw-2rem)] pointer-events-auto'
     : 'w-full';
 
   return (

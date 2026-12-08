@@ -288,8 +288,8 @@ test('V1-TS-01: EXTRA_V1_PAPER_SIZES exposes D320x360 (32x36cm) and V1 compatibi
     stickerLayout: 'honeycomb',
     stickerShape: 'pdfContour',
   });
-  assert.equal(honeycombCompat.supported, false);
-  assert.ok(honeycombCompat.unsupportedReasons.length > 0);
+  assert.equal(honeycombCompat.supported, true);
+  assert.equal(honeycombCompat.unsupportedReasons.length, 0);
 });
 
 test('V1-TS-02: End-to-end True-Shape Interlock (stickerLayout="nesting") exports PRINT.pdf + CUT.pdf & passes verifyExportedCutPdfGeometry + Avitech 5mm arm & 0.50mm dashes', async () => {
