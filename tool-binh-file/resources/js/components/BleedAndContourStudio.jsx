@@ -116,6 +116,7 @@ export default function BleedAndContourStudio({
   const [simplifyMm, setSimplifyMm] = useState(0.18); // ~0.45px equivalent
   const [minAreaMm2, setMinAreaMm2] = useState(8.0);
   const [mergeGapMm, setMergeGapMm] = useState(0.35); // Intra-sticker detail merge gap (mm)
+  const [cleanPrintedOutlines, setCleanPrintedOutlines] = useState(true); // Auto-remove broken 1px gray outlines & merge close satellites
   const [ignoreCornerMarks, setIgnoreCornerMarks] = useState(true);
   const [contoursMm, setContoursMm] = useState([]);
   const [imagePlacementsMm, setImagePlacementsMm] = useState([]);
@@ -609,7 +610,8 @@ export default function BleedAndContourStudio({
 
     setLoading(true);
     try {
-      if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+      const lowerName = (file.name || '').toLowerCase();
+      if (file.type === 'application/pdf' || lowerName.endsWith('.pdf') || lowerName.endsWith('.ai')) {
         setSourceType('pdf');
         const bytes = await getCachedFileBytes(file);
         const fileSig = computeFileSignature(bytes, file.name);
@@ -993,6 +995,7 @@ export default function BleedAndContourStudio({
           forcePngAlpha: dielineMode === DIELINE_MODES.PNG_ALPHA,
           manualMaskCanvas: manualMaskCanvasRef.current,
           whiteThreshold: whiteBgThreshold,
+          cleanPrintedOutlines,
         });
         const traced = extractStickerContoursFromImage(traceInputCanvas, sizeMm.w, sizeMm.h, {
           offsetMm,
@@ -1065,6 +1068,7 @@ export default function BleedAndContourStudio({
     simplifyMm,
     minAreaMm2,
     mergeGapMm,
+    cleanPrintedOutlines,
     shapeMode,
     detailMode,
     ignoreCornerMarks,
@@ -1970,7 +1974,7 @@ export default function BleedAndContourStudio({
           <div className="relative border border-dashed border-[#CBD5E1] hover:border-[#087F5B] rounded-lg p-2.5 text-center cursor-pointer bg-[#F8FAFC] hover:bg-[#DDF5EC]/20 transition-colors">
             <input
               type="file"
-              accept=".png,.jpg,.jpeg,.webp,.pdf"
+              accept=".png,.jpg,.jpeg,.webp,.pdf,.ai"
               onChange={(e) => {
                 handleUpload(e.target.files[0]);
                 setBleedCompleted(false);
@@ -2375,6 +2379,18 @@ export default function BleedAndContourStudio({
                       />
                     </div>
                   </div>
+                  <label
+                    className="flex items-center gap-1.5 text-[10px] text-slate-700 font-medium cursor-pointer select-none pt-0.5"
+                    title="Tự động xóa nét cắt xám mảnh đứt khúc vẽ sẵn trên ảnh JPG và gộp sao/trái tim/bóng thoại rời vào thân tem chính"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={cleanPrintedOutlines}
+                      onChange={(e) => setCleanPrintedOutlines(e.target.checked)}
+                      className="rounded accent-[#087F5B]"
+                    />
+                    <span>Tự lọc nét cắt rác &amp; gộp chi tiết rời (chuẩn AI)</span>
+                  </label>
                 </div>
               )}
 

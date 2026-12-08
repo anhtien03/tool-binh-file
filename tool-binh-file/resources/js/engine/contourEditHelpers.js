@@ -98,18 +98,413 @@ function writeRgbaBuffer(buf, createCanvasFn) {
 }
 
 /**
+ * Clean broken thin printed gray die-line wires (1-3px neutral gray outlines on white backgrounds),
+ * micro JPEG dust specks, and cleanly bridge detached satellite details (floating stars, hearts,
+ * speech bubbles, sparks) to their parent sticker on the invisible tracing copy ONLY.
+ *
+ * Original renderedCanvas artwork is NEVER mutated.
+ * Returns { width, height, data, stats: { trashRemoved, mainCount, satellitesMerged } }.
+ */
+export function sanitizeStickerTraceBuffer(src, { bgTolerance = 26 } = {}) {
+  if (!src || !src.data || src.width < 16 || src.height < 16) {
+    return { width: src?.width || 0, height: src?.height || 0, data: src?.data, stats: { trashRemoved: 0, mainCount: 0, satellitesMerged: 0 } };
+  }
+
+  const { width: w, height: h, data } = src;
+  const n = w * h;
+
+  // Detect whether image has meaningful transparency
+  let transparentSamples = 0;
+  let totalSamples = 0;
+  const borderSamples = [];
+  const stepX = Math.max(1, (w / 24) | 0);
+  const stepY = Math.max(1, (h / 24) | 0);
+  for (let y = 2; y < h - 2; y += stepY) {
+    for (let x = 2; x < w - 2; x += stepX) {
+      totalSamples++;
+      const i = (y * w + x) * 4;
+      if (data[i + 3] < 242) {
+        transparentSamples++;
+      } else if (x < w * 0.12 || x > w * 0.88 || y < h * 0.12 || y > h * 0.88) {
+        borderSamples.push([data[i], data[i + 1], data[i + 2]]);
+      }
+    }
+  }
+  const useAlpha = transparentSamples > totalSamples * 0.15;
+
+  let bgR = 255;
+  let bgG = 255;
+  let bgB = 255;
+  if (!useAlpha && borderSamples.length > 0) {
+    borderSamples.sort((a, b) => b[0] + b[1] + b[2] - (a[0] + a[1] + a[2]));
+    const top = borderSamples[Math.floor(borderSamples.length * 0.15)] || borderSamples[0];
+    bgR = top[0];
+    bgG = top[1];
+    bgB = top[2];
+  }
+  const bgLum = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
+
+  // 1. Build foreground mask matching bleedContourEngine.js
+  const fg = new Uint8Array(n);
+  const tolSum = bgTolerance * 2;
+  for (let p = 0; p < n; p++) {
+    const i = p * 4;
+    if (data[i + 3] < 28) continue;
+    if (useAlpha) {
+      fg[p] = 1;
+    } else {
+      const d = Math.abs(data[i] - bgR) + Math.abs(data[i + 1] - bgG) + Math.abs(data[i + 2] - bgB);
+      if (d > tolSum) fg[p] = 1;
+    }
+  }
+
+  // 2. Fill internal holes (4-connected exterior flood fill) so white faces/bellies stay solid
+  const ext = new Uint8Array(n);
+  const q = new Int32Array(n);
+  let head = 0;
+  let tail = 0;
+  const seed = (x, y) => {
+    const p = y * w + x;
+    if (!fg[p] && !ext[p]) {
+      ext[p] = 1;
+      q[tail++] = p;
+    }
+  };
+  for (let x = 0; x < w; x++) {
+    seed(x, 0);
+    seed(x, h - 1);
+  }
+  for (let y = 0; y < h; y++) {
+    seed(0, y);
+    seed(w - 1, y);
+  }
+  while (head < tail) {
+    const p = q[head++];
+    const x = p % w;
+    const y = (p - x) / w;
+    if (x > 0 && !fg[p - 1] && !ext[p - 1]) { ext[p - 1] = 1; q[tail++] = p - 1; }
+    if (x + 1 < w && !fg[p + 1] && !ext[p + 1]) { ext[p + 1] = 1; q[tail++] = p + 1; }
+    if (y > 0 && !fg[p - w] && !ext[p - w]) { ext[p - w] = 1; q[tail++] = p - w; }
+    if (y + 1 < h && !fg[p + w] && !ext[p + w]) { ext[p + w] = 1; q[tail++] = p + w; }
+  }
+  const filled = new Uint8Array(n);
+  for (let p = 0; p < n; p++) filled[p] = ext[p] ? 0 : 1;
+
+  // 3. 2-pass Chebyshev distance to background (measures true stroke thickness of each component)
+  const dist = new Uint16Array(n);
+  for (let p = 0; p < n; p++) dist[p] = filled[p] ? 60000 : 0;
+  for (let x = 0; x < w; x++) {
+    if (dist[x]) dist[x] = 1;
+    if (dist[(h - 1) * w + x]) dist[(h - 1) * w + x] = 1;
+  }
+  for (let y = 0; y < h; y++) {
+    if (dist[y * w]) dist[y * w] = 1;
+    if (dist[y * w + w - 1]) dist[y * w + w - 1] = 1;
+  }
+  for (let y = 1; y < h - 1; y++) {
+    const row = y * w;
+    for (let x = 1; x < w - 1; x++) {
+      const p = row + x;
+      if (!dist[p]) continue;
+      const m = Math.min(dist[p - 1], dist[p - w], dist[p - w - 1], dist[p - w + 1]) + 1;
+      if (m < dist[p]) dist[p] = m;
+    }
+  }
+  for (let y = h - 2; y >= 1; y--) {
+    const row = y * w;
+    for (let x = w - 2; x >= 1; x--) {
+      const p = row + x;
+      if (!dist[p]) continue;
+      const m = Math.min(dist[p + 1], dist[p + w], dist[p + w - 1], dist[p + w + 1]) + 1;
+      if (m < dist[p]) dist[p] = m;
+    }
+  }
+
+  // 4. 8-connected components with thickness & color statistics
+  const vis = new Uint8Array(n);
+  const comps = [];
+  const stack = [];
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const p0 = y * w + x;
+      if (!filled[p0] || vis[p0]) continue;
+      vis[p0] = 1;
+      stack.length = 0;
+      stack.push(p0);
+      const pixels = [];
+      const boundary = [];
+      let minX = x, maxX = x, minY = y, maxY = y;
+      let maxT = 0, sumSat = 0, sumLum = 0, fgCnt = 0;
+      while (stack.length > 0) {
+        const p = stack.pop();
+        const cx = p % w;
+        const cy = (p - cx) / w;
+        pixels.push(p);
+        if (cx < minX) minX = cx;
+        if (cx > maxX) maxX = cx;
+        if (cy < minY) minY = cy;
+        if (cy > maxY) maxY = cy;
+        if (dist[p] > maxT) maxT = dist[p];
+        if (dist[p] === 1) boundary.push([cx, cy]);
+        if (fg[p]) {
+          fgCnt++;
+          const i = p * 4;
+          const r = data[i], g = data[i + 1], b = data[i + 2];
+          sumSat += Math.max(r, g, b) - Math.min(r, g, b);
+          sumLum += 0.299 * r + 0.587 * g + 0.114 * b;
+        }
+        for (let dy = -1; dy <= 1; dy++) {
+          const ny = cy + dy;
+          if (ny < 0 || ny >= h) continue;
+          const nrow = ny * w;
+          for (let dx = -1; dx <= 1; dx++) {
+            if (!dx && !dy) continue;
+            const nx = cx + dx;
+            if (nx < 0 || nx >= w) continue;
+            const np = nrow + nx;
+            if (filled[np] && !vis[np]) {
+              vis[np] = 1;
+              stack.push(np);
+            }
+          }
+        }
+      }
+      const bw = maxX - minX + 1;
+      const bh = maxY - minY + 1;
+      comps.push({
+        pixels,
+        boundary,
+        cnt: pixels.length,
+        minX,
+        maxX,
+        minY,
+        maxY,
+        bw,
+        bh,
+        maxT,
+        fillRatio: pixels.length / Math.max(1, bw * bh),
+        avgSat: sumSat / Math.max(1, fgCnt),
+        avgLum: sumLum / Math.max(1, fgCnt),
+      });
+    }
+  }
+
+  if (comps.length <= 1) {
+    return { width: w, height: h, data, stats: { trashRemoved: 0, mainCount: comps.length, satellitesMerged: 0 } };
+  }
+
+  comps.sort((a, b) => b.cnt - a.cnt);
+  const largest = comps[0].cnt;
+  if (largest < 200) {
+    return { width: w, height: h, data, stats: { trashRemoved: 0, mainCount: comps.length, satellitesMerged: 0 } };
+  }
+
+  // 5. Pass 1: Erase broken thin printed gray cutline arcs & micro specks
+  const trash = [];
+  const kept = [];
+  const canStripGrayWires = !useAlpha && bgLum >= 220;
+  for (const c of comps) {
+    const isThinGrayWire =
+      canStripGrayWires &&
+      c.maxT <= 3 &&
+      c.avgSat <= 18 &&
+      c.avgLum >= 115 &&
+      c.fillRatio < 0.42 &&
+      c.cnt < largest * 0.12;
+    const isMicroSpeck = c.cnt < 24 && c.maxT <= 2;
+    if (isThinGrayWire || isMicroSpeck) {
+      trash.push(c);
+    } else {
+      kept.push(c);
+    }
+  }
+
+  for (const c of trash) {
+    for (let k = 0; k < c.pixels.length; k++) {
+      const p = c.pixels[k];
+      const i = p * 4;
+      data[i] = bgR;
+      data[i + 1] = bgG;
+      data[i + 2] = bgB;
+      data[i + 3] = useAlpha ? 0 : 255;
+      // Also clear 1px neutral light-gray anti-alias halo directly adjacent to erased wire
+      if (canStripGrayWires) {
+        const cx = p % w;
+        const cy = (p - cx) / w;
+        for (let dy = -1; dy <= 1; dy++) {
+          const ny = cy + dy;
+          if (ny < 0 || ny >= h) continue;
+          const nrow = ny * w;
+          for (let dx = -1; dx <= 1; dx++) {
+            if (!dx && !dy) continue;
+            const nx = cx + dx;
+            if (nx < 0 || nx >= w) continue;
+            const np = nrow + nx;
+            if (filled[np]) continue;
+            const ni = np * 4;
+            const nr = data[ni], ng = data[ni + 1], nb = data[ni + 2];
+            if (Math.max(nr, ng, nb) - Math.min(nr, ng, nb) <= 24 && 0.299 * nr + 0.587 * ng + 0.114 * nb >= 175) {
+              data[ni] = bgR;
+              data[ni + 1] = bgG;
+              data[ni + 2] = bgB;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 6. Pass 2: Smoothly bridge close detached satellite details (stars, hearts, speech bubbles, sparks)
+  // to their unambiguous parent sticker on the tracing copy ONLY.
+  const mains = kept.filter((c) => c.cnt >= largest * 0.14 && c.maxT >= 8);
+  const sats = kept.filter((c) => !mains.includes(c));
+  let satellitesMerged = 0;
+
+  if (mains.length >= 1 && sats.length > 0) {
+    const samplePts = (arr, maxN) => {
+      if (arr.length <= maxN) return arr;
+      const step = arr.length / maxN;
+      const out = [];
+      for (let i = 0; i < maxN; i++) out.push(arr[Math.floor(i * step)]);
+      return out;
+    };
+
+    const paintDisk = (px, py, rad) => {
+      const r2 = rad * rad;
+      for (let dy = -rad; dy <= rad; dy++) {
+        const ny = py + dy;
+        if (ny < 0 || ny >= h) continue;
+        const nrow = ny * w;
+        for (let dx = -rad; dx <= rad; dx++) {
+          if (dx * dx + dy * dy > r2) continue;
+          const nx = px + dx;
+          if (nx < 0 || nx >= w) continue;
+          const i = (nrow + nx) * 4;
+          data[i] = 40;
+          data[i + 1] = 40;
+          data[i + 2] = 40;
+          data[i + 3] = 255;
+        }
+      }
+    };
+
+    const paintCapsule = (a, b, rad) => {
+      const distAB = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const steps = Math.max(1, Math.ceil(distAB * 1.5));
+      for (let t = 0; t <= steps; t++) {
+        const u = t / steps;
+        paintDisk(Math.round(a[0] + (b[0] - a[0]) * u), Math.round(a[1] + (b[1] - a[1]) * u), rad);
+      }
+    };
+
+    const mainBounds = mains.map((m) => samplePts(m.boundary, 420));
+
+    for (const s of sats) {
+      const sb = samplePts(s.boundary, 120);
+      let bestIdx = -1;
+      let bestD = Infinity;
+      let secondD = Infinity;
+      let bestPair = null;
+
+      for (let mi = 0; mi < mains.length; mi++) {
+        const m = mains[mi];
+        const bdx = Math.max(0, m.minX - s.maxX, s.minX - m.maxX);
+        const bdy = Math.max(0, m.minY - s.maxY, s.minY - m.maxY);
+        const bdist = Math.hypot(bdx, bdy);
+        if (bdist > secondD + 6) continue;
+
+        let md = Infinity;
+        let mp = null;
+        const mb = mainBounds[mi];
+        for (let ai = 0; ai < sb.length; ai++) {
+          const a = sb[ai];
+          for (let bi = 0; bi < mb.length; bi++) {
+            const b = mb[bi];
+            const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+            if (d < md) {
+              md = d;
+              mp = [a, b];
+            }
+          }
+        }
+        if (md < bestD) {
+          secondD = bestD;
+          bestD = md;
+          bestIdx = mi;
+          bestPair = mp;
+        } else if (md < secondD) {
+          secondD = md;
+        }
+      }
+
+      if (bestIdx < 0 || !bestPair) continue;
+      const parent = mains[bestIdx];
+      const maxGap = Math.max(15, Math.min(parent.bw, parent.bh) * 0.13);
+      const isSmallEnough = s.cnt <= parent.cnt * 0.16 && s.maxT <= parent.maxT * 0.48;
+      const isUnambiguouslyCloser = mains.length < 2 || bestD <= secondD * 0.68 || bestD <= 13;
+
+      if (isSmallEnough && bestD <= maxGap && isUnambiguouslyCloser) {
+        satellitesMerged++;
+        // Collect facing boundary pairs near the shortest gap to build a smooth waist (not a thin pin)
+        const mb = mainBounds[bestIdx];
+        const nearPairs = [];
+        const nearLim = bestD + Math.max(6, Math.min(14, Math.min(s.bw, s.bh) * 0.25));
+        for (let ai = 0; ai < sb.length; ai++) {
+          const a = sb[ai];
+          let md = Infinity;
+          let bp = null;
+          for (let bi = 0; bi < mb.length; bi++) {
+            const b = mb[bi];
+            const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+            if (d < md) {
+              md = d;
+              bp = b;
+            }
+          }
+          if (bp && md <= nearLim) nearPairs.push([a, bp]);
+        }
+
+        const rad = Math.max(2, Math.min(5, Math.round(Math.min(s.bw, s.bh) * 0.14)));
+        paintCapsule(bestPair[0], bestPair[1], rad);
+        // Also bridge up to 4 evenly spaced facing pairs so wide satellites (e.g. speech bubble) get a smooth die-cut neck
+        if (nearPairs.length >= 2) {
+          const stride = Math.max(1, Math.floor(nearPairs.length / 4));
+          for (let k = 0; k < nearPairs.length; k += stride) {
+            paintCapsule(nearPairs[k][0], nearPairs[k][1], Math.max(2, rad - 1));
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    width: w,
+    height: h,
+    data,
+    stats: { trashRemoved: trash.length, mainCount: mains.length, satellitesMerged },
+  };
+}
+
+/**
  * Non-destructive preprocessing copy for contour tracing ONLY.
  * Original renderedCanvas artwork is NEVER mutated or deformed.
  *
  * - shadowRemovalMode === 'auto': strips soft drop shadows / low-alpha grey fringes
  * - forcePngAlpha === true: strictly respects transparent PNG alpha channel
+ * - cleanPrintedOutlines === true: removes broken 1-3px printed gray cutlines & bridges detached satellites
  * - manualMaskCanvas:
  *     Red stroke (R > 128 && G < 80)   -> erase/exclude ("Xóa bóng")
  *     Green stroke (G > 128 && R < 80) -> force-include ("Giữ lại")
  */
 export function preprocessCanvasForTracing(
   canvas,
-  { shadowRemovalMode = 'keep', forcePngAlpha = false, manualMaskCanvas = null, whiteThreshold = 255 } = {}
+  {
+    shadowRemovalMode = 'keep',
+    forcePngAlpha = false,
+    manualMaskCanvas = null,
+    whiteThreshold = 255,
+    cleanPrintedOutlines = false,
+  } = {}
 ) {
   const src = readRgbaBuffer(canvas);
   if (!src) return canvas;
@@ -120,9 +515,10 @@ export function preprocessCanvasForTracing(
   const needsWhiteRemoval = safeWhiteThresh < 255;
   const needsShadow = shadowRemovalMode === 'auto';
   const needsAlpha = Boolean(forcePngAlpha);
+  const needsCleanOutlines = Boolean(cleanPrintedOutlines);
   const maskBuf = manualMaskCanvas ? readRgbaBuffer(manualMaskCanvas) : null;
 
-  if (!needsShadow && !needsAlpha && !maskBuf && !needsWhiteRemoval) {
+  if (!needsShadow && !needsAlpha && !maskBuf && !needsWhiteRemoval && !needsCleanOutlines) {
     // Still return a clean copy if buffer-based, or original canvas when zero transforms requested
     return canvas;
   }
@@ -221,6 +617,10 @@ export function preprocessCanvasForTracing(
         }
       }
     }
+  }
+
+  if (needsCleanOutlines) {
+    sanitizeStickerTraceBuffer(src);
   }
 
   return writeRgbaBuffer(src);

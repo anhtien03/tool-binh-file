@@ -134,6 +134,37 @@ function resolvePageOcgMap(doc, page) {
   return map;
 }
 
+function resolvePageSpotColorSpaces(doc, page) {
+  const map = new Map();
+  const res = page.node.lookupMaybe(PDFName.of('Resources'), PDFDict);
+  const csDict = res?.lookupMaybe(PDFName.of('ColorSpace'), PDFDict);
+  if (!csDict) return map;
+  for (const [key, val] of csDict.entries()) {
+    const csName = key.decodeText ? key.decodeText() : String(key).replace(/^\//, '');
+    const resolved = doc.context.lookup(val);
+    if (resolved instanceof PDFArray && resolved.size() >= 2) {
+      const kind = resolved.get(0);
+      const kindStr = kind instanceof PDFName ? kind.decodeText() : '';
+      if (kindStr === 'Separation') {
+        const spot = resolved.get(1);
+        const spotName = spot instanceof PDFName ? spot.decodeText() : '';
+        if (spotName) map.set(csName, spotName);
+      } else if (kindStr === 'DeviceN') {
+        const namesArr = resolved.lookupMaybe(1, PDFArray);
+        if (namesArr) {
+          const names = [];
+          for (let i = 0; i < namesArr.size(); i++) {
+            const n = namesArr.get(i);
+            if (n instanceof PDFName) names.push(n.decodeText());
+          }
+          if (names.length > 0) map.set(csName, names.join(','));
+        }
+      }
+    }
+  }
+  return map;
+}
+
 function pointInPoly(pt, poly) {
   const [px, py] = pt;
   let inside = false;
@@ -155,7 +186,7 @@ function isPureMagentaStroke(color) {
 
 function isCutLayerName(name) {
   if (!name) return false;
-  return /\b(khuon|khuon\s*be|cutcontour|kisscut|diecut|dieline|cut)\b/i.test(name);
+  return /khuon|cutcontour|kisscut|diecut|dieline|(?:^|[\s_,-])(cut|die|contour|kiss|perf|thru)(?:$|[\s_,-])/i.test(name);
 }
 
 /**
@@ -194,14 +225,16 @@ export async function extractPdfVectorContours(
   const pageAreaMm2 = pageWidthMm * pageHeightMm;
 
   const ocgMap = resolvePageOcgMap(doc, page);
+  const spotCsMap = resolvePageSpotColorSpaces(doc, page);
   const stream = decodePageStream(page);
 
-  // Full graphics state stack with CTM, colors, line width, and OCG stack
+  // Full graphics state stack with CTM, colors, spot CS, line width, and OCG stack
   const stack = [];
   let state = {
     ctm: [1, 0, 0, 1, 0, 0],
     fillColor: null,
     strokeColor: null,
+    strokeSpotName: null,
     lineWidthPt: 1,
   };
   const ocStack = [];
@@ -259,6 +292,7 @@ export async function extractPdfVectorContours(
           beziersMm: subCmds,
           fillColor: state.fillColor ? { ...state.fillColor, values: [...state.fillColor.values] } : null,
           strokeColor: state.strokeColor ? { ...state.strokeColor, values: [...state.strokeColor.values] } : null,
+          strokeSpotName: state.strokeSpotName || null,
           lineWidthPt: state.lineWidthPt,
           ocgName: activeOc?.name ?? null,
         });
@@ -293,6 +327,7 @@ export async function extractPdfVectorContours(
         ctm: [...state.ctm],
         fillColor: state.fillColor,
         strokeColor: state.strokeColor,
+        strokeSpotName: state.strokeSpotName,
         lineWidthPt: state.lineWidthPt,
       });
       state.ctm = mulCtm(state.ctm, inlineQcm.slice(1, 7).map(Number));
@@ -304,6 +339,7 @@ export async function extractPdfVectorContours(
         ctm: [...state.ctm],
         fillColor: state.fillColor,
         strokeColor: state.strokeColor,
+        strokeSpotName: state.strokeSpotName,
         lineWidthPt: state.lineWidthPt,
       });
       continue;
@@ -331,6 +367,13 @@ export async function extractPdfVectorContours(
       continue;
     }
 
+    // Stroke color space (Spot Separation / DeviceN e.g. `/CS0 CS` or `/CS8 CS 1 SCN` -> `tumo_cut` / `CutContour`)
+    const csStroke = l.match(/^\/(\S+)\s+CS(?:\s+|$)/);
+    if (csStroke) {
+      state.strokeSpotName = spotCsMap.get(csStroke[1]) || null;
+      continue;
+    }
+
     // Colors & line width
     const cmykFill = l.match(RE_CMYK_FILL);
     if (cmykFill) {
@@ -339,6 +382,7 @@ export async function extractPdfVectorContours(
     }
     const cmykStroke = l.match(RE_CMYK_STROKE);
     if (cmykStroke) {
+      if (cmykStroke[5] === 'K') state.strokeSpotName = null;
       state.strokeColor = { space: 'DeviceCMYK', values: cmykStroke.slice(1, 5).map(Number) };
       continue;
     }
@@ -349,6 +393,7 @@ export async function extractPdfVectorContours(
     }
     const rgbStroke = l.match(RE_RGB_STROKE);
     if (rgbStroke) {
+      state.strokeSpotName = null;
       state.strokeColor = { space: 'DeviceRGB', values: rgbStroke.slice(1, 4).map(Number) };
       continue;
     }
@@ -485,12 +530,12 @@ export async function extractPdfVectorContours(
     };
   }
 
-  // Priority 1: Explicit Cut Layer (e.g. `khuon` / `Khuon Be` / `CutContour`) with pure Magenta strokes
+  // Priority 1: Explicit Cut Layer (e.g. `khuon` / `Khuon Be` / `CutContour`), Spot Separation (`tumo_cut`), or pure Magenta strokes
   const explicitCutCandidates = preferExplicitCutLayer
     ? verified.filter(
         (v) =>
           (v.paintOp === 'stroke' || v.paintOp === 'fillStroke') &&
-          (isCutLayerName(v.ocgName) || isPureMagentaStroke(v.strokeColor))
+          (isCutLayerName(v.ocgName) || isCutLayerName(v.strokeSpotName) || isPureMagentaStroke(v.strokeColor))
       )
     : [];
 

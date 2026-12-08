@@ -160,12 +160,81 @@ export function buildPaperTransparentCanvas(sourceCanvas, whiteThreshold = 242) 
   return out;
 }
 
+function signedPolyAreaMm(poly) {
+  let a = 0;
+  const n = poly.length;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    a += poly[j][0] * poly[i][1] - poly[i][0] * poly[j][1];
+  }
+  return a * 0.5;
+}
+
 /**
- * Sample the dominant/median non-white outer rim color of a sticker by probing inward
- * from its CUT contour perimeter toward its centroid.
+ * Compute inward unit normals at each vertex of a closed 2D polygon (Canvas Y-down coordinates).
+ * For Y-down: signedPolyArea > 0 means clockwise (CW), so inward normal of edge (dx, dy) is (-dy, dx).
  */
-export function sampleStickerEdgeColor(sourceCanvas, cutPolyMm, totalWmm, totalHmm, fallbackHex = '#ffffff') {
-  if (!sourceCanvas || !cutPolyMm || cutPolyMm.length < 3 || !totalWmm || !totalHmm) return fallbackHex;
+function computeInwardNormalsMm(poly) {
+  const n = poly.length;
+  const sgn = signedPolyAreaMm(poly) >= 0 ? 1 : -1;
+  const ex = new Float64Array(n);
+  const ey = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % n];
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const L = Math.hypot(dx, dy) || 1;
+    ex[i] = (sgn * -dy) / L;
+    ey[i] = (sgn * dx) / L;
+  }
+  const nx = new Float64Array(n);
+  const ny = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const p = (i - 1 + n) % n;
+    const vx = ex[p] + ex[i];
+    const vy = ey[p] + ey[i];
+    const L = Math.hypot(vx, vy) || 1;
+    nx[i] = vx / L;
+    ny[i] = vy / L;
+  }
+  return { nx, ny };
+}
+
+function resampleClosedPolyMm(poly, targetCount = 160) {
+  if (!poly || poly.length < 3) return poly || [];
+  const n = poly.length;
+  const cum = [0];
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % n];
+    total += Math.hypot(b[0] - a[0], b[1] - a[1]);
+    cum.push(total);
+  }
+  if (total < 1e-3) return poly;
+  const m = Math.max(48, Math.min(260, Math.round(targetCount)));
+  const out = [];
+  let k = 0;
+  for (let i = 0; i < m; i++) {
+    const s = (total * i) / m;
+    while (k < n - 1 && cum[k + 1] <= s) k++;
+    const p = poly[k];
+    const q = poly[(k + 1) % n];
+    const seg = cum[k + 1] - cum[k];
+    const t = seg > 1e-9 ? (s - cum[k]) / seg : 0;
+    out.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]);
+  }
+  return out;
+}
+
+/**
+ * Sample the perimeter colors & detect whether a sticker is white-bordered vs full-bleed colored.
+ * Uses true inward polygon normals (works accurately on concave shapes like cars/astronauts).
+ */
+export function analyzeStickerRimColors(sourceCanvas, cutPolyMm, totalWmm, totalHmm, fallbackHex = '#ffffff') {
+  if (!sourceCanvas || !cutPolyMm || cutPolyMm.length < 3 || !totalWmm || !totalHmm) {
+    return { isWhiteBorder: false, medianColor: fallbackHex, ringPoints: [], ringColors: [] };
+  }
   const w = sourceCanvas.width;
   const h = sourceCanvas.height;
   const pxPerMmX = w / totalWmm;
@@ -178,46 +247,72 @@ export function sampleStickerEdgeColor(sourceCanvas, cutPolyMm, totalWmm, totalH
     if (x > maxX) maxX = x;
     if (y > maxY) maxY = y;
   }
-  const cx = (minX + maxX) * 0.5;
-  const cy = (minY + maxY) * 0.5;
-  const maxProbeMm = Math.max(1.5, Math.min(4.0, Math.min(maxX - minX, maxY - minY) * 0.22));
 
-  // Read only the sticker's local bounding box for speed
-  const bx0 = Math.max(0, Math.floor(minX * pxPerMmX));
-  const by0 = Math.max(0, Math.floor(minY * pxPerMmY));
-  const bx1 = Math.min(w - 1, Math.ceil(maxX * pxPerMmX));
-  const by1 = Math.min(h - 1, Math.ceil(maxY * pxPerMmY));
+  const bx0 = Math.max(0, Math.floor(minX * pxPerMmX) - 2);
+  const by0 = Math.max(0, Math.floor(minY * pxPerMmY) - 2);
+  const bx1 = Math.min(w - 1, Math.ceil(maxX * pxPerMmX) + 2);
+  const by1 = Math.min(h - 1, Math.ceil(maxY * pxPerMmY) + 2);
   const bw = bx1 - bx0 + 1;
   const bh = by1 - by0 + 1;
-  if (bw <= 0 || bh <= 0) return fallbackHex;
+  if (bw <= 0 || bh <= 0) {
+    return { isWhiteBorder: false, medianColor: fallbackHex, ringPoints: [], ringColors: [] };
+  }
 
   const data = sourceCanvas.getContext('2d', { willReadFrequently: true }).getImageData(bx0, by0, bw, bh).data;
-  const rs = [];
-  const gs = [];
-  const bs = [];
+  const ringPoints = resampleClosedPolyMm(cutPolyMm, Math.min(220, Math.max(72, cutPolyMm.length)));
+  const { nx, ny } = computeInwardNormalsMm(ringPoints);
+  const m = ringPoints.length;
 
-  const sampleCount = Math.min(48, cutPolyMm.length);
-  const step = Math.max(1, Math.floor(cutPolyMm.length / sampleCount));
-  const probeSteps = [0.25, 0.55, 0.9, 1.35, 1.85, maxProbeMm];
+  // Phase 1: Check immediate inner rim (0.12..0.55mm inside CUT) for white-border sticker detection
+  const rimDepths = [0.12, 0.30, 0.55];
+  let rimWhiteHits = 0;
+  let rimColoredHits = 0;
+  for (let i = 0; i < m; i += 2) {
+    const [px, py] = ringPoints[i];
+    const inx = nx[i];
+    const iny = ny[i];
+    let hitColored = false;
+    let hitWhite = false;
+    for (const dMm of rimDepths) {
+      const sx = Math.round((px + inx * dMm) * pxPerMmX) - bx0;
+      const sy = Math.round((py + iny * dMm) * pxPerMmY) - by0;
+      if (sx < 0 || sy < 0 || sx >= bw || sy >= bh) continue;
+      const idx = (sy * bw + sx) * 4;
+      const r = data[idx], g = data[idx + 1], b = data[idx + 2], a = data[idx + 3];
+      if (a < 35 || (r >= 236 && g >= 236 && b >= 236)) {
+        hitWhite = true;
+      } else if (a >= 200) {
+        hitColored = true;
+        break;
+      }
+    }
+    if (hitColored) rimColoredHits++;
+    else if (hitWhite) rimWhiteHits++;
+  }
 
-  for (let i = 0; i < cutPolyMm.length; i += step) {
-    const [px, py] = cutPolyMm[i];
-    const dx = cx - px;
-    const dy = cy - py;
-    const dist = Math.hypot(dx, dy);
-    if (dist < 0.2) continue;
-    const ux = dx / dist;
-    const uy = dy / dist;
+  const totalRim = rimWhiteHits + rimColoredHits;
+  if (totalRim > 0 && rimWhiteHits / totalRim >= 0.58) {
+    return { isWhiteBorder: true, medianColor: '#ffffff', ringPoints, ringColors: [] };
+  }
 
-    // Walk inward until hitting the first solid non-white artwork rim pixel
+  // Phase 2: Full-bleed colored artwork — sample multi-color perimeter along inward normals
+  const maxProbeMm = Math.max(1.2, Math.min(3.0, Math.min(maxX - minX, maxY - minY) * 0.18));
+  const probeSteps = [0.15, 0.35, 0.65, 1.05, 1.55, maxProbeMm];
+  const ringColors = new Array(m).fill(null);
+  const rs = [], gs = [], bs = [];
+
+  for (let i = 0; i < m; i++) {
+    const [px, py] = ringPoints[i];
+    const inx = nx[i];
+    const iny = ny[i];
     for (const dMm of probeSteps) {
-      if (dMm >= dist * 0.85) break;
-      const sx = Math.round((px + ux * dMm) * pxPerMmX) - bx0;
-      const sy = Math.round((py + uy * dMm) * pxPerMmY) - by0;
+      const sx = Math.round((px + inx * dMm) * pxPerMmX) - bx0;
+      const sy = Math.round((py + iny * dMm) * pxPerMmY) - by0;
       if (sx < 0 || sy < 0 || sx >= bw || sy >= bh) continue;
       const idx = (sy * bw + sx) * 4;
       const r = data[idx], g = data[idx + 1], b = data[idx + 2], a = data[idx + 3];
       if (a >= 200 && !(r >= 242 && g >= 242 && b >= 242)) {
+        ringColors[i] = `rgb(${r}, ${g}, ${b})`;
         rs.push(r);
         gs.push(g);
         bs.push(b);
@@ -226,12 +321,133 @@ export function sampleStickerEdgeColor(sourceCanvas, cutPolyMm, totalWmm, totalH
     }
   }
 
-  if (rs.length === 0) return fallbackHex;
+  if (rs.length === 0) {
+    return { isWhiteBorder: true, medianColor: fallbackHex, ringPoints, ringColors: [] };
+  }
+
+  // Fill any missing perimeter samples from nearest valid neighbor (same idea as host.jsx fillNearest)
+  for (let i = 0; i < m; i++) {
+    if (ringColors[i]) continue;
+    for (let k = 1; k < m; k++) {
+      const aCol = ringColors[(i - k + m) % m];
+      const bCol = ringColors[(i + k) % m];
+      if (aCol) { ringColors[i] = aCol; break; }
+      if (bCol) { ringColors[i] = bCol; break; }
+    }
+  }
+
   rs.sort((a, b) => a - b);
   gs.sort((a, b) => a - b);
   bs.sort((a, b) => a - b);
   const mid = Math.floor(rs.length / 2);
-  return `rgb(${rs[mid]}, ${gs[mid]}, ${bs[mid]})`;
+  const medianColor = `rgb(${rs[mid]}, ${gs[mid]}, ${bs[mid]})`;
+
+  return { isWhiteBorder: false, medianColor, ringPoints, ringColors, normals: { nx, ny } };
+}
+
+/**
+ * Sample the dominant/median outer rim color of a sticker (white-border aware).
+ */
+export function sampleStickerEdgeColor(sourceCanvas, cutPolyMm, totalWmm, totalHmm, fallbackHex = '#ffffff') {
+  return analyzeStickerRimColors(sourceCanvas, cutPolyMm, totalWmm, totalHmm, fallbackHex).medianColor;
+}
+
+/**
+ * Paint a sticker's bleed contour zone cleanly:
+ * - Solid / White-Border stickers: single crisp solid fill
+ * - Multi-color full-bleed stickers: radial perimeter color-band strips clipped strictly inside bPoly
+ */
+function paintStickerBleedZone(ctx, rawCanvas, cutPolyMm, bPoly, sizeMm, padMm, scaleX, scaleY, { mode, solidColorHex, safetyStrokePx = 0 }) {
+  if (!bPoly || bPoly.invalid || bPoly.length < 3) return;
+
+  if (mode === 'solid' || !cutPolyMm || cutPolyMm.length < 3) {
+    ctx.fillStyle = solidColorHex;
+    if (traceContourPathOnCtx(ctx, bPoly, padMm, scaleX, scaleY)) {
+      ctx.fill();
+      if (safetyStrokePx > 0) {
+        ctx.strokeStyle = solidColorHex;
+        ctx.lineWidth = safetyStrokePx;
+        ctx.stroke();
+      }
+    }
+    return;
+  }
+
+  const analysis = analyzeStickerRimColors(rawCanvas, cutPolyMm, sizeMm.w, sizeMm.h, solidColorHex);
+  const baseColor = analysis.medianColor || solidColorHex;
+
+  // White-border sticker: crisp pure-white bleed (never muddy dark outline halo)
+  if (analysis.isWhiteBorder || !analysis.ringColors || analysis.ringColors.length < 4) {
+    ctx.fillStyle = baseColor;
+    if (traceContourPathOnCtx(ctx, bPoly, padMm, scaleX, scaleY)) {
+      ctx.fill();
+      if (safetyStrokePx > 0) {
+        ctx.strokeStyle = baseColor;
+        ctx.lineWidth = safetyStrokePx;
+        ctx.stroke();
+      }
+    }
+    return;
+  }
+
+  // Multi-color full-bleed artwork: base fill + radial color-band strips clipped strictly to bPoly
+  ctx.save();
+  if (traceContourPathOnCtx(ctx, bPoly, padMm, scaleX, scaleY)) {
+    ctx.fillStyle = baseColor;
+    ctx.fill();
+    if (safetyStrokePx > 0) {
+      ctx.strokeStyle = baseColor;
+      ctx.lineWidth = safetyStrokePx;
+      ctx.stroke();
+    }
+    ctx.clip();
+
+    const P = analysis.ringPoints;
+    const cols = analysis.ringColors;
+    const { nx, ny } = analysis.normals;
+    const m = P.length;
+
+    // Estimate max outward bleed reach from bbox delta (+ generous safety margin, clipped cleanly by bPoly!)
+    let cMinX = Infinity, cMaxX = -Infinity, cMinY = Infinity, cMaxY = -Infinity;
+    for (const [x, y] of cutPolyMm) {
+      if (x < cMinX) cMinX = x; if (x > cMaxX) cMaxX = x;
+      if (y < cMinY) cMinY = y; if (y > cMaxY) cMaxY = y;
+    }
+    let bMinX = Infinity, bMaxX = -Infinity, bMinY = Infinity, bMaxY = -Infinity;
+    for (const [x, y] of bPoly) {
+      if (x < bMinX) bMinX = x; if (x > bMaxX) bMaxX = x;
+      if (y < bMinY) bMinY = y; if (y > bMaxY) bMaxY = y;
+    }
+    const reachMm = Math.max(3.5, Math.max(cMinX - bMinX, bMaxX - cMaxX, cMinY - bMinY, bMaxY - cMaxY) * 1.6 + 1.5);
+
+    // Draw radial strips outward (-nx, -ny) from slightly inside cutPoly (0.25mm) out to reachMm
+    for (let i = 0; i < m; i++) {
+      const col = cols[i];
+      if (!col) continue;
+      const j = (i + 1) % m;
+      const p0x = P[i][0] + nx[i] * 0.25;
+      const p0y = P[i][1] + ny[i] * 0.25;
+      const p1x = P[j][0] + nx[j] * 0.25;
+      const p1y = P[j][1] + ny[j] * 0.25;
+      const o0x = P[i][0] - nx[i] * reachMm;
+      const o0y = P[i][1] - ny[i] * reachMm;
+      const o1x = P[j][0] - nx[j] * reachMm;
+      const o1y = P[j][1] - ny[j] * reachMm;
+
+      ctx.fillStyle = col;
+      ctx.strokeStyle = col;
+      ctx.lineWidth = Math.max(1.2, 0.22 * scaleX);
+      ctx.beginPath();
+      ctx.moveTo((padMm + p0x) * scaleX, (padMm + p0y) * scaleY);
+      ctx.lineTo((padMm + p1x) * scaleX, (padMm + p1y) * scaleY);
+      ctx.lineTo((padMm + o1x) * scaleX, (padMm + o1y) * scaleY);
+      ctx.lineTo((padMm + o0x) * scaleX, (padMm + o0y) * scaleY);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
 }
 
 /**
@@ -252,19 +468,14 @@ export function drawContourBleedFillPreview(
     return;
   }
 
-  // 1. Fill each sticker's BLEED contour on the bottom layer
+  // 1. Fill each sticker's BLEED contour on the bottom layer (white-border aware & multi-color perimeter)
   ctx.save();
   for (let i = 0; i < bleedList.length; i++) {
-    const bPoly = bleedList[i];
-    if (!bPoly || bPoly.invalid || bPoly.length < 3) continue;
-    const fillColor =
-      mode === 'solid'
-        ? solidColorHex
-        : sampleStickerEdgeColor(rawCanvas, contoursMm[i], sizeMm.w, sizeMm.h, solidColorHex);
-    ctx.fillStyle = fillColor;
-    if (traceContourPathOnCtx(ctx, bPoly, padMm, scale, scale)) {
-      ctx.fill();
-    }
+    paintStickerBleedZone(ctx, rawCanvas, contoursMm[i], bleedList[i], sizeMm, padMm, scale, scale, {
+      mode,
+      solidColorHex,
+      safetyStrokePx: 0,
+    });
   }
   ctx.restore();
 
@@ -300,20 +511,12 @@ export function buildBleedFilledExportCanvas(
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
   for (let i = 0; i < bleedList.length; i++) {
-    const bPoly = bleedList[i];
-    if (!bPoly || bPoly.invalid || bPoly.length < 3) continue;
-    const fillColor =
-      mode === 'solid'
-        ? solidColorHex
-        : sampleStickerEdgeColor(rawCanvas, contoursMm[i], sizeMm.w, sizeMm.h, solidColorHex);
-    ctx.fillStyle = fillColor;
-    ctx.strokeStyle = fillColor;
-    // Slight 0.35mm safety stroke ensures zero sub-pixel white gap between studio bleed fill & H.2 bleedTargetMm clip
-    ctx.lineWidth = 0.7 * scaleX;
-    if (traceContourPathOnCtx(ctx, bPoly, 0, scaleX, scaleY)) {
-      ctx.fill();
-      ctx.stroke();
-    }
+    paintStickerBleedZone(ctx, rawCanvas, contoursMm[i], bleedList[i], sizeMm, 0, scaleX, scaleY, {
+      mode,
+      solidColorHex,
+      // Slight 0.35mm safety stroke ensures zero sub-pixel white gap between studio bleed fill & H.2 bleedTargetMm clip
+      safetyStrokePx: 0.7 * scaleX,
+    });
   }
 
   ctx.drawImage(transparentCanvas || rawCanvas, 0, 0, out.width, out.height);
