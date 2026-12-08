@@ -1931,11 +1931,11 @@ export default function PrepressToolsStudio({
               </select>
             </div>
 
-            <div className="mt-auto pt-3 border-t border-[#E2E8F0] flex flex-col gap-2">
-              <button onClick={() => handleExportNumbering(true)} disabled={loading || !pdfBytes} className="w-full py-2.5 rounded-lg bg-[#087F5B] hover:bg-[#064E3B] text-white text-xs font-semibold cursor-pointer disabled:opacity-40">
+            <div className="sticky -bottom-3.5 -mx-3.5 px-3.5 py-2.5 mt-auto bg-white border-t border-[#E2E8F0] shadow-[0_-4px_12px_rgba(15,23,42,0.05)] flex flex-col gap-2 z-10">
+              <button onClick={() => handleExportNumbering(true)} disabled={loading || !pdfBytes} className="w-full py-2 rounded-lg bg-[#087F5B] hover:bg-[#064E3B] text-white text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
                 Áp dụng &amp; Đưa sang Bình Bài
               </button>
-              <button onClick={() => handleExportNumbering(false)} disabled={loading || !pdfBytes} className="w-full py-2 rounded-lg bg-[#17212F] hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-40">
+              <button onClick={() => handleExportNumbering(false)} disabled={loading || !pdfBytes} className="w-full py-2 rounded-lg bg-[#17212F] hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
                 Xuất PDF Số Nhảy {numCutAndStack ? '(Cut & Stack)' : ''}
               </button>
             </div>

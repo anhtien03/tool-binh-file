@@ -161,6 +161,7 @@ export default function PdfEditor() {
   const [studioMenuOpen, setStudioMenuOpen] = useState(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const [inspectorTab, setInspectorTab] = useState('basic'); // 'basic' | 'advanced'
+  const inspectorScrollRef = useRef(null);
   const preFocusStateRef = useRef(null);
   const [inspectedPageIndex, setInspectedPageIndex] = useState(null);
 
@@ -3302,6 +3303,21 @@ export default function PdfEditor() {
     }
   };
 
+  // Reset to Cơ bản whenever switching imposition mode (namecard / sticker / booklet)
+  useEffect(() => {
+    setInspectorTab('basic');
+  }, [mode]);
+
+  // Snap inspector scroll to top on tab switch & auto-expand sticker advanced controls in Nâng cao tab
+  useEffect(() => {
+    if (inspectorScrollRef.current) {
+      inspectorScrollRef.current.scrollTop = 0;
+    }
+    if (inspectorTab === 'advanced' && mode === 'sticker') {
+      setShowExtendedStickerSettings(true);
+    }
+  }, [inspectorTab, mode]);
+
   const firstPage = pdfPages[0];
 
   return (
@@ -4741,44 +4757,98 @@ export default function PdfEditor() {
                 </div>
 
                 {/* UX-2 Progressive Disclosure Inspector Tabs: [ Cơ bản | Nâng cao ] */}
-                <div
-                  data-testid="inspector-mode-tabs"
-                  role="tablist"
-                  aria-label="Mức độ hiển thị thông số"
-                  className="px-3.5 py-2 bg-white border-b border-[#E2E8F0] shrink-0"
-                >
-                  <div className="grid grid-cols-2 p-0.5 rounded-lg bg-[#F1F5F9] border border-[#E2E8F0]">
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={inspectorTab === 'basic'}
-                      onClick={() => setInspectorTab('basic')}
-                      className={`py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
-                        inspectorTab === 'basic'
-                          ? 'bg-white text-[#087F5B] shadow-2xs'
-                          : 'text-[#64748B] hover:text-[#17212F]'
-                      }`}
+                {(() => {
+                  const advancedBadgeCount =
+                    mode === 'grid'
+                      ? [
+                          cutRepeatEachPage > 1,
+                          cutSlipSheetEvery > 0,
+                          cutChunkMaxPages > 0,
+                          Boolean(cutWorkshopSlug && cutWorkshopSlug.trim()),
+                          markStyle !== 'western',
+                        ].filter(Boolean).length
+                      : mode === 'sticker'
+                        ? [
+                            effectiveSingleCut1Dao,
+                            stickerDuplexMirror,
+                            markColorMode !== MARK_COLOR_MODES.STANDARD_K100,
+                            Boolean(customSlugText && customSlugText.trim()),
+                            showPaperGuides,
+                          ].filter(Boolean).length
+                        : [markStyle !== 'western', !registrationMarks].filter(Boolean).length;
+                  return (
+                    <div
+                      data-testid="inspector-mode-tabs"
+                      role="tablist"
+                      aria-label="Mức độ hiển thị thông số"
+                      className="px-3.5 py-2 bg-white border-b border-[#E2E8F0] shrink-0"
                     >
-                      Cơ bản
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={inspectorTab === 'advanced'}
-                      onClick={() => setInspectorTab('advanced')}
-                      className={`py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
-                        inspectorTab === 'advanced'
-                          ? 'bg-white text-[#087F5B] shadow-2xs'
-                          : 'text-[#64748B] hover:text-[#17212F]'
-                      }`}
-                    >
-                      Nâng cao
-                    </button>
-                  </div>
-                </div>
+                      <div className="grid grid-cols-2 p-0.5 rounded-lg bg-[#F1F5F9] border border-[#E2E8F0]">
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={inspectorTab === 'basic'}
+                          onClick={() => setInspectorTab('basic')}
+                          className={`py-1.5 rounded-md text-[11px] font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                            inspectorTab === 'basic'
+                              ? 'bg-white text-[#087F5B] shadow-2xs ring-1 ring-[#087F5B]/15'
+                              : 'text-[#64748B] hover:text-[#17212F]'
+                          }`}
+                        >
+                          <span>Cơ bản</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={inspectorTab === 'advanced'}
+                          onClick={() => setInspectorTab('advanced')}
+                          className={`py-1.5 rounded-md text-[11px] font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                            inspectorTab === 'advanced'
+                              ? 'bg-white text-[#087F5B] shadow-2xs ring-1 ring-[#087F5B]/15'
+                              : 'text-[#64748B] hover:text-[#17212F]'
+                          }`}
+                        >
+                          <span>Nâng cao</span>
+                          {advancedBadgeCount > 0 && (
+                            <span
+                              className={`px-1.5 py-0.2 rounded-full text-[9.5px] font-mono font-extrabold leading-tight ${
+                                inspectorTab === 'advanced'
+                                  ? 'bg-[#087F5B] text-white'
+                                  : 'bg-[#DDF5EC] text-[#064E3B]'
+                              }`}
+                            >
+                              {advancedBadgeCount}
+                            </span>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Scrollable Settings Body */}
-                <div className="flex-1 overflow-y-auto p-3.5 flex flex-col gap-3">
+                <div ref={inspectorScrollRef} className="flex-1 overflow-y-auto p-3.5 flex flex-col gap-3">
+            {inspectorTab === 'advanced' && (
+              <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-[10.5px]">
+                <span className="font-semibold text-[#475569] truncate">
+                  {mode === 'sticker'
+                    ? 'Boong, Cắt 1 dao, 2 mặt & Xuất ảnh'
+                    : mode === 'booklet'
+                      ? 'Dấu xén, Báo cáo & Xuất ảnh'
+                      : 'Sổ liên, Mẹc bìa, Slug & Dấu xén'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setInspectorTab('basic')}
+                  className="text-[#087F5B] hover:text-[#064E3B] font-bold whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  ← Cơ bản
+                </button>
+              </div>
+            )}
+
+            {inspectorTab === 'basic' && (
+              <>
             {/* Multi-File Upload & Gang-Run Item List */}
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between">
@@ -5050,10 +5120,14 @@ export default function PdfEditor() {
                 Lề bao gồm cả bon cắt
               </label>
             </div>
+              </>
+            )}
 
             {/* Mode Controls */}
             {mode === 'grid' ? (
-              <div className="flex flex-col gap-2.5 pt-2 border-t border-slate-100">
+              <div className={`flex flex-col gap-2.5 ${inspectorTab === 'basic' ? 'pt-2 border-t border-slate-100' : ''}`}>
+                {inspectorTab === 'basic' && (
+                  <>
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-slate-800">3. Preset Namecard &amp; Thuật toán</span>
                 </div>
@@ -5366,8 +5440,11 @@ export default function PdfEditor() {
                     </div>
                   </div>
                 </div>
+                  </>
+                )}
 
-                {/* SỔ LIÊN, MẸC BÌA & SLUG XƯỞNG */}
+                {/* SỔ LIÊN, MẸC BÌA & SLUG XƯỞNG (Tab Nâng cao) */}
+                {inspectorTab === 'advanced' && (
                 <div
                   data-testid="commercial-cut-pro-card"
                   className="rounded-xl border border-[#087F5B]/30 bg-gradient-to-b from-[#DDF5EC]/50 to-white p-2.5 flex flex-col gap-2 shadow-2xs"
@@ -5527,9 +5604,12 @@ export default function PdfEditor() {
                     />
                   </div>
                 </div>
+                )}
               </div>
             ) : mode === 'sticker' ? (
-              <div className="flex flex-col gap-2.5 pt-2 border-t border-slate-100">
+              <div className={`flex flex-col gap-2.5 ${inspectorTab === 'basic' ? 'pt-2 border-t border-slate-100' : ''}`}>
+                {inspectorTab === 'basic' && (
+                  <>
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-slate-800">3. Cấu hình Bình Bài Bế Tem</span>
                   <span className="px-2 py-0.5 rounded-full bg-[#E6F4EF] text-[#087F5B] text-[10px] font-bold">
@@ -6451,22 +6531,11 @@ export default function PdfEditor() {
                     />
                   </div>
                 )}
+                  </>
+                )}
 
-                {/* Accordion: 🎛️ THIẾT LẬP MỞ RỘNG (Exact Image 5 UX) */}
-                <button
-                  onClick={() => setShowExtendedStickerSettings((v) => !v)}
-                  className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-bold text-slate-800 cursor-pointer mt-1"
-                >
-                  <span className="flex items-center gap-1.5">
-                    <span>🎛️</span>
-                    <span>THIẾT LẬP MỞ RỘNG</span>
-                  </span>
-                  <span className="text-[11px] font-semibold text-slate-500">
-                    {showExtendedStickerSettings ? 'Đóng lại ⌃' : 'Mở rộng ⌄'}
-                  </span>
-                </button>
-
-                {showExtendedStickerSettings && (
+                {/* Tab Nâng cao — hiển thị trực tiếp 3 nhóm chuyên sâu (không lồng thêm nút mở rộng thừa) */}
+                {inspectorTab === 'advanced' && (
                   <div className="flex flex-col gap-2.5 bg-slate-50/70 border border-slate-200/90 rounded-xl p-2.5">
                     {/* Sub-accordion 1: 🎯 ĐỊNH VỊ & CẮT */}
                     <div className="bg-white border border-slate-200 rounded-xl p-2 flex flex-col gap-2">
@@ -6481,7 +6550,7 @@ export default function PdfEditor() {
                       </button>
                       {openStickerSubSection === 'pont' && (
                         <div className="flex flex-col gap-2 pt-1 border-t border-slate-100">
-                          <div className="grid grid-cols-[95px_1fr] items-center gap-2">
+                          <div className="flex flex-col gap-1">
                             <label className="text-[10px] font-bold text-slate-500">CHUẨN MÁY BẾ</label>
                             <select
                               value={activeMachineProfile?.id || (machineProfileId === 'custom' ? 'custom' : 'cn_circle')}
@@ -6495,7 +6564,7 @@ export default function PdfEditor() {
                                   setPontMarginMm(Math.max(prof.minMarkInsetMm ?? 7, prof.defaultMarkInsetMm ?? 10));
                                 }
                               }}
-                              className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-semibold"
+                              className="w-full bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-semibold"
                             >
                               {listVisibleMachineProfiles().map((mp) => (
                                 <option key={mp.id} value={mp.id}>
@@ -7041,8 +7110,8 @@ export default function PdfEditor() {
                   </div>
                 )}
 
-                {/* Color-Coded Pastel Mini-Map Preview Card (Exact Images 3 & 4) */}
-                {plan.sheets.length > 0 && (
+                {/* Color-Coded Pastel Mini-Map Preview Card (Tab Cơ bản) */}
+                {inspectorTab === 'basic' && plan.sheets.length > 0 && (
                   <div className="rounded-2xl border border-slate-200 bg-[#FAFBF9] p-3 flex flex-col items-center gap-2 mt-1">
                     {stickerUnit === 'sheet' ? (
                       <div className="text-center flex flex-col gap-0.5 text-[11px]">
@@ -7227,7 +7296,7 @@ export default function PdfEditor() {
                   </div>
                 )}
               </div>
-            ) : (
+            ) : inspectorTab === 'basic' ? (
               <div className="flex flex-col gap-2.5 pt-2 border-t border-slate-100">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-bold text-slate-800">3. Cấu hình Bình Sách</span>
@@ -7986,21 +8055,44 @@ export default function PdfEditor() {
                   </label>
                 )}
               </div>
+            ) : null}
+
+            {inspectorTab === 'basic' && (
+              <button
+                type="button"
+                onClick={() => setInspectorTab('advanced')}
+                className="w-full mt-1 px-3 py-2 rounded-xl border border-dashed border-[#CBD5E1] hover:border-[#087F5B] bg-[#F8FAFC] hover:bg-[#DDF5EC]/50 text-[11px] font-semibold text-[#475569] hover:text-[#064E3B] flex items-center justify-between gap-2 cursor-pointer transition-colors"
+              >
+                <span>
+                  {mode === 'sticker'
+                    ? '⚙️ Chỉnh Boong, Cắt 1 dao, 2 mặt & Xuất ảnh'
+                    : mode === 'booklet'
+                      ? '⚙️ Chỉnh Dấu xén, Báo cáo & Xuất ảnh'
+                      : '⚙️ Sổ liên, Mẹc bìa, Slug, Dấu xén & Xuất ảnh'}
+                </span>
+                <span className="font-bold shrink-0">Nâng cao →</span>
+              </button>
             )}
 
             {/* Marks & Job Checks (Progressive Disclosure: Nâng cao tab) */}
             {inspectorTab === 'advanced' && (
               <>
             <div className="flex flex-col gap-2 pt-2 border-t border-slate-100">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-800">4. Dấu xén &amp; Báo cáo</span>
-                <button
-                  onClick={() => setShowTrimMarkModal(true)}
-                  className="text-[11px] font-semibold text-[#087F5B] hover:underline cursor-pointer"
-                >
-                  ⚙️ Tuỳ chỉnh Dấu Xén
-                </button>
-              </div>
+              {mode !== 'sticker' ? (
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-800">4. Dấu xén &amp; Báo cáo</span>
+                  <button
+                    onClick={() => setShowTrimMarkModal(true)}
+                    className="text-[11px] font-semibold text-[#087F5B] hover:underline cursor-pointer"
+                  >
+                    ⚙️ Tuỳ chỉnh Dấu Xén
+                  </button>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-800">4. Tùy chọn hiển thị &amp; Báo cáo</span>
+                </div>
+              )}
               <div className="grid grid-cols-[1.45fr_1fr_1fr] gap-2">
                 <select
                   value={markStyle}
@@ -8331,74 +8423,8 @@ export default function PdfEditor() {
                           </div>
                         )}
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => handleDownload('print')}
-                        disabled={
-                          loading ||
-                          (isV1StickerActive ? !v1PlanState?.supported || !v1PlanState?.checkpoint : sourceFiles.length === 0)
-                        }
-                        className={`w-full h-9 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                          loading ||
-                          (isV1StickerActive ? !v1PlanState?.supported || !v1PlanState?.checkpoint : sourceFiles.length === 0)
-                            ? 'bg-[#E2E8F0] text-[#94A3B8] cursor-not-allowed'
-                            : 'bg-[#087F5B] hover:bg-[#064E3B] text-white shadow-xs'
-                        }`}
-                      >
-                        <PkIcon name="download" className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">{loading ? 'Đang xuất...' : 'Xuất File IN (PDF + Boong)'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDownload('cut')}
-                        disabled={
-                          loading ||
-                          (isV1StickerActive ? !v1PlanState?.supported || !v1PlanState?.checkpoint : sourceFiles.length === 0)
-                        }
-                        className={`w-full h-9 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                          loading ||
-                          (isV1StickerActive ? !v1PlanState?.supported || !v1PlanState?.checkpoint : sourceFiles.length === 0)
-                            ? 'bg-[#E2E8F0] text-[#94A3B8] cursor-not-allowed'
-                            : 'bg-[#DB2777] hover:bg-[#BE185D] text-white shadow-xs'
-                        }`}
-                      >
-                        <PkIcon name="scissors" className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">
-                          {isV1StickerActive && (v1PlanState?.summary?.totalSheets || 1) > 1
-                            ? `Xuất ${v1PlanState.summary.totalSheets} File BẾ riêng (TRANG 1–${v1PlanState.summary.totalSheets})`
-                            : 'Xuất File BẾ (CutContour PDF)'}
-                        </span>
-                      </button>
                       {isV1StickerActive && (
                         <>
-                          <button
-                            type="button"
-                            onClick={() => handleDownload('ai')}
-                            disabled={loading || !v1PlanState?.supported || !v1PlanState?.checkpoint}
-                            className={`w-full h-9 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                              loading || !v1PlanState?.supported || !v1PlanState?.checkpoint
-                                ? 'bg-[#E2E8F0] text-[#94A3B8] cursor-not-allowed'
-                                : 'bg-[#0F172A] hover:bg-[#1E293B] text-white shadow-xs'
-                            }`}
-                          >
-                            <PkIcon name="layers" className="w-3.5 h-3.5 shrink-0" />
-                            <span className="truncate">Xuất File AI phân lớp (.ai)</span>
-                          </button>
-                          <button
-                            type="button"
-                            data-testid="export-ai-cut-only-btn"
-                            onClick={() => handleDownload('ai_cut_only')}
-                            disabled={loading || !v1PlanState?.supported || !v1PlanState?.checkpoint}
-                            title="Xuất file .ai chỉ gồm lớp Boong định vị + Khuôn bế (0 artwork, 0 khung Vung In)"
-                            className={`w-full h-9 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                              loading || !v1PlanState?.supported || !v1PlanState?.checkpoint
-                                ? 'bg-[#E2E8F0] text-[#94A3B8] cursor-not-allowed'
-                                : 'bg-[#7C3AED] hover:bg-[#6D28D9] text-white shadow-xs'
-                            }`}
-                          >
-                            <PkIcon name="scissors" className="w-3.5 h-3.5 shrink-0" />
-                            <span className="truncate">Xuất File Cắt sạch (.ai — chỉ Boong + Khuôn bế)</span>
-                          </button>
                           {Array.isArray(v1LastExport?.aiDownloadLinks) && v1LastExport.aiDownloadLinks.length > 0 && (
                             <div className="rounded-lg border border-indigo-200 bg-indigo-50/70 p-2 flex flex-col gap-1.5 text-[10px]">
                               <div className="font-bold text-indigo-900">
@@ -8503,33 +8529,8 @@ export default function PdfEditor() {
                           )}
                         </>
                       )}
-                      {!isV1StickerActive && (
-                        <button
-                          type="button"
-                          onClick={() => handleDownload('svg')}
-                          disabled={loading || sourceFiles.length === 0}
-                          className="w-full h-9 px-3 rounded-lg bg-white hover:bg-[#DDF5EC] border border-[#087F5B] text-[#064E3B] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 transition-colors"
-                        >
-                          <PkIcon name="scissors" className="w-3.5 h-3.5 shrink-0 text-[#087F5B]" />
-                          <span>Xuất File BẾ (.SVG)</span>
-                        </button>
-                      )}
                     </>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => handleDownload('print')}
-                      disabled={loading || sourceFiles.length === 0}
-                      className={`w-full h-9 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                        loading || sourceFiles.length === 0
-                          ? 'bg-[#E2E8F0] text-[#94A3B8] cursor-not-allowed'
-                          : 'bg-[#087F5B] hover:bg-[#064E3B] text-white shadow-xs'
-                      }`}
-                    >
-                      <PkIcon name="download" className="w-3.5 h-3.5 shrink-0" />
-                      <span>{loading ? 'Đang xuất Vector PDF...' : 'Xuất PDF Bình Bài (CMYK)'}</span>
-                    </button>
-                  )}
+                  ) : null}
 
                   {/* Phase 1: Raster PNG/JPG Export (150 / 300 / 600 DPI) */}
                   <div className="rounded-lg border border-slate-200 bg-slate-50/90 p-2 flex flex-col gap-1.5">

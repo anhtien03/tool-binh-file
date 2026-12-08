@@ -844,7 +844,9 @@ export function ExportSplitButton({
           className={`inline-flex items-center justify-center w-8 h-8 rounded-r-lg border-l border-white/25 text-white transition-colors shrink-0 ${
             isChevronDisabled
               ? 'bg-[#087F5B]/55 cursor-not-allowed'
-              : 'bg-[#087F5B] hover:bg-[#076C4D] active:bg-[#065A40] cursor-pointer shadow-xs'
+              : isBtnDisabled
+                ? 'bg-[#087F5B]/65 hover:bg-[#087F5B]/85 cursor-pointer'
+                : 'bg-[#087F5B] hover:bg-[#076C4D] active:bg-[#065A40] cursor-pointer shadow-xs'
           }`}
         >
           <span className="text-[11px] leading-none">{resolvedDropUp ? '▴' : '▾'}</span>
