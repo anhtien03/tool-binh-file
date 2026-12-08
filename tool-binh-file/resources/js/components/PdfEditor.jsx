@@ -44,6 +44,9 @@ import {
 import {
   generateStraightGridCutlines,
   buildStraightGridCutSvg,
+  buildExactPontMarkKeepOutBoxes,
+  generateDeduplicated1DaoCutlinesFromPlacements,
+  computeEnhancedStickerImpositionPlan,
 } from '../engine/straightGridCutlineExtension';
 import {
   exportLayeredAiFiles,
@@ -1191,7 +1194,7 @@ export default function PdfEditor() {
 
   const legacyPlan = useMemo(() => {
     if (legacyConfig.mode !== 'grid') {
-      return computeImpositionPlan(pdfPages, legacyConfig);
+      return computeEnhancedStickerImpositionPlan(pdfPages, legacyConfig);
     }
 
     const isDuplexGrid = legacyConfig.duplexMode !== 'simplex';
@@ -1927,7 +1930,24 @@ export default function PdfEditor() {
         Math.abs(rowStep - Math.round(rowStep)) * cellHmm <= 0.25
       );
     });
-    if (!isOrthogonalZeroGutterGrid) return null;
+    if (!isOrthogonalZeroGutterGrid) {
+      // Support mixed 0°+90° Dutch-Cut 1-dao layouts (e.g. 115×70mm -> 10 horiz + 3 vert = 13 items/sheet)
+      const exactBoxes =
+        config.avoidCornerMarks !== false
+          ? buildExactPontMarkKeepOutBoxes(
+              activeSheet?.pontMarks || [],
+              plan?.sheetDim?.width || 330,
+              plan?.sheetDim?.height || 390,
+              config.clusterSplit || 'none'
+            )
+          : [];
+      return generateDeduplicated1DaoCutlinesFromPlacements(placements, {
+        overcutMm: 1.5,
+        sheetWidthMm: plan?.sheetDim?.width || 330,
+        sheetHeightMm: plan?.sheetDim?.height || 390,
+        cornerBoxes: exactBoxes,
+      });
+    }
 
     return generateStraightGridCutlines({
       originXmm,
@@ -2599,9 +2619,10 @@ export default function PdfEditor() {
           const svg =
             effectiveStraightGrid1Dao && straightGridSummary && activeSheet
               ? buildStraightGridCutSvg({
-                  sheetWidthMm: activeSheet.widthMm || plan.sheetWidthMm || 330,
-                  sheetHeightMm: activeSheet.heightMm || plan.sheetHeightMm || 390,
+                  sheetWidthMm: activeSheet.widthMm || plan.sheetDim?.width || plan.sheetWidthMm || 330,
+                  sheetHeightMm: activeSheet.heightMm || plan.sheetDim?.height || plan.sheetHeightMm || 390,
                   gridCutlines: straightGridSummary,
+                  pontMarks: activeSheet.pontMarks || null,
                 })
               : exportStickerCutSvg(plan, currentSheetIndex);
           const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
@@ -3734,6 +3755,7 @@ export default function PdfEditor() {
               if (wantFreeformNest) {
                 setGutterX(2.0);
                 setGutterY(2.0);
+                setV1FillSpareSlots(true);
               }
               if (decalSubstrateId !== 'decal_vo') {
                 setSingleCut1Dao(false);

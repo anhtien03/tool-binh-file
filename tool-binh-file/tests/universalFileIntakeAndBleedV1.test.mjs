@@ -16,6 +16,11 @@ import {
 } from '../resources/js/engine/contourBleedFill.js';
 import { buildV1StickerTabPlan, exportV1StickerBatchBundle } from '../resources/js/engine/stickerTabV1Adapter.js';
 import { createStickerPipelineCache } from '../resources/js/engine/stickerPipelineCache.js';
+import { MM_TO_PT } from '../resources/js/engine/impositionEngine.js';
+import {
+  computeEnhancedStickerImpositionPlan,
+  buildStraightGridCutSvg,
+} from '../resources/js/engine/straightGridCutlineExtension.js';
 
 // Headless 2D canvas shim for Node tests (with multi-subpath even-odd fill & clip stack)
 function makeMockCanvas(w = 64, h = 64, initRgba = null) {
@@ -430,4 +435,85 @@ test('UFI-04: Pure-JS DOM-free EDT bleed & Tier-2 concave miter cleanup produce 
   } finally {
     globalThis.document = savedDoc;
   }
+});
+
+test('UFI-05: Avitech shop standard L2409.064 — 115x70mm Dutch-Cut (13/sheet, T-junction safe overcut) & 50x90mm (24/sheet with avoidCornerMarks=true)', () => {
+  // 1) 115x70 mm on 330x390 mm, margins=15, 1-dao, Avitech 5mm L-marks @ 10mm
+  const plan115 = computeEnhancedStickerImpositionPlan([{ width: 115 * MM_TO_PT, height: 70 * MM_TO_PT }], {
+    mode: 'sticker',
+    paperSizeKey: 'D330x390',
+    orientation: 'portrait',
+    marginTop: 15,
+    marginBottom: 15,
+    marginLeft: 15,
+    marginRight: 15,
+    gutterX: 0,
+    gutterY: 0,
+    stickerShape: 'rect',
+    stickerLayout: 'optimal',
+    singleCut1Dao: true,
+    straightGridCutlines1Dao: true,
+    pontType: 'graphtec',
+    pontMarginMm: 10,
+    pontSizeMm: 5,
+    avoidCornerMarks: true,
+  });
+  const sh115 = plan115.sheets[0];
+  assert.equal(sh115.placements.length, 13, `Expected 13 items/sheet (10 horiz + 3 vert), got ${sh115.placements.length}`);
+  assert.equal(sh115.stickerCutPaths.length, 13, 'Expected 13 deduplicated 1-dao straight cutlines');
+
+  // Verify T-junction stop at x=245 on y=90 (must NOT slice past 245 into rotated right block!) & outer overcut 13.5mm
+  const lineY90 = sh115.stickerCutPaths.find((cp) => cp.kind === 'line' && Math.abs(cp.y1 - 90) < 0.05 && Math.abs(cp.y2 - 90) < 0.05);
+  assert.ok(lineY90, 'Expected horizontal cutline at y=90mm');
+  assert.equal(lineY90.x1, 13.5, 'Expected 1.5mm outer-left overcut to 13.5mm');
+  assert.equal(lineY90.x2, 245, 'Expected exact T-junction stop at x=245mm without cutting into rotated block');
+
+  // Verify y=135 line in right rotated block stops at x=245 on left and overcuts to 316.5 on right
+  const lineY135 = sh115.stickerCutPaths.find((cp) => cp.kind === 'line' && Math.abs(cp.y1 - 135) < 0.05 && Math.abs(cp.y2 - 135) < 0.05);
+  assert.ok(lineY135, 'Expected horizontal cutline at y=135mm');
+  assert.equal(lineY135.x1, 245, 'Expected exact T-junction stop at x=245mm');
+  assert.equal(lineY135.x2, 316.5, 'Expected 1.5mm outer-right overcut to 316.5mm');
+
+  // 2) 50x90 mm on 330x390 mm, margins=15, 1-dao, Avitech 5mm L-marks @ 10mm WITH avoidCornerMarks=true
+  const plan50 = computeEnhancedStickerImpositionPlan([{ width: 50 * MM_TO_PT, height: 90 * MM_TO_PT }], {
+    mode: 'sticker',
+    paperSizeKey: 'D330x390',
+    orientation: 'portrait',
+    marginTop: 15,
+    marginBottom: 15,
+    marginLeft: 15,
+    marginRight: 15,
+    gutterX: 0,
+    gutterY: 0,
+    stickerShape: 'rect',
+    stickerLayout: 'optimal',
+    singleCut1Dao: true,
+    straightGridCutlines1Dao: true,
+    pontType: 'graphtec',
+    pontMarginMm: 10,
+    pontSizeMm: 5,
+    avoidCornerMarks: true,
+  });
+  const sh50 = plan50.sheets[0];
+  assert.equal(sh50.placements.length, 24, `Expected full 6x4 = 24 items/sheet at [15..315, 15..375], got ${sh50.placements.length}`);
+
+  // Interior horizontal line y=105 overcuts to [13.5, 316.5], while outer line y=15 does NOT overcut into [10..15] corner L-marks
+  const lineY105 = sh50.stickerCutPaths.find((cp) => cp.kind === 'line' && Math.abs(cp.y1 - 105) < 0.05 && Math.abs(cp.y2 - 105) < 0.05);
+  assert.ok(lineY105);
+  assert.equal(lineY105.x1, 13.5);
+  assert.equal(lineY105.x2, 316.5);
+
+  const lineY15 = sh50.stickerCutPaths.find((cp) => cp.kind === 'line' && Math.abs(cp.y1 - 15) < 0.05 && Math.abs(cp.y2 - 15) < 0.05);
+  assert.ok(lineY15);
+  assert.equal(lineY15.x1, 15, 'Top outer cutline at y=15 must not overcut into (10,15) corner L-mark');
+  assert.equal(lineY15.x2, 315, 'Top outer cutline at y=15 must not overcut into (320,15) corner L-mark');
+
+  // Verify 1-dao SVG exporter uses exact 5mm L-mark arm (10 -> 15) instead of hardcoded 10mm
+  const svg50 = buildStraightGridCutSvg({
+    sheetWidthMm: plan50.sheetDim.width,
+    sheetHeightMm: plan50.sheetDim.height,
+    gridCutlines: sh50.stickerCutPaths.map((cp) => ({ x1: cp.x1, y1: cp.y1, x2: cp.x2, y2: cp.y2 })),
+    pontMarks: sh50.pontMarks,
+  });
+  assert.ok(svg50.includes('M 15 10 L 10 10 L 10 15'), 'Expected exact 5mm Avitech L-mark arm in exported SVG');
 });
