@@ -311,11 +311,19 @@ export function sanitizeStickerTraceBuffer(src, { bgTolerance = 26 } = {}) {
           wStack.push(p0);
           const wPixels = [];
           let touchesExt = false;
+          let wMinX = x, wMaxX = x, wMinY = y, wMaxY = y;
+          let wLumSum = 0;
           while (wStack.length > 0) {
             const p = wStack.pop();
             wPixels.push(p);
             const cx = p % w;
             const cy = (p - cx) / w;
+            if (cx < wMinX) wMinX = cx;
+            if (cx > wMaxX) wMaxX = cx;
+            if (cy < wMinY) wMinY = cy;
+            if (cy > wMaxY) wMaxY = cy;
+            const pi = p * 4;
+            wLumSum += 0.299 * data[pi] + 0.587 * data[pi + 1] + 0.114 * data[pi + 2];
             for (let dy = -1; dy <= 1; dy++) {
               const ny = cy + dy;
               if (ny < 0 || ny >= h) continue;
@@ -333,7 +341,39 @@ export function sanitizeStickerTraceBuffer(src, { bgTolerance = 26 } = {}) {
               }
             }
           }
-          if (touchesExt && wPixels.length >= 12) {
+          if (!touchesExt || wPixels.length < 12) continue;
+
+          // Distinguish printed cutline wires from standalone black ink signatures / calligraphy / icons:
+          // - Light/medium gray wires (wAvgLum >= 122) are printed die-line fragments (e.g. Sheet 1).
+          // - Darker wires (wAvgLum < 122, e.g. Sheet 2 closed dark cutlines) MUST actually enclose
+          //   a substantial solid/colored sticker body inside their bounding box; standalone black signatures
+          //   in empty white space enclose ~0 solid/colored pixels and are 100% preserved!
+          const wAvgLum = wLumSum / wPixels.length;
+          let isPrintedCutWire = wAvgLum >= 122;
+          if (!isPrintedCutWire) {
+            let enclosedBodyPx = 0;
+            const needBodyPx = Math.max(800, Math.round(wPixels.length * 1.4));
+            const stepScan = Math.max(1, Math.floor(Math.min(wMaxX - wMinX + 1, wMaxY - wMinY + 1) / 90));
+            const scaleArea = stepScan * stepScan;
+            for (let sy = wMinY; sy <= wMaxY && enclosedBodyPx < needBodyPx; sy += stepScan) {
+              const srow = sy * w;
+              for (let sx = wMinX; sx <= wMaxX; sx += stepScan) {
+                const sp = srow + sx;
+                if (!fg[sp] || wireCandidate[sp]) continue;
+                if (distRaw[sp] >= wireMaxD + 2) {
+                  enclosedBodyPx += scaleArea;
+                } else {
+                  const si = sp * 4;
+                  if (Math.max(data[si], data[si + 1], data[si + 2]) - Math.min(data[si], data[si + 1], data[si + 2]) >= 35) {
+                    enclosedBodyPx += scaleArea;
+                  }
+                }
+              }
+            }
+            isPrintedCutWire = enclosedBodyPx >= needBodyPx;
+          }
+
+          if (isPrintedCutWire) {
             preFillWiresStripped++;
             const hRad = Math.max(1, Math.min(2, Math.ceil(resScale)));
             for (let k = 0; k < wPixels.length; k++) {
@@ -666,7 +706,7 @@ export function sanitizeStickerTraceBuffer(src, { bgTolerance = 26 } = {}) {
         canStripGrayWires &&
         c.maxT <= wireMaxT &&
         c.avgSat <= 26 &&
-        c.avgLum >= 45 &&
+        c.avgLum >= 118 &&
         c.fillRatio < 0.42 &&
         c.cnt < largest * 0.16;
         const isWrappingGrayArc =
@@ -674,6 +714,7 @@ export function sanitizeStickerTraceBuffer(src, { bgTolerance = 26 } = {}) {
           canStripGrayWires &&
           c.maxT <= wrapWireMaxT &&
           c.avgSat <= 32 &&
+          c.avgLum >= 105 &&
           c.fillRatio < 0.22 &&
           c.cnt < largest * 0.18 &&
           overlapsAnyMain(c);
@@ -765,9 +806,47 @@ export function sanitizeStickerTraceBuffer(src, { bgTolerance = 26 } = {}) {
                 }
               };
 
+              // 6A. Peer Clustering for Monochrome Black Ink Text / Logos (e.g. `HH` + `HIEUTHUHAI`, `HIEU/THU/HAI`, signature strokes):
+              // Group nearby dark monochrome letters/strokes with EACH OTHER so multi-letter word stickers become 1 clean sticker
+              // instead of fragmenting or getting swallowed into an adjacent photo portrait.
+              const monoInk = sats.filter((c) => c.avgSat <= 10 && c.avgLum <= 92);
+              const monoClustered = new Set();
+              if (monoInk.length >= 2) {
+                const monoBounds = monoInk.map((c) => samplePts(c.boundary, 160));
+                const peerMaxGap = Math.max(10, Math.round(13 * resScale));
+                for (let i = 0; i < monoInk.length; i++) {
+                  for (let j = i + 1; j < monoInk.length; j++) {
+                    const ci = monoInk[i], cj = monoInk[j];
+                    const bdx = Math.max(0, ci.minX - cj.maxX, cj.minX - ci.maxX);
+                    const bdy = Math.max(0, ci.minY - cj.maxY, cj.minY - ci.maxY);
+                    if (Math.hypot(bdx, bdy) > peerMaxGap + 2) continue;
+
+                    let md = Infinity;
+                    let pair = null;
+                    const bi = monoBounds[i], bj = monoBounds[j];
+                    for (let a = 0; a < bi.length; a++) {
+                      for (let b = 0; b < bj.length; b++) {
+                        const d = Math.hypot(bi[a][0] - bj[b][0], bi[a][1] - bj[b][1]);
+                        if (d < md) {
+                          md = d;
+                          pair = [bi[a], bj[b]];
+                        }
+                      }
+                    }
+                    if (pair && md <= peerMaxGap) {
+                      paintCapsule(pair[0], pair[1], Math.max(2, Math.ceil(2.5 * resScale)));
+                      monoClustered.add(ci);
+                      monoClustered.add(cj);
+                    }
+                  }
+                }
+              }
+
               const mainBounds = mains.map((m) => samplePts(m.boundary, 700));
 
               for (const s of sats) {
+                const isDarkMonochrome = s.avgSat <= 10 && s.avgLum <= 92;
+
                 const sb = samplePts(s.boundary, 180);
                 let bestIdx = -1;
                 let bestD = Infinity;
@@ -807,8 +886,33 @@ export function sanitizeStickerTraceBuffer(src, { bgTolerance = 26 } = {}) {
 
                 if (bestIdx < 0 || !bestPair) continue;
                 const parent = mains[bestIdx];
+                const padIn = Math.round(4 * resScale);
+                const isInsideParentBox =
+                  s.cnt <= parent.cnt * 0.04 &&
+                  s.minX >= parent.minX - padIn &&
+                  s.maxX <= parent.maxX + padIn &&
+                  s.minY >= parent.minY - padIn &&
+                  s.maxY <= parent.maxY + padIn;
+
+                if (!isInsideParentBox && monoClustered.has(s)) continue;
+
+                if (isDarkMonochrome && !isInsideParentBox) {
+                  const isTinyComicTick =
+                    (s.cnt <= parent.cnt * 0.015 &&
+                      Math.max(s.bw, s.bh) <= Math.round(32 * resScale) &&
+                      bestD <= Math.round(10 * resScale)) ||
+                    (s.cnt <= parent.cnt * 0.025 &&
+                      Math.max(s.bw, s.bh) <= Math.round(58 * resScale) &&
+                      bestD <= Math.max(4, Math.round(5.5 * resScale)));
+                  if (!isTinyComicTick) continue;
+                }
+
                 const maxGap = Math.max(Math.round(16 * resScale), Math.min(parent.bw, parent.bh) * 0.13);
-                const isSmallEnough = s.cnt <= parent.cnt * 0.16 && s.maxT <= parent.maxT * 0.48;
+                const isSmallEnough =
+                  s.cnt <= parent.cnt * 0.16 &&
+                  s.maxT <= parent.maxT * 0.48 &&
+                  s.bw <= parent.bw * 0.35 &&
+                  s.bh <= parent.bh * 0.35;
                 const isUnambiguouslyCloser = mains.length < 2 || bestD <= secondD * 0.68 || bestD <= Math.round(13 * resScale);
 
                 if (isSmallEnough && bestD <= maxGap && isUnambiguouslyCloser) {

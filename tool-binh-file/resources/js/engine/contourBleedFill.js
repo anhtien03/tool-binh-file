@@ -228,8 +228,8 @@ function resampleClosedPolyMm(poly, targetCount = 160) {
 }
 
 /**
- * Sample the perimeter colors & detect whether a sticker is white-bordered vs full-bleed colored.
- * Uses true inward polygon normals (works accurately on concave shapes like cars/astronauts).
+ * Sample the perimeter colors right at the CUT boundary & apply 7-tap tangential Gaussian smoothing
+ * so hair/photo details extend smoothly without barcode/zebra spokes, and white-margin segments extend pure white.
  */
 export function analyzeStickerRimColors(sourceCanvas, cutPolyMm, totalWmm, totalHmm, fallbackHex = '#ffffff') {
   if (!sourceCanvas || !cutPolyMm || cutPolyMm.length < 3 || !totalWmm || !totalHmm) {
@@ -263,84 +263,101 @@ export function analyzeStickerRimColors(sourceCanvas, cutPolyMm, totalWmm, total
   const { nx, ny } = computeInwardNormalsMm(ringPoints);
   const m = ringPoints.length;
 
-  // Phase 1: Check immediate inner rim (0.12..0.55mm inside CUT) for white-border sticker detection
-  const rimDepths = [0.12, 0.30, 0.55];
-  let rimWhiteHits = 0;
-  let rimColoredHits = 0;
-  for (let i = 0; i < m; i += 2) {
-    const [px, py] = ringPoints[i];
-    const inx = nx[i];
-    const iny = ny[i];
-    let hitColored = false;
-    let hitWhite = false;
-    for (const dMm of rimDepths) {
-      const sx = Math.round((px + inx * dMm) * pxPerMmX) - bx0;
-      const sy = Math.round((py + iny * dMm) * pxPerMmY) - by0;
-      if (sx < 0 || sy < 0 || sx >= bw || sy >= bh) continue;
-      const idx = (sy * bw + sx) * 4;
-      const r = data[idx], g = data[idx + 1], b = data[idx + 2], a = data[idx + 3];
-      if (a < 35 || (r >= 236 && g >= 236 && b >= 236)) {
-        hitWhite = true;
-      } else if (a >= 200) {
-        hitColored = true;
-        break;
-      }
-    }
-    if (hitColored) rimColoredHits++;
-    else if (hitWhite) rimWhiteHits++;
-  }
+  // Probe strictly near the actual CUT boundary (1px .. ~0.35mm inside CUT):
+  // - If the pixel immediately inside CUT is white paper / white die-cut margin -> that rim segment IS WHITE (#ffffff)!
+  //   (Never dig 2mm across a white margin into spiky black hair!)
+  // - If the pixel immediately inside CUT is colored/dark artwork (e.g. flat portrait shoulder or offsetMm <= 0) -> extend that color!
+  const onePxMm = 1 / Math.max(1, Math.min(pxPerMmX, pxPerMmY));
+  const nearRimDepths = [Math.max(0.04, onePxMm * 0.9), Math.max(0.12, onePxMm * 2.0), Math.max(0.24, onePxMm * 3.2)];
 
-  const totalRim = rimWhiteHits + rimColoredHits;
-  if (totalRim > 0 && rimWhiteHits / totalRim >= 0.58) {
-    return { isWhiteBorder: true, medianColor: '#ffffff', ringPoints, ringColors: [] };
-  }
-
-  // Phase 2: Full-bleed colored artwork — sample multi-color perimeter along inward normals
-  const maxProbeMm = Math.max(1.2, Math.min(3.0, Math.min(maxX - minX, maxY - minY) * 0.18));
-  const probeSteps = [0.15, 0.35, 0.65, 1.05, 1.55, maxProbeMm];
-  const ringColors = new Array(m).fill(null);
+  const rawRgb = new Array(m).fill(null);
+  let whiteCount = 0;
+  let coloredCount = 0;
   const rs = [], gs = [], bs = [];
 
   for (let i = 0; i < m; i++) {
     const [px, py] = ringPoints[i];
     const inx = nx[i];
     const iny = ny[i];
-    for (const dMm of probeSteps) {
+
+    // Check the very first valid interior sample (closest to CUT edge)
+    let picked = null;
+    let firstWasWhiteOrTransparent = false;
+    for (let di = 0; di < nearRimDepths.length; di++) {
+      const dMm = nearRimDepths[di];
       const sx = Math.round((px + inx * dMm) * pxPerMmX) - bx0;
       const sy = Math.round((py + iny * dMm) * pxPerMmY) - by0;
       if (sx < 0 || sy < 0 || sx >= bw || sy >= bh) continue;
       const idx = (sy * bw + sx) * 4;
       const r = data[idx], g = data[idx + 1], b = data[idx + 2], a = data[idx + 3];
-      if (a >= 200 && !(r >= 242 && g >= 242 && b >= 242)) {
-        ringColors[i] = `rgb(${r}, ${g}, ${b})`;
-        rs.push(r);
-        gs.push(g);
-        bs.push(b);
+
+      if (di === 0 && (a < 40 || (r >= 238 && g >= 238 && b >= 238))) {
+        firstWasWhiteOrTransparent = true;
+      }
+      if (a >= 190 && !(r >= 238 && g >= 238 && b >= 238)) {
+        // Only accept deeper colored pixel if di===0 wasn't already clearly sitting out in a white margin!
+        if (!firstWasWhiteOrTransparent || di <= 1) {
+          picked = [r, g, b];
+        }
         break;
       }
     }
-  }
 
-  if (rs.length === 0) {
-    return { isWhiteBorder: true, medianColor: fallbackHex, ringPoints, ringColors: [] };
-  }
-
-  // Fill any missing perimeter samples from nearest valid neighbor (same idea as host.jsx fillNearest)
-  for (let i = 0; i < m; i++) {
-    if (ringColors[i]) continue;
-    for (let k = 1; k < m; k++) {
-      const aCol = ringColors[(i - k + m) % m];
-      const bCol = ringColors[(i + k) % m];
-      if (aCol) { ringColors[i] = aCol; break; }
-      if (bCol) { ringColors[i] = bCol; break; }
+    if (picked) {
+      rawRgb[i] = picked;
+      coloredCount++;
+      rs.push(picked[0]);
+      gs.push(picked[1]);
+      bs.push(picked[2]);
+    } else if (firstWasWhiteOrTransparent) {
+      rawRgb[i] = [255, 255, 255];
+      whiteCount++;
     }
   }
 
-  rs.sort((a, b) => a - b);
-  gs.sort((a, b) => a - b);
-  bs.sort((a, b) => a - b);
-  const mid = Math.floor(rs.length / 2);
-  const medianColor = `rgb(${rs[mid]}, ${gs[mid]}, ${bs[mid]})`;
+  const totalValid = whiteCount + coloredCount;
+  if (totalValid === 0 || whiteCount / totalValid >= 0.88) {
+    return { isWhiteBorder: true, medianColor: '#ffffff', ringPoints, ringColors: [] };
+  }
+
+  // Fill any missing sample from nearest neighbor
+  for (let i = 0; i < m; i++) {
+    if (rawRgb[i]) continue;
+    for (let k = 1; k < m; k++) {
+      const aCol = rawRgb[(i - k + m) % m];
+      const bCol = rawRgb[(i + k) % m];
+      if (aCol) { rawRgb[i] = aCol; break; }
+      if (bCol) { rawRgb[i] = bCol; break; }
+    }
+    if (!rawRgb[i]) rawRgb[i] = [255, 255, 255];
+  }
+
+  // 7-tap circular Gaussian tangential smoothing along perimeter to eliminate spiky-hair zebra/barcode stripes!
+  const weights = [1, 3, 6, 7, 6, 3, 1];
+  const wSum = 27;
+  const ringColors = new Array(m);
+  for (let i = 0; i < m; i++) {
+    let sr = 0, sg = 0, sb = 0;
+    for (let k = -3; k <= 3; k++) {
+      const c = rawRgb[(i + k + m) % m];
+      const wt = weights[k + 3];
+      sr += c[0] * wt;
+      sg += c[1] * wt;
+      sb += c[2] * wt;
+    }
+    ringColors[i] = `rgb(${Math.round(sr / wSum)}, ${Math.round(sg / wSum)}, ${Math.round(sb / wSum)})`;
+  }
+
+  let medianColor = '#ffffff';
+  if (whiteCount >= coloredCount) {
+    medianColor = '#ffffff';
+  } else if (rs.length > 0) {
+    rs.sort((a, b) => a - b);
+    gs.sort((a, b) => a - b);
+    bs.sort((a, b) => a - b);
+    const mid = Math.floor(rs.length / 2);
+    medianColor = `rgb(${rs[mid]}, ${gs[mid]}, ${bs[mid]})`;
+  }
 
   return { isWhiteBorder: false, medianColor, ringPoints, ringColors, normals: { nx, ny } };
 }
@@ -355,7 +372,7 @@ export function sampleStickerEdgeColor(sourceCanvas, cutPolyMm, totalWmm, totalH
 /**
  * Paint a sticker's bleed contour zone cleanly:
  * - Solid / White-Border stickers: single crisp solid fill
- * - Multi-color full-bleed stickers: radial perimeter color-band strips clipped strictly inside bPoly
+ * - Multi-color / Mixed-edge stickers: smoothed radial perimeter color-band strips clipped strictly inside bPoly
  */
 function paintStickerBleedZone(ctx, rawCanvas, cutPolyMm, bPoly, sizeMm, padMm, scaleX, scaleY, { mode, solidColorHex, safetyStrokePx = 0 }) {
   if (!bPoly || bPoly.invalid || bPoly.length < 3) return;
@@ -376,7 +393,6 @@ function paintStickerBleedZone(ctx, rawCanvas, cutPolyMm, bPoly, sizeMm, padMm, 
   const analysis = analyzeStickerRimColors(rawCanvas, cutPolyMm, sizeMm.w, sizeMm.h, solidColorHex);
   const baseColor = analysis.medianColor || solidColorHex;
 
-  // White-border sticker: crisp pure-white bleed (never muddy dark outline halo)
   if (analysis.isWhiteBorder || !analysis.ringColors || analysis.ringColors.length < 4) {
     ctx.fillStyle = baseColor;
     if (traceContourPathOnCtx(ctx, bPoly, padMm, scaleX, scaleY)) {
@@ -390,7 +406,7 @@ function paintStickerBleedZone(ctx, rawCanvas, cutPolyMm, bPoly, sizeMm, padMm, 
     return;
   }
 
-  // Multi-color full-bleed artwork: base fill + radial color-band strips clipped strictly to bPoly
+  // Multi-color / mixed-edge artwork: base fill + smoothed radial strips clipped strictly to bPoly
   ctx.save();
   if (traceContourPathOnCtx(ctx, bPoly, padMm, scaleX, scaleY)) {
     ctx.fillStyle = baseColor;
@@ -407,7 +423,6 @@ function paintStickerBleedZone(ctx, rawCanvas, cutPolyMm, bPoly, sizeMm, padMm, 
     const { nx, ny } = analysis.normals;
     const m = P.length;
 
-    // Estimate max outward bleed reach from bbox delta (+ generous safety margin, clipped cleanly by bPoly!)
     let cMinX = Infinity, cMaxX = -Infinity, cMinY = Infinity, cMaxY = -Infinity;
     for (const [x, y] of cutPolyMm) {
       if (x < cMinX) cMinX = x; if (x > cMaxX) cMaxX = x;
@@ -420,15 +435,14 @@ function paintStickerBleedZone(ctx, rawCanvas, cutPolyMm, bPoly, sizeMm, padMm, 
     }
     const reachMm = Math.max(3.5, Math.max(cMinX - bMinX, bMaxX - cMaxX, cMinY - bMinY, bMaxY - cMaxY) * 1.6 + 1.5);
 
-    // Draw radial strips outward (-nx, -ny) from slightly inside cutPoly (0.25mm) out to reachMm
     for (let i = 0; i < m; i++) {
       const col = cols[i];
       if (!col) continue;
       const j = (i + 1) % m;
-      const p0x = P[i][0] + nx[i] * 0.25;
-      const p0y = P[i][1] + ny[i] * 0.25;
-      const p1x = P[j][0] + nx[j] * 0.25;
-      const p1y = P[j][1] + ny[j] * 0.25;
+      const p0x = P[i][0] + nx[i] * 0.20;
+      const p0y = P[i][1] + ny[i] * 0.20;
+      const p1x = P[j][0] + nx[j] * 0.20;
+      const p1y = P[j][1] + ny[j] * 0.20;
       const o0x = P[i][0] - nx[i] * reachMm;
       const o0y = P[i][1] - ny[i] * reachMm;
       const o1x = P[j][0] - nx[j] * reachMm;
@@ -436,7 +450,7 @@ function paintStickerBleedZone(ctx, rawCanvas, cutPolyMm, bPoly, sizeMm, padMm, 
 
       ctx.fillStyle = col;
       ctx.strokeStyle = col;
-      ctx.lineWidth = Math.max(1.2, 0.22 * scaleX);
+      ctx.lineWidth = Math.max(1.2, 0.24 * scaleX);
       ctx.beginPath();
       ctx.moveTo((padMm + p0x) * scaleX, (padMm + p0y) * scaleY);
       ctx.lineTo((padMm + p1x) * scaleX, (padMm + p1y) * scaleY);
@@ -451,7 +465,25 @@ function paintStickerBleedZone(ctx, rawCanvas, cutPolyMm, bPoly, sizeMm, padMm, 
 }
 
 /**
- * Draw bleed-filled stickers onto a preview canvas context, compositing transparent artwork on top.
+ * Restore 100% authentic original artwork (including interior white background inside logos/text/hair gaps!)
+ * strictly inside every CUT contour so bleed color NEVER leaks into the interior of any sticker.
+ */
+function compositeOriginalInsideCutContours(ctx, rawCanvas, contoursMm, padMm, scaleX, scaleY, x0, y0, w0, h0) {
+  if (!rawCanvas || !Array.isArray(contoursMm) || contoursMm.length === 0) return;
+  for (let i = 0; i < contoursMm.length; i++) {
+    const cutPoly = contoursMm[i];
+    if (!cutPoly || cutPoly.invalid || cutPoly.length < 3) continue;
+    ctx.save();
+    if (traceContourPathOnCtx(ctx, cutPoly, padMm, scaleX, scaleY)) {
+      ctx.clip();
+      ctx.drawImage(rawCanvas, x0, y0, w0, h0);
+    }
+    ctx.restore();
+  }
+}
+
+/**
+ * Draw bleed-filled stickers onto a preview canvas context, keeping 100% original interior inside CUT.
  */
 export function drawContourBleedFillPreview(
   ctx,
@@ -468,7 +500,7 @@ export function drawContourBleedFillPreview(
     return;
   }
 
-  // 1. Fill each sticker's BLEED contour on the bottom layer (white-border aware & multi-color perimeter)
+  // 1. Fill each sticker's outward BLEED zone on the bottom layer
   ctx.save();
   for (let i = 0; i < bleedList.length; i++) {
     paintStickerBleedZone(ctx, rawCanvas, contoursMm[i], bleedList[i], sizeMm, padMm, scale, scale, {
@@ -479,13 +511,17 @@ export function drawContourBleedFillPreview(
   }
   ctx.restore();
 
-  // 2. Composite exterior-paper-knocked-out artwork cleanly on top of the bleed fill
+  // 2. Restore 100% original pixels (including white spaces inside logos/text!) strictly inside CUT contours
+  compositeOriginalInsideCutContours(ctx, rawCanvas, contoursMm, padMm, scale, scale, x0, y0, w0, h0);
+
+  // 3. Composite exterior-paper-knocked-out artwork on top so anti-aliased artwork edges blend seamlessly
   ctx.drawImage(transparentCanvas || rawCanvas, x0, y0, w0, h0);
 }
 
 /**
  * Build a full-resolution bleed-filled composite canvas (same dimensions as `rawCanvas`)
- * so exported PDFs include the actual filled bleed color underneath the sticker artwork.
+ * so exported PDFs include the actual filled bleed color underneath the sticker artwork
+ * while preserving 100% of original interior pixels inside every CUT contour.
  */
 export function buildBleedFilledExportCanvas(
   rawCanvas,
@@ -501,8 +537,6 @@ export function buildBleedFilledExportCanvas(
   out.width = rawCanvas.width;
   out.height = rawCanvas.height;
   const ctx = out.getContext('2d');
-  // Keep exterior background 100% TRANSPARENT (alpha = 0) so overlapping BLEED clips
-  // in V1/H.2 PRINT.pdf NEVER paint opaque white pixels over a neighboring sticker's bleed!
   ctx.clearRect(0, 0, out.width, out.height);
 
   const scaleX = out.width / sizeMm.w;
@@ -514,10 +548,12 @@ export function buildBleedFilledExportCanvas(
     paintStickerBleedZone(ctx, rawCanvas, contoursMm[i], bleedList[i], sizeMm, 0, scaleX, scaleY, {
       mode,
       solidColorHex,
-      // Slight 0.35mm safety stroke ensures zero sub-pixel white gap between studio bleed fill & H.2 bleedTargetMm clip
       safetyStrokePx: 0.7 * scaleX,
     });
   }
+
+  // Restore 100% original pixels strictly inside CUT contours so logos/text never get dark bleed inside
+  compositeOriginalInsideCutContours(ctx, rawCanvas, contoursMm, 0, scaleX, scaleY, 0, 0, out.width, out.height);
 
   ctx.drawImage(transparentCanvas || rawCanvas, 0, 0, out.width, out.height);
   return out;
