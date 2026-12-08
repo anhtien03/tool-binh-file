@@ -239,12 +239,27 @@ export default function BleedAndContourStudio({
         ? '/standard_fonts/'
         : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.0.227/standard_fonts/',
     }).promise;
-    setTotalPdfPages(pdf.numPages);
+    // Strip trailing degenerate Illustrator micro-artboards (< 3 x 3 mm = 8.5 pt, e.g. 3x3pt stray Page 2 in `.ai` files)
+    let usableNumPages = pdf.numPages;
+    while (usableNumPages > 1) {
+      try {
+        const tailPg = await pdf.getPage(usableNumPages);
+        const tvp = tailPg.getViewport({ scale: 1.0 });
+        if (tvp.width < 8.5 || tvp.height < 8.5) {
+          usableNumPages--;
+        } else {
+          break;
+        }
+      } catch {
+        break;
+      }
+    }
+    setTotalPdfPages(usableNumPages);
     setPageStates((prev) => {
-      if (Object.keys(prev).length === pdf.numPages && prev[1]?.fileSignature === activeSig) return prev;
-      return createInitialPageStates(pdf.numPages, activeSig);
+      if (Object.keys(prev).length === usableNumPages && prev[1]?.fileSignature === activeSig) return prev;
+      return createInitialPageStates(usableNumPages, activeSig);
     });
-    const safePage = Math.max(1, Math.min(pdf.numPages, pageNum));
+    const safePage = Math.max(1, Math.min(usableNumPages, pageNum));
     setActivePdfPage(safePage);
     const page = await pdf.getPage(safePage);
     const vp1 = page.getViewport({ scale: 1.0 });
@@ -260,7 +275,7 @@ export default function BleedAndContourStudio({
     setActualDpi(pageDpi);
 
     setLoadPct(52);
-    setLoadStage(`Đang kết xuất trang ${safePage}/${pdf.numPages} ở độ phân giải ${pageDpi} DPI...`);
+    setLoadStage(`Đang kết xuất trang ${safePage}/${usableNumPages} ở độ phân giải ${pageDpi} DPI...`);
     await new Promise((r) => setTimeout(r, 0));
 
     const vp = page.getViewport({ scale: renderScale });
@@ -334,7 +349,7 @@ export default function BleedAndContourStudio({
     pdfPageCacheRef.current.set(safePage, {
       bytesRef: bytes,
       fileSignature: activeSig,
-      totalPages: pdf.numPages,
+      totalPages: usableNumPages,
       canvas: c,
       wMm,
       hMm,
@@ -738,57 +753,31 @@ export default function BleedAndContourStudio({
   useEffect(() => {
     if (!sourceFile) return;
     const cachedBleed = getCachedBleedStudioDoc(sourceFile);
+    if (!cachedBleed) return;
     if (sourceType === 'pdf' && cachedBleed.sourceType === 'pdf') {
       cachedBleed.activePdfPage = activePdfPage;
       cachedBleed.pageStates = pageStates;
     }
-  }, [sourceFile, sourceType, activePdfPage, pageStates]);
-  if (sourceType === 'image' && cachedBleed.sourceType === 'image') {
-    cachedBleed.sizeMm = sizeMm;
-  }
-  cachedBleed.savedStudioState = {
-    sizeMm,
-    offsetMm,
-    bleedOffsetMm,
-    showBleedContour,
-    contourBleedFillMode,
-    contourBleedColorHex,
-    cornerRadiusMm,
-    minAreaMm2,
-    mergeGapMm,
-    cleanPrintedOutlines,
-    mergedGroups,
-    splitStrokesMm,
-    perStickerOverrides,
-    manualMaskCanvas: manualMaskCanvasRef.current,
-    brushStrokeCount,
-  };
-}, [
-    if (!cachedBleed) return;
-if (sourceType === 'pdf' && cachedBleed.sourceType === 'pdf') {
-  cachedBleed.activePdfPage = activePdfPage;
-  cachedBleed.pageStates = pageStates;
-}
-if (sourceType === 'image' && cachedBleed.sourceType === 'image') {
-  cachedBleed.sizeMm = sizeMm;
-}
-cachedBleed.savedStudioState = {
-  sizeMm,
-  offsetMm,
-  bleedOffsetMm,
-  showBleedContour,
-  contourBleedFillMode,
-  contourBleedColorHex,
-  cornerRadiusMm,
-  minAreaMm2,
-  mergeGapMm,
-  cleanPrintedOutlines,
-  mergedGroups,
-  splitStrokesMm,
-  perStickerOverrides,
-  manualMaskCanvas: manualMaskCanvasRef.current,
-  brushStrokeCount,
-};
+    if (sourceType === 'image' && cachedBleed.sourceType === 'image') {
+      cachedBleed.sizeMm = sizeMm;
+    }
+    cachedBleed.savedStudioState = {
+      sizeMm,
+      offsetMm,
+      bleedOffsetMm,
+      showBleedContour,
+      contourBleedFillMode,
+      contourBleedColorHex,
+      cornerRadiusMm,
+      minAreaMm2,
+      mergeGapMm,
+      cleanPrintedOutlines,
+      mergedGroups,
+      splitStrokesMm,
+      perStickerOverrides,
+      manualMaskCanvas: manualMaskCanvasRef.current,
+      brushStrokeCount,
+    };
   }, [
   sourceFile,
   sourceType,
@@ -831,7 +820,6 @@ const applyPostContourEdits = (baseContours, { preserveOriginalVector = false } 
 
   if (Array.isArray(mergedGroups) && mergedGroups.length > 0) {
     for (const grp of mergedGroups) {
-      cur = mergeSelectedContours(cur, grp);
       cur = mergeSelectedContours(cur, grp, {
         totalWidthMm: sizeMm.w,
         totalHeightMm: sizeMm.h,
@@ -1011,6 +999,7 @@ useEffect(() => {
         if (
           (resolved.mode === 'VECTOR_ORIGINAL' || resolved.mode === 'VECTOR_TRANSFORMED') &&
           vectorImportResult?.selectionMode !== 'EXPLICIT_CUT_LAYER' &&
+          vectorImportResult?.selectionMode !== 'SMART_VECTOR_SET_PLANNER' &&
           Array.isArray(resolved.contoursMm) &&
           resolved.contoursMm.length > 0 &&
           renderedCanvas
@@ -1440,8 +1429,6 @@ useEffect(() => {
 
     for (let idx = 0; idx < contoursMm.length; idx++) {
       const poly = contoursMm[idx];
-      const isSelected = selectedStickerIdx !== null && (poly.compIdx === selectedStickerIdx || idx === selectedStickerIdx);
-      drawContourLoop(poly, isSelected ? '#7c3aed' : '#db2777', isSelected ? 2.6 : 1.65, false);
       const cIdx = poly.compIdx !== undefined ? poly.compIdx : idx;
       const isMergePicked =
         manualEditTool === MANUAL_EDIT_TOOLS.MERGE_STICKER && selectedStickerIndices.includes(cIdx);
@@ -1454,6 +1441,16 @@ useEffect(() => {
         isMergePicked ? 2.8 : isSelected ? 2.6 : 1.65,
         false
       );
+      if (Array.isArray(poly?.holesMm) && poly.holesMm.length > 0) {
+        for (const holePoly of poly.holesMm) {
+          drawContourLoop(
+            holePoly,
+            isMergePicked ? '#7c3aed' : isSelected ? '#7c3aed' : '#db2777',
+            isMergePicked ? 2.4 : isSelected ? 2.2 : 1.5,
+            false
+          );
+        }
+      }
 
       // Draw sticker number badge (#1, #2, ...) at centroid of each sticker so user can click/identify each sticker
       if (poly && poly.length >= 3) {
@@ -1467,28 +1464,23 @@ useEffect(() => {
         const cxPx = (padMm + (minX + maxX) / 2) * scale;
         const cyPx = (padMm + (minY + maxY) / 2) * scale;
         ctx.save();
-        ctx.fillStyle = isSelected ? 'rgba(124, 58, 237, 0.92)' : 'rgba(15, 23, 42, 0.72)';
         ctx.fillStyle = isMergePicked
           ? 'rgba(124, 58, 237, 0.96)'
           : isSelected
             ? 'rgba(124, 58, 237, 0.92)'
             : 'rgba(15, 23, 42, 0.72)';
         ctx.beginPath();
-        ctx.arc(cxPx, cyPx, isSelected ? 11 : 9, 0, Math.PI * 2);
         ctx.arc(cxPx, cyPx, isMergePicked ? 12 : isSelected ? 11 : 9, 0, Math.PI * 2);
         ctx.fill();
         ctx.fillStyle = '#ffffff';
         ctx.font = 'bold 10px Inter, system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(`#${idx + 1}`, cxPx, cyPx);
         ctx.fillText(isMergePicked ? `#${idx + 1}✓` : `#${idx + 1}`, cxPx, cyPx);
         ctx.restore();
       }
     }
   }
-}, [renderedCanvas, transparentArtworkCanvas, subMode, sizeMm, offsetMm, bleedOffsetMm, showBleedContour, contourBleedFillMode, contourBleedColorHex, contoursMm, bleedAllMm, bleedEdges, fillMode, solidColorHex, zoom, selectedStickerIdx]);
-  }, [renderedCanvas, transparentArtworkCanvas, subMode, sizeMm, offsetMm, bleedOffsetMm, showBleedContour, contourBleedFillMode, contourBleedColorHex, contoursMm, bleedAllMm, bleedEdges, fillMode, solidColorHex, zoom, selectedStickerIdx, manualEditTool, selectedStickerIndices]);
 }, [renderedCanvas, transparentArtworkCanvas, subMode, sizeMm, offsetMm, bleedOffsetMm, showBleedContour, contourBleedFillMode, contourBleedColorHex, contoursMm, bleedAllMm, bleedEdges, fillMode, solidColorHex, zoom, selectedStickerIdx, manualEditTool, selectedStickerIndices]);
 
 // Direct Mouse Wheel Zoom (up to 1000%)
@@ -1629,10 +1621,6 @@ const paintBrushAtClientPoint = (clientX, clientY, isStart) => {
   const pt = clientPointToSheetMm(clientX, clientY);
   if (!pt) return;
 
-  const normX = (clientX - rect.left) / rect.width;
-  const normY = (clientY - rect.top) / rect.height;
-  const mx = normX * maskCanvas.width;
-  const my = normY * maskCanvas.height;
   const mx = (pt.xMm / Math.max(1, sizeMm.w)) * maskCanvas.width;
   const my = (pt.yMm / Math.max(1, sizeMm.h)) * maskCanvas.height;
   const pxPerMm = maskCanvas.width / Math.max(1, sizeMm.w);
@@ -1684,19 +1672,12 @@ const paintBrushAtClientPoint = (clientX, clientY, isStart) => {
   // Live smooth continuous stroke feedback directly on preview canvas
   const pCtx = prevCanvas.getContext('2d', { willReadFrequently: true });
   if (pCtx) {
-    const px = normX * prevCanvas.width;
-    const py = normY * prevCanvas.height;
-    const prevRadius = Math.max(1.5, effectiveRadiusMm * (prevCanvas.width / Math.max(1, sizeMm.w)));
     const px = pt.u * prevCanvas.width;
     const py = pt.v * prevCanvas.height;
     const prevRadius = Math.max(1.5, effectiveRadiusMm * (prevCanvas.width / Math.max(1, pt.totalW)));
     pCtx.save();
-    pCtx.globalAlpha = 0.35;
     pCtx.globalAlpha = 0.48;
     pCtx.fillStyle = color;
-    pCtx.beginPath();
-    pCtx.arc(px, py, prevRadius, 0, Math.PI * 2);
-    pCtx.fill();
     pCtx.strokeStyle = color;
     pCtx.lineWidth = prevRadius * 2;
     pCtx.lineCap = 'round';
@@ -1721,7 +1702,6 @@ const paintBrushAtClientPoint = (clientX, clientY, isStart) => {
 };
 
 const handleCanvasPointerDown = (e) => {
-  if (!isBrushToolActive || e.button !== 0 || !renderedCanvas) return;
   if (e.button !== 0 || !renderedCanvas) return;
 
   // Click-to-select stickers directly on canvas when in "Gộp với tem" mode
@@ -1744,14 +1724,6 @@ const handleCanvasPointerDown = (e) => {
   if (!isBrushToolActive) return;
   e.stopPropagation();
   e.preventDefault();
-  const maskCanvas = ensureManualMaskCanvas();
-  if (maskCanvas) {
-    const snap = document.createElement('canvas');
-    snap.width = maskCanvas.width;
-    snap.height = maskCanvas.height;
-    snap.getContext('2d').drawImage(maskCanvas, 0, 0);
-    brushUndoStackRef.current = [...brushUndoStackRef.current.slice(-14), snap];
-  }
   pushEditUndoSnapshot();
   ensureManualMaskCanvas();
   brushStrokeRef.current.active = true;
@@ -1782,20 +1754,10 @@ const handleCanvasPointerUp = (e) => {
 };
 
 const handleUndoBrushStroke = () => {
-  if (brushUndoStackRef.current.length === 0) return;
-  const prevSnap = brushUndoStackRef.current.pop();
-  const maskCanvas = ensureManualMaskCanvas();
-  if (maskCanvas && prevSnap) {
-    const ctx = maskCanvas.getContext('2d', { willReadFrequently: true });
-    ctx.clearRect(0, 0, maskCanvas.width, maskCanvas.height);
-    ctx.drawImage(prevSnap, 0, 0);
-    setManualMaskRevision((r) => r + 1);
-  }
   handleUndoLastEdit();
 };
 
 const handleMouseDown = (e) => {
-  if (isBrushToolActive) return;
   if (isBrushToolActive || manualEditTool === MANUAL_EDIT_TOOLS.MERGE_STICKER) return;
   if (e.button !== 0 || !viewportRef.current) return;
   panStateRef.current = {
@@ -2121,7 +2083,6 @@ return (
             onPointerMove={handleCanvasPointerMove}
             onPointerUp={handleCanvasPointerUp}
             onPointerCancel={handleCanvasPointerUp}
-            className={`bg-white block ${isBrushToolActive ? 'cursor-crosshair touch-none' : ''}`}
             className={`bg-white block ${isBrushToolActive
               ? 'cursor-crosshair touch-none'
               : manualEditTool === MANUAL_EDIT_TOOLS.MERGE_STICKER
@@ -2222,8 +2183,6 @@ return (
               setBleedCompleted(false);
               setSettingsOpen(true);
             }}
-            title="Hoàn tác / Khôi phục mặc định"
-            className="w-7 h-7 rounded-md hover:bg-amber-50 text-[#64748B] hover:text-amber-600 flex items-center justify-center cursor-pointer transition-colors"
             title={
               undoDepth > 0
                 ? `Quay lại bước vừa sửa (${undoDepth} bước · Ctrl+Z)`
@@ -2234,7 +2193,6 @@ return (
               : 'hover:bg-amber-50 text-[#64748B] hover:text-amber-600 w-7'
               }`}
           >
-            <PkIcon name="undo" className="w-3.5 h-3.5" />
             <PkIcon name="undo" className="w-3.5 h-3.5 shrink-0" />
             {undoDepth > 0 && <span>{undoDepth}</span>}
           </button>
@@ -2804,10 +2762,6 @@ return (
         {/* SỬA NHANH VÙNG TEM Card (Matching reference screenshot #2) */}
         {subMode === 'contour' && renderedCanvas && (
           <div className="rounded-2xl border border-slate-200 bg-white p-3 flex flex-col gap-2 shadow-2xs">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center justify-between gap-1">
-                <span className="text-[11px] font-extrabold text-slate-800 tracking-wide">SỬA NHANH VÙNG TEM</span>
-                {(manualMaskRevision > 0 || mergedGroups.length > 0 || manualEditTool !== MANUAL_EDIT_TOOLS.NONE) && (
             <div className="flex items-center justify-between gap-1">
               <span className="text-[11px] font-extrabold text-slate-800 tracking-wide">SỬA NHANH VÙNG TEM</span>
               <div className="flex items-center gap-2">
@@ -2828,7 +2782,6 @@ return (
                       pushEditUndoSnapshot();
                       setManualEditTool(MANUAL_EDIT_TOOLS.NONE);
                       manualMaskCanvasRef.current = null;
-                      setManualMaskRevision(0);
                       brushUndoStackRef.current = [];
                       setBrushStrokeCount(0);
                       setSplitStrokesMm([]);
@@ -2838,41 +2791,9 @@ return (
                     }}
                     className="text-[10px] font-bold text-rose-600 hover:underline cursor-pointer"
                   >
-                    Xóa sửa thủ công
                     Xóa hết
                   </button>
                 )}
-                <div className="flex items-center gap-2">
-                  {undoDepth > 0 && (
-                    <button
-                      type="button"
-                      onClick={handleUndoLastEdit}
-                      title="Quay lại bước tách/gộp/vẽ vừa làm (Ctrl+Z)"
-                      className="px-1.5 py-0.5 rounded bg-amber-50 hover:bg-amber-100 border border-amber-300 text-[10px] font-bold text-amber-800 cursor-pointer"
-                    >
-                      ↩ Quay lại ({undoDepth})
-                    </button>
-                  )}
-                  {(brushStrokeCount > 0 || splitStrokesMm.length > 0 || mergedGroups.length > 0 || manualEditTool !== MANUAL_EDIT_TOOLS.NONE) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        pushEditUndoSnapshot();
-                        setManualEditTool(MANUAL_EDIT_TOOLS.NONE);
-                        manualMaskCanvasRef.current = null;
-                        brushUndoStackRef.current = [];
-                        setBrushStrokeCount(0);
-                        setSplitStrokesMm([]);
-                        setMergedGroups([]);
-                        setSelectedStickerIndices([]);
-                        setManualMaskRevision((r) => r + 1);
-                      }}
-                      className="text-[10px] font-bold text-rose-600 hover:underline cursor-pointer"
-                    >
-                      Xóa hết
-                    </button>
-                  )}
-                </div>
               </div>
             </div>
 
@@ -2928,16 +2849,13 @@ return (
                     <div className="flex items-center justify-between gap-1.5 pt-0.5">
                       <button
                         type="button"
-                        disabled={brushUndoStackRef.current.length === 0}
                         disabled={undoDepth === 0}
                         onClick={handleUndoBrushStroke}
                         className="px-2 py-0.5 rounded bg-white border border-[#CBD5E1] hover:border-[#087F5B] text-[10px] font-semibold text-[#17212F] disabled:opacity-40 cursor-pointer"
                       >
-                        Hoàn tác nét cọ
                         ↩ Hoàn tác nét vừa vẽ
                       </button>
                       <span className="text-[10px] font-mono text-[#64748B]">
-                        {manualMaskRevision > 0 ? `Đã vẽ ${manualMaskRevision} nét` : 'Kéo chuột trên ảnh để vẽ'}
                         {brushStrokeCount > 0 ? `Đã vẽ ${brushStrokeCount} nét` : 'Kéo chuột cắt xuyên qua tem'}
                       </span>
                     </div>
@@ -2964,148 +2882,74 @@ return (
                 </div>
 
                 {manualEditTool === MANUAL_EDIT_TOOLS.MERGE_STICKER && (
-                  <div className="flex flex-col gap-1.5 bg-purple-50/60 border border-purple-200 rounded-lg p-2">
-                    <div className="text-[10px] text-purple-800 font-medium">
-                      Click chọn từ 2 tem trở lên trên ảnh rồi bấm Gộp ({selectedStickerIndices.length} tem đang chọn).
-                      <div className="flex flex-col gap-2 bg-purple-50/60 border border-purple-200 rounded-lg p-2">
-                        <div className="text-[10px] text-purple-800 font-medium leading-snug">
-                          Click trực tiếp vào các tem trên ảnh (hoặc bấm số bên dưới) để chọn 2+ tem cần gộp ({selectedStickerIndices.length} đang chọn):
-                        </div>
-                        {contoursMm.length > 1 && (
-                          <div className="flex flex-wrap gap-1 max-h-20 overflow-y-auto">
-                            {contoursMm.map((poly, idx) => {
-                              const cIdx = poly.compIdx !== undefined ? poly.compIdx : idx;
-                              const picked = selectedStickerIndices.includes(cIdx);
-                              return (
-                                <button
-                                  key={`merge-chip-${cIdx}-${idx}`}
-                                  type="button"
-                                  onClick={() =>
-                                    setSelectedStickerIndices((prev) =>
-                                      prev.includes(cIdx) ? prev.filter((id) => id !== cIdx) : [...prev, cIdx]
-                                    )
-                                  }
-                                  className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold cursor-pointer transition-colors ${picked
-                                    ? 'bg-purple-600 text-white shadow-2xs'
-                                    : 'bg-white border border-purple-200 text-slate-700 hover:bg-purple-100'
-                                    }`}
-                                >
-                                  #{idx + 1}{picked ? ' ✓' : ''}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={selectedStickerIndices.length < 2}
-                            onClick={() => {
-                              if (selectedStickerIndices.length < 2) return;
-                              pushEditUndoSnapshot();
-                              setMergedGroups((prev) => [...prev, [...selectedStickerIndices]]);
-                              setSelectedStickerIndices([selectedStickerIndices[0]]);
-                              setSelectedStickerIndices([]);
-                            }}
-                            className="flex-1 py-1 px-2 rounded-lg bg-purple-600 hover:bg-purple-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-[10px] font-bold cursor-pointer"
-                          >
-                            Gộp {selectedStickerIndices.length} tem đã chọn
-                            🔗 Gộp {selectedStickerIndices.length} tem đã chọn
-                          </button>
-                          {mergedGroups.length > 0 && (
-                            {
-                              selectedStickerIndices.length > 0 && (
-                                <button
-                                  type="button"
-                                  onClick={() => setMergedGroups([])}
-                                  onClick={() => setSelectedStickerIndices([])}
-                                  className="py-1 px-2 rounded-lg bg-white border border-slate-300 text-slate-600 text-[10px] font-bold cursor-pointer"
-                                >
-                                  Hủy gộp
-                                  Bỏ chọn
-                                </button>
-                              )
-                            }
-                    {mergedGroups.length > 0 && (
-                            <div className="flex flex-col gap-2 bg-purple-50/60 border border-purple-200 rounded-lg p-2">
-                              <div className="text-[10px] text-purple-800 font-medium leading-snug">
-                                Click trực tiếp vào các tem trên ảnh (hoặc bấm số bên dưới) để chọn 2+ tem cần gộp ({selectedStickerIndices.length} đang chọn):
-                              </div>
-                              {contoursMm.length > 1 && (
-                                <div className="flex flex-wrap gap-1 max-h-20 overflow-y-auto">
-                                  {contoursMm.map((poly, idx) => {
-                                    const cIdx = poly.compIdx !== undefined ? poly.compIdx : idx;
-                                    const picked = selectedStickerIndices.includes(cIdx);
-                                    return (
-                                      <button
-                                        key={`merge-chip-${cIdx}-${idx}`}
-                                        type="button"
-                                        onClick={() => {
-                                          pushEditUndoSnapshot();
-                                          setMergedGroups([]);
-                                        }}
-                                        className="py-1 px-2 rounded-lg bg-white border border-rose-300 text-rose-600 text-[10px] font-bold cursor-pointer"
-                                        onClick={() =>
-                                          setSelectedStickerIndices((prev) =>
-                                            prev.includes(cIdx) ? prev.filter((id) => id !== cIdx) : [...prev, cIdx]
-                                          )
-                                        }
-                                        className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold cursor-pointer transition-colors ${picked
-                                          ? 'bg-purple-600 text-white shadow-2xs'
-                                          : 'bg-white border border-purple-200 text-slate-700 hover:bg-purple-100'
-                                          }`}
-                                      >
-                                        Hủy gộp ({mergedGroups.length})
-                                        #{idx + 1}{picked ? ' ✓' : ''}
-                                      </button>
-                                    )
-                                  }
-                      </div>
-                              );
-                      })}
-                            </div>
-                          )}
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              disabled={selectedStickerIndices.length < 2}
-                              onClick={() => {
-                                if (selectedStickerIndices.length < 2) return;
-                                pushEditUndoSnapshot();
-                                setMergedGroups((prev) => [...prev, [...selectedStickerIndices]]);
-                                setSelectedStickerIndices([]);
-                              }}
-                              className="flex-1 py-1 px-2 rounded-lg bg-purple-600 hover:bg-purple-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-[10px] font-bold cursor-pointer"
-                            >
-                              🔗 Gộp {selectedStickerIndices.length} tem đã chọn
-                            </button>
-                            {selectedStickerIndices.length > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => setSelectedStickerIndices([])}
-                                className="py-1 px-2 rounded-lg bg-white border border-slate-300 text-slate-600 text-[10px] font-bold cursor-pointer"
-                              >
-                                Bỏ chọn
-                              </button>
-                            )}
-                            {mergedGroups.length > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  pushEditUndoSnapshot();
-                                  setMergedGroups([]);
-                                }}
-                                className="py-1 px-2 rounded-lg bg-white border border-rose-300 text-rose-600 text-[10px] font-bold cursor-pointer"
-                              >
-                                Hủy gộp ({mergedGroups.length})
-                              </button>
-                            )}
-                          </div>
-                        </div>
-              )}
-                      </div>
-          )}
+                  <div className="flex flex-col gap-2 bg-purple-50/60 border border-purple-200 rounded-lg p-2">
+                    <div className="text-[10px] text-purple-800 font-medium leading-snug">
+                      Click trực tiếp vào các tem trên ảnh (hoặc bấm số bên dưới) để chọn 2+ tem cần gộp ({selectedStickerIndices.length} đang chọn):
                     </div>
+                    {contoursMm.length > 1 && (
+                      <div className="flex flex-wrap gap-1 max-h-20 overflow-y-auto">
+                        {contoursMm.map((poly, idx) => {
+                          const cIdx = poly.compIdx !== undefined ? poly.compIdx : idx;
+                          const picked = selectedStickerIndices.includes(cIdx);
+                          return (
+                            <button
+                              key={`merge-chip-${cIdx}-${idx}`}
+                              type="button"
+                              onClick={() =>
+                                setSelectedStickerIndices((prev) =>
+                                  prev.includes(cIdx) ? prev.filter((id) => id !== cIdx) : [...prev, cIdx]
+                                )
+                              }
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold cursor-pointer transition-colors ${picked
+                                ? 'bg-purple-600 text-white shadow-2xs'
+                                : 'bg-white border border-purple-200 text-slate-700 hover:bg-purple-100'
+                                }`}
+                            >
+                              #{idx + 1}{picked ? ' ✓' : ''}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={selectedStickerIndices.length < 2}
+                        onClick={() => {
+                          if (selectedStickerIndices.length < 2) return;
+                          pushEditUndoSnapshot();
+                          setMergedGroups((prev) => [...prev, [...selectedStickerIndices]]);
+                          setSelectedStickerIndices([]);
+                        }}
+                        className="flex-1 py-1 px-2 rounded-lg bg-purple-600 hover:bg-purple-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-[10px] font-bold cursor-pointer"
+                      >
+                        🔗 Gộp {selectedStickerIndices.length} tem đã chọn
+                      </button>
+                      {selectedStickerIndices.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedStickerIndices([])}
+                          className="py-1 px-2 rounded-lg bg-white border border-slate-300 text-slate-600 text-[10px] font-bold cursor-pointer"
+                        >
+                          Bỏ chọn
+                        </button>
+                      )}
+                      {mergedGroups.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            pushEditUndoSnapshot();
+                            setMergedGroups([]);
+                          }}
+                          className="py-1 px-2 rounded-lg bg-white border border-rose-300 text-rose-600 text-[10px] font-bold cursor-pointer"
+                        >
+                          Hủy gộp ({mergedGroups.length})
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+          </div>
         )}
 
                     {/* Accordion Header: THIẾT LẬP BÙ XÉN (Xem lại / chỉnh sửa ⌄) */}
@@ -3718,205 +3562,162 @@ return (
                           );
                         })()}
 
-                        <button
-                          onClick={async () => {
-                            {
-                              (() => {
-                                const triggerV1Handoff = async (useFreeformNest = false) => {
-                                  if (!renderedCanvas || contoursMm.length === 0) return;
-                                  setLoading(true);
-                                  setError('');
-                                  setHandoffWarning('');
-                                  try {
-                                    const applyBleedFill = showBleedContour && bleedOffsetMm > 0 && contourBleedFillMode !== 'off';
-                                    const effBleedMm = showBleedContour ? bleedOffsetMm : 0;
+                      {(() => {
+                        const triggerV1Handoff = async (useFreeformNest = false) => {
+                          if (!renderedCanvas || contoursMm.length === 0) return;
+                          setLoading(true);
+                          setError('');
+                          setHandoffWarning('');
+                          try {
+                            const applyBleedFill = showBleedContour && bleedOffsetMm > 0 && contourBleedFillMode !== 'off';
+                            const effBleedMm = showBleedContour ? bleedOffsetMm : 0;
 
-                                    // Parse flexible page expression: '', 'all', '1', '1-7', '1,3,5-7'
-                                    const parsePageExpr = (expr, maxP, curP) => {
-                                      const raw = String(expr || '').trim().toLowerCase();
-                                      if (!raw) return [curP];
-                                      if (raw === 'all' || raw === '*') return Array.from({ length: maxP }, (_, i) => i + 1);
-                                      const set = new Set();
-                                      for (const part of raw.split(/[,;\s]+/).filter(Boolean)) {
-                                        const range = part.match(/^(\d+)\s*-\s*(\d+)$/);
-                                        if (range) {
-                                          const a = Math.max(1, Math.min(maxP, parseInt(range[1], 10)));
-                                          const b = Math.max(1, Math.min(maxP, parseInt(range[2], 10)));
-                                          const lo = Math.min(a, b), hi = Math.max(a, b);
-                                          for (let p = lo; p <= hi; p++) set.add(p);
-                                        } else if (/^\d+$/.test(part)) {
-                                          const p = parseInt(part, 10);
-                                          if (p >= 1 && p <= maxP) set.add(p);
-                                        }
-                                      }
-                                      const arr = Array.from(set).sort((a, b) => a - b);
-                                      if (arr.length === 0) throw new Error(`Dải trang "${expr}" không hợp lệ (chỉ nhận từ 1 đến ${maxP}).`);
-                                      return arr;
-                                    };
+                            // Parse flexible page expression: '', 'all', '1', '1-7', '1,3,5-7'
+                            const parsePageExpr = (expr, maxP, curP) => {
+                              const raw = String(expr || '').trim().toLowerCase();
+                              if (!raw) return [curP];
+                              if (raw === 'all' || raw === '*') return Array.from({ length: maxP }, (_, i) => i + 1);
+                              const set = new Set();
+                              for (const part of raw.split(/[,;\s]+/).filter(Boolean)) {
+                                const range = part.match(/^(\d+)\s*-\s*(\d+)$/);
+                                if (range) {
+                                  const a = Math.max(1, Math.min(maxP, parseInt(range[1], 10)));
+                                  const b = Math.max(1, Math.min(maxP, parseInt(range[2], 10)));
+                                  const lo = Math.min(a, b), hi = Math.max(a, b);
+                                  for (let p = lo; p <= hi; p++) set.add(p);
+                                } else if (/^\d+$/.test(part)) {
+                                  const p = parseInt(part, 10);
+                                  if (p >= 1 && p <= maxP) set.add(p);
+                                }
+                              }
+                              const arr = Array.from(set).sort((a, b) => a - b);
+                              if (arr.length === 0) throw new Error(`Dải trang "${expr}" không hợp lệ (chỉ nhận từ 1 đến ${maxP}).`);
+                              return arr;
+                            };
 
-                                    const targetPages =
-                                      sourceType === 'pdf' && totalPdfPages > 1
-                                        ? parsePageExpr(handoffPageExpr, totalPdfPages, activePdfPage)
-                                        : [activePdfPage];
+                            const targetPages =
+                              sourceType === 'pdf' && totalPdfPages > 1
+                                ? parsePageExpr(handoffPageExpr, totalPdfPages, activePdfPage)
+                                : [activePdfPage];
 
-                                    if (
-                                      sourceType === 'pdf' &&
-                                      totalPdfPages > 1 &&
-                                      (targetPages.length > 1 || targetPages[0] !== activePdfPage) &&
-                                      pdfBytesRef.current &&
-                                      typeof onSendV1StickersToImpose === 'function'
-                                    ) {
-                                      const part = partitionPagesForHandoff({
-                                        targetPages,
-                                        pageStates,
-                                        pageCacheMap: pdfPageCacheRef.current,
-                                        currentBleedSignature: currentBleedSig,
-                                        fileSignature: pdfFileSigRef.current,
-                                      });
+                            if (
+                              sourceType === 'pdf' &&
+                              totalPdfPages > 1 &&
+                              (targetPages.length > 1 || targetPages[0] !== activePdfPage) &&
+                              pdfBytesRef.current &&
+                              typeof onSendV1StickersToImpose === 'function'
+                            ) {
+                              const part = partitionPagesForHandoff({
+                                targetPages,
+                                pageStates,
+                                pageCacheMap: pdfPageCacheRef.current,
+                                currentBleedSignature: currentBleedSig,
+                                fileSignature: pdfFileSigRef.current,
+                              });
 
-                                      if (part.warningMessage) {
-                                        setHandoffWarning(part.warningMessage);
-                                      }
+                              if (part.warningMessage) {
+                                setHandoffWarning(part.warningMessage);
+                              }
 
-                                      if (part.readyPages.length === 0) {
-                                        throw new Error(
-                                          `Chưa có trang nào trong dải [${targetPages.join(', ')}] đạt BLEED Ready. Hãy bấm "Bóc tách tất cả (${totalPdfPages} trang)" trước khi chuyển sang Bình Tem.`
-                                        );
-                                      }
+                              if (part.readyPages.length === 0) {
+                                throw new Error(
+                                  `Chưa có trang nào trong dải [${targetPages.join(', ')}] đạt BLEED Ready. Hãy bấm "Bóc tách tất cả (${totalPdfPages} trang)" trước khi chuyển sang Bình Tem.`
+                                );
+                              }
 
-                                      onSendV1StickersToImpose({
-                                        pages: part.readyPages,
-                                        cleanArtworkCanvas: part.readyPages[0].cleanArtworkCanvas,
-                                        cleanArtworkBytes: part.readyPages[0].cleanArtworkBytes,
-                                        sourceSizeMm: part.readyPages[0].sourceSizeMm,
-                                        contoursMm: part.readyPages[0].contoursMm,
-                                        bleedOffsetMm: effBleedMm,
-                                        contourProvenance: part.readyPages[0].contourProvenance,
-                                        sourceFileName: sourceFile?.name || 'tem',
-                                        handoffWarning: part.warningMessage || null,
-                                        preferredLayout: useFreeformNest ? 'nesting' : 'optimal',
-                                        multiShapeTrueNest: useFreeformNest,
-                                      });
-                                      return;
-                                    }
+                              onSendV1StickersToImpose({
+                                pages: part.readyPages,
+                                cleanArtworkCanvas: part.readyPages[0].cleanArtworkCanvas,
+                                cleanArtworkBytes: part.readyPages[0].cleanArtworkBytes,
+                                sourceSizeMm: part.readyPages[0].sourceSizeMm,
+                                contoursMm: part.readyPages[0].contoursMm,
+                                bleedOffsetMm: effBleedMm,
+                                contourProvenance: part.readyPages[0].contourProvenance,
+                                sourceFileName: sourceFile?.name || 'tem',
+                                handoffWarning: part.warningMessage || null,
+                                preferredLayout: useFreeformNest ? 'nesting' : 'optimal',
+                                multiShapeTrueNest: useFreeformNest,
+                              });
+                              return;
+                            }
 
-                                    const cleanCanvas = applyBleedFill
-                                      ? buildBleedFilledExportCanvas(renderedCanvas, transparentArtworkCanvas, sizeMm, contoursMm, {
-                                        const paddedHandoff = buildPaddedHandoffCanvasAndContours(
-                                          renderedCanvas,
-                                          transparentArtworkCanvas,
-                                          sizeMm,
-                                          contoursMm,
-                                          {
-                                            applyBleedFill,
-                                            mode: contourBleedFillMode,
-                                            solidColorHex: contourBleedColorHex,
-                                          })
-                              : renderedCanvas;
-                                    const blob = await new Promise((resolve) => cleanCanvas.toBlob(resolve, 'image/png'));
-                                    bleedOffsetMm: effBleedMm,
+                            const paddedHandoff = buildPaddedHandoffCanvasAndContours(
+                              renderedCanvas,
+                              transparentArtworkCanvas,
+                              sizeMm,
+                              contoursMm,
+                              {
+                                applyBleedFill,
+                                mode: contourBleedFillMode,
+                                solidColorHex: contourBleedColorHex,
+                                bleedOffsetMm: effBleedMm,
                               }
                             );
-                              const blob = await new Promise((resolve) => paddedHandoff.canvas.toBlob(resolve, 'image/png'));
-                              if (!blob) throw new Error('Không thể xuất PNG artwork sạch để chuyển sang Bình Tem V1.');
-                              const cleanArtworkBytes = new Uint8Array(await blob.arrayBuffer());
-                              if (typeof onSendV1StickersToImpose === 'function') {
-                                onSendV1StickersToImpose({
-                                  cleanArtworkCanvas: cleanCanvas,
-                                  cleanArtworkCanvas: paddedHandoff.canvas,
-                                  cleanArtworkBytes,
-                                  sourceSizeMm: { w: sizeMm.w, h: sizeMm.h },
-                                  contoursMm,
-                                  sourceSizeMm: paddedHandoff.sizeMm,
-                                  contoursMm: paddedHandoff.contoursMm,
-                                  bleedOffsetMm: effBleedMm,
-                                  contourProvenance,
-                                  sourceFileName: sourceFile?.name || 'tem',
-                                  preferredLayout: useFreeformNest ? 'nesting' : 'optimal',
-                                  multiShapeTrueNest: useFreeformNest,
-                                });
-                              } else {
-                                throw new Error('Không tìm thấy luồng Bình Tem Bế V1 (Single Pipeline).');
-                              }
-                            } catch (err) {
-                              console.error(err);
-                              setError(err?.message || 'Không thể chuyển dữ liệu sang Bình Tem Bế V1.');
-                            } finally {
-                              setLoading(false);
+                            const blob = await new Promise((resolve) => paddedHandoff.canvas.toBlob(resolve, 'image/png'));
+                            if (!blob) throw new Error('Không thể xuất PNG artwork sạch để chuyển sang Bình Tem V1.');
+                            const cleanArtworkBytes = new Uint8Array(await blob.arrayBuffer());
+                            if (typeof onSendV1StickersToImpose === 'function') {
+                              onSendV1StickersToImpose({
+                                cleanArtworkCanvas: paddedHandoff.canvas,
+                                cleanArtworkBytes,
+                                sourceSizeMm: paddedHandoff.sizeMm,
+                                contoursMm: paddedHandoff.contoursMm,
+                                bleedOffsetMm: effBleedMm,
+                                contourProvenance,
+                                sourceFileName: sourceFile?.name || 'tem',
+                                preferredLayout: useFreeformNest ? 'nesting' : 'optimal',
+                                multiShapeTrueNest: useFreeformNest,
+                              });
+                            } else {
+                              throw new Error('Không tìm thấy luồng Bình Tem Bế V1 (Single Pipeline).');
                             }
-                          }}
-                          disabled={loading || contoursMm.length === 0}
-                          className="w-full p-2.5 rounded-xl bg-white hover:bg-emerald-50/60 border border-slate-200 hover:border-[#146C53] flex items-center justify-between gap-2 text-left transition-all cursor-pointer shadow-2xs"
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <span className="text-lg shrink-0">✂️</span>
-                            <div className="min-w-0">
-                              <div className="text-xs font-bold text-slate-800">Bình bài Bế Tem</div>
-                              <div className="text-[11px] text-slate-500 truncate">Chuyển sang tab Bình Tem V1 · Giữ nguyên Bézier gốc</div>
-                            </div>
-                          </div>
-                          <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-extrabold shrink-0">
-                            V1
-                          </span>
-                        </button>
+                          } catch (err) {
+                            console.error(err);
+                            setError(err?.message || 'Không thể chuyển dữ liệu sang Bình Tem Bế V1.');
+                          } finally {
+                            setLoading(false);
+                          }
                         };
 
-                        <button
-                          onClick={() => { }}
-                          disabled
-                          title="Tạm khóa trong Single Pipeline V1 — dùng Bình bài Bế Tem (V1) để bảo toàn đường bế Bézier gốc"
-                          className="w-full p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-left opacity-55 cursor-not-allowed"
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <span className="text-lg shrink-0">🔗</span>
-                            <div className="min-w-0">
-                              <div className="text-xs font-bold text-slate-600">Bình lồng ghép tự do</div>
-                              <div className="text-[11px] text-slate-400 truncate">Dùng "Bình bài Bế Tem" ở trên để giữ đường bế chính xác</div>
-                            </div>
-                          </div>
-                          <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 text-[9px] font-extrabold whitespace-nowrap shrink-0">
-                            Sắp có
-                          </span>
-                        </button>
                         return (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => triggerV1Handoff(false)}
-                            disabled={loading || contoursMm.length === 0}
-                            className="w-full p-2.5 rounded-xl bg-white hover:bg-emerald-50/60 border border-slate-200 hover:border-[#146C53] flex items-center justify-between gap-2 text-left transition-all cursor-pointer shadow-2xs"
-                          >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <span className="text-lg shrink-0">✂️</span>
-                              <div className="min-w-0">
-                                <div className="text-xs font-bold text-slate-800">Bình bài Bế Tem</div>
-                                <div className="text-[11px] text-slate-500 truncate">Chuyển sang tab Bình Tem V1 · Giữ nguyên Bézier gốc</div>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => triggerV1Handoff(false)}
+                              disabled={loading || contoursMm.length === 0}
+                              className="w-full p-2.5 rounded-xl bg-white hover:bg-emerald-50/60 border border-slate-200 hover:border-[#146C53] flex items-center justify-between gap-2 text-left transition-all cursor-pointer shadow-2xs"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <span className="text-lg shrink-0">✂️</span>
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold text-slate-800">Bình bài Bế Tem</div>
+                                  <div className="text-[11px] text-slate-500 truncate">Chuyển sang tab Bình Tem V1 · Giữ nguyên Bézier gốc</div>
+                                </div>
                               </div>
-                            </div>
-                            <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-extrabold shrink-0">
-                              V1
-                            </span>
-                          </button>
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-extrabold shrink-0">
+                                V1
+                              </span>
+                            </button>
 
-                          <button
-                            type="button"
-                            onClick={() => triggerV1Handoff(true)}
-                            disabled={loading || contoursMm.length === 0}
-                            title="Tự động xoay & nhét các tem nhỏ chui vào hốc lõm của tem lớn trên lưới Bitboard 2 lớp (CUT + BLEED), bảo toàn 100% đường Bézier gốc"
-                            className="w-full p-2.5 rounded-xl bg-white hover:bg-[#E6F4EF] border border-[#087F5B]/40 hover:border-[#087F5B] flex items-center justify-between gap-2 text-left transition-all cursor-pointer shadow-2xs"
-                          >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <span className="text-lg shrink-0">🔗</span>
-                              <div className="min-w-0">
-                                <div className="text-xs font-bold text-[#064E3B]">Bình lồng ghép tự do</div>
-                                <div className="text-[11px] text-slate-600 truncate">Lồng khít đa mẫu True-Shape · Nhét hốc trống tối ưu giấy</div>
+                            <button
+                              type="button"
+                              onClick={() => triggerV1Handoff(true)}
+                              disabled={loading || contoursMm.length === 0}
+                              title="Tự động xoay & nhét các tem nhỏ chui vào hốc lõm của tem lớn trên lưới Bitboard 2 lớp (CUT + BLEED), bảo toàn 100% đường Bézier gốc"
+                              className="w-full p-2.5 rounded-xl bg-white hover:bg-[#E6F4EF] border border-[#087F5B]/40 hover:border-[#087F5B] flex items-center justify-between gap-2 text-left transition-all cursor-pointer shadow-2xs"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <span className="text-lg shrink-0">🔗</span>
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold text-[#064E3B]">Bình lồng ghép tự do</div>
+                                  <div className="text-[11px] text-slate-600 truncate">Lồng khít đa mẫu True-Shape · Nhét hốc trống tối ưu giấy</div>
+                                </div>
                               </div>
-                            </div>
-                            <span className="px-1.5 py-0.5 rounded bg-[#087F5B] text-white text-[9px] font-extrabold whitespace-nowrap shrink-0">
-                              TRUE-NEST
-                            </span>
-                          </button>
-                        </>
+                              <span className="px-1.5 py-0.5 rounded bg-[#087F5B] text-white text-[9px] font-extrabold whitespace-nowrap shrink-0">
+                                TRUE-NEST
+                              </span>
+                            </button>
+                          </>
                         );
                       })()}
 

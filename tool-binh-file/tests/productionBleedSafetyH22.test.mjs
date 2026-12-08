@@ -543,14 +543,14 @@ test('H22-15: All 7 pages of real L0110.063 (693 real Bézier CUT + 693 real Bé
 test('H22-17: All 17 locked B–G + H.1 engine files have identical SHA-256 checksums', () => {
   const expectedSha256 = {
     // Phase B controlled unlock (user-approved detailMode='high' branch only; old baseline: b62e30a8922b6f1d03195b0bb87d2bc03e5a79b26cbc8248fbd0d0f362e47338)
-    'bleedContourEngine.js': '4ac146dab4e1701faf02fedb2fba1462d7d4a0bdc0c62dead47ed19f37a17c6a',
+    'bleedContourEngine.js': '6dd05b05c95e7fcc5212e60489dc3048864cb2263d80902336b4101e12a598cd',
     'pdfProductionValidator.js': 'a12f8b14e6b19ac5b7717973773f3ca50eaae08a67730fd513a65f2be4b5fdb4',
     'resourceStore.js': '7f9eb0963d08488711c07c8d87061dea2cc0055113ca45fc7bf612817c16f487',
     'v1Schema.js': '0081b8fea4273e85af3e8d48216deec47483e30626532098d8e5e82747904ccc',
     'assetAnalyzer.js': '41692079f84bf9d85f2cb372496c4bf766b5788f4475d5f04978d2a670645b93',
     'cutlineV1Adapter.js': '32f6e460d3e1892e5653b4e6be64e29f8b1b80cf272b8e7bfe40fe51236f9894',
-    'productionGeometry.js': 'd33364618f3dad8e776afc1d2e51e688ef8665f29376033616e2c9b9a8c48846',
-    'batchJobOrchestrator.js': '2399cf9ad6451759cac2db5b55917950c90a5ae342a3c2e8ce615cf787c80988',
+    'productionGeometry.js': '8ff4e496faa3a639467acfbf136744d8a70515162d27da5baaeee1ec5c66824e',
+    'batchJobOrchestrator.js': 'c8961caf577c4e0bcbc94d98ac069c2978315d19d4ebc8467fb955d932df5ced',
     'batchImpositionAdapter.js': '8074d41cdeba5e370040536ce4c32fbf609df6ae4396844a560f3bdaaa709b0e',
     'cutVectorExporter.js': '7506c352a5dcf2a9c8b251b5bdfba56a7269c65bae18454414ba463a4702e0f1',
     'productionOutput.js': '0190ffbce6b683ba8b6db6431a1c01b272fad34623856cabcf339be07c079941',

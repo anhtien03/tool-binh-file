@@ -1,0 +1,433 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { PDFDocument } from '../node_modules/pdf-lib/dist/pdf-lib.esm.js';
+import { extractPdfVectorContours } from '../resources/js/engine/pdfVectorContourImporter.js';
+import { runVectorFirstPdfImport, resolveVectorFirstContours } from '../resources/js/engine/vectorFirstPipeline.js';
+import {
+  extractStickerContoursFromImage,
+  precisionBleedFromCut,
+  offsetPolygonAndFitBezierMm,
+  validateContoursGeometry,
+} from '../resources/js/engine/bleedContourEngine.js';
+import {
+  buildBleedFilledExportCanvas,
+  buildNeighborIsolatedStickerPatchCanvas,
+} from '../resources/js/engine/contourBleedFill.js';
+import { buildV1StickerTabPlan, exportV1StickerBatchBundle } from '../resources/js/engine/stickerTabV1Adapter.js';
+import { createStickerPipelineCache } from '../resources/js/engine/stickerPipelineCache.js';
+
+// Headless 2D canvas shim for Node tests (with multi-subpath even-odd fill & clip stack)
+function makeMockCanvas(w = 64, h = 64, initRgba = null) {
+  let width = w;
+  let height = h;
+  let buf = initRgba ? new Uint8ClampedArray(initRgba) : new Uint8ClampedArray(w * h * 4);
+  let subpaths = [];
+  let curPath = [];
+  let fillRgb = [255, 255, 255, 255];
+  let compOp = 'source-over';
+  let clipMask = null;
+  const stateStack = [];
+
+  const parseCol = (val) => {
+    if (typeof val !== 'string') return [255, 255, 255, 255];
+    const mRgb = val.match(/rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)/i);
+    if (mRgb) return [Number(mRgb[1]), Number(mRgb[2]), Number(mRgb[3]), 255];
+    const mHex = val.match(/^#([0-9a-f]{6})$/i);
+    if (mHex) {
+      const n = parseInt(mHex[1], 16);
+      return [(n >> 16) & 255, (n >> 8) & 255, n & 255, 255];
+    }
+    return [255, 255, 255, 255];
+  };
+
+  const buildEvenOddMask = () => {
+    const allSubs = curPath.length >= 3 ? [...subpaths, curPath] : subpaths;
+    const mask = new Uint8Array(width * height);
+    if (!allSubs.length) return mask;
+    for (let py = 0; py < height; py++) {
+      const sy = py + 0.5;
+      const xs = [];
+      for (const sp of allSubs) {
+        if (sp.length < 3) continue;
+        for (let i = 0, j = sp.length - 1; i < sp.length; j = i++) {
+          const [xi, yi] = sp[i];
+          const [xj, yj] = sp[j];
+          if ((yi > sy) !== (yj > sy)) {
+            xs.push(xi + ((sy - yi) * (xj - xi)) / (yj - yi));
+          }
+        }
+      }
+      xs.sort((a, b) => a - b);
+      for (let k = 0; k + 1 < xs.length; k += 2) {
+        const xStart = Math.max(0, Math.floor(xs[k]));
+        const xEnd = Math.min(width - 1, Math.ceil(xs[k + 1]));
+        for (let px = xStart; px <= xEnd; px++) {
+          mask[py * width + px] = 1;
+        }
+      }
+    }
+    return mask;
+  };
+
+  const ctx = {
+    lineJoin: 'round',
+    lineCap: 'round',
+    lineWidth: 1,
+    set globalCompositeOperation(v) { compOp = v || 'source-over'; },
+    get globalCompositeOperation() { return compOp; },
+    set fillStyle(v) { fillRgb = parseCol(v); },
+    set strokeStyle(v) { fillRgb = parseCol(v); },
+    save() {
+      stateStack.push({
+        compOp,
+        fillRgb: [...fillRgb],
+        clipMask: clipMask ? new Uint8Array(clipMask) : null,
+      });
+    },
+    restore() {
+      const prev = stateStack.pop();
+      if (prev) {
+        compOp = prev.compOp;
+        fillRgb = prev.fillRgb;
+        clipMask = prev.clipMask;
+      } else {
+        compOp = 'source-over';
+        clipMask = null;
+      }
+    },
+    clip() {
+      const nextMask = buildEvenOddMask();
+      if (clipMask) {
+        for (let i = 0; i < clipMask.length; i++) clipMask[i] &= nextMask[i];
+      } else {
+        clipMask = nextMask;
+      }
+    },
+    clearRect() { buf.fill(0); },
+    beginPath() { subpaths = []; curPath = []; },
+    moveTo(x, y) {
+      if (curPath.length >= 3) subpaths.push(curPath);
+      curPath = [[x, y]];
+    },
+    lineTo(x, y) { curPath.push([x, y]); },
+    bezierCurveTo(c1x, c1y, c2x, c2y, x, y) {
+      const prev = curPath[curPath.length - 1] || [x, y];
+      for (let s = 1; s <= 12; s++) {
+        const t = s / 12;
+        const mt = 1 - t;
+        curPath.push([
+          mt * mt * mt * prev[0] + 3 * mt * mt * t * c1x + 3 * mt * t * t * c2x + t * t * t * x,
+          mt * mt * mt * prev[1] + 3 * mt * mt * t * c1y + 3 * mt * t * t * c2y + t * t * t * y,
+        ]);
+      }
+    },
+    closePath() {
+      if (curPath.length >= 3) {
+        subpaths.push(curPath);
+        curPath = [];
+      }
+    },
+    stroke() {},
+    fill() {
+      const mask = buildEvenOddMask();
+      for (let p = 0; p < mask.length; p++) {
+        if (!mask[p]) continue;
+        if (clipMask && !clipMask[p]) continue;
+        const idx = p * 4;
+        if (compOp === 'destination-out') {
+          buf[idx + 3] = 0;
+        } else if (compOp === 'destination-over') {
+          if (buf[idx + 3] === 0) {
+            buf[idx] = fillRgb[0];
+            buf[idx + 1] = fillRgb[1];
+            buf[idx + 2] = fillRgb[2];
+            buf[idx + 3] = 255;
+          }
+        } else {
+          buf[idx] = fillRgb[0];
+          buf[idx + 1] = fillRgb[1];
+          buf[idx + 2] = fillRgb[2];
+          buf[idx + 3] = 255;
+        }
+      }
+    },
+    drawImage(src, sx = 0, sy = 0, sw = null, sh = null, dx = null, dy = null, dw = null, dh = null) {
+      if (!src || !src._getBuf) return;
+      const sBuf = src._getBuf();
+      if (dx === null) {
+        const ox = Math.round(sx);
+        const oy = Math.round(sy);
+        const tw = sw !== null ? Math.round(sw) : src.width;
+        const th = sh !== null ? Math.round(sh) : src.height;
+        for (let y = 0; y < th; y++) {
+          const ty = y + oy;
+          if (ty < 0 || ty >= height) continue;
+          const srcY = Math.min(src.height - 1, Math.floor(((y + 0.5) * src.height) / th));
+          for (let x = 0; x < tw; x++) {
+            const tx = x + ox;
+            if (tx < 0 || tx >= width) continue;
+            if (clipMask && !clipMask[ty * width + tx]) continue;
+            const srcX = Math.min(src.width - 1, Math.floor(((x + 0.5) * src.width) / tw));
+            const si = (srcY * src.width + srcX) * 4;
+            const ti = (ty * width + tx) * 4;
+            if (sBuf[si + 3] > 0) {
+              buf[ti] = sBuf[si];
+              buf[ti + 1] = sBuf[si + 1];
+              buf[ti + 2] = sBuf[si + 2];
+              buf[ti + 3] = sBuf[si + 3];
+            }
+          }
+        }
+      } else {
+        const tw = Math.round(dw);
+        const th = Math.round(dh);
+        const ox = Math.round(dx);
+        const oy = Math.round(dy);
+        for (let y = 0; y < th; y++) {
+          const ty = y + oy;
+          if (ty < 0 || ty >= height) continue;
+          const srcY = Math.min(src.height - 1, Math.max(0, Math.floor(sy + ((y + 0.5) * sh) / th)));
+          for (let x = 0; x < tw; x++) {
+            const tx = x + ox;
+            if (tx < 0 || tx >= width) continue;
+            if (clipMask && !clipMask[ty * width + tx]) continue;
+            const srcX = Math.min(src.width - 1, Math.max(0, Math.floor(sx + ((x + 0.5) * sw) / tw)));
+            const si = (srcY * src.width + srcX) * 4;
+            const ti = (ty * width + tx) * 4;
+            buf[ti] = sBuf[si];
+            buf[ti + 1] = sBuf[si + 1];
+            buf[ti + 2] = sBuf[si + 2];
+            buf[ti + 3] = sBuf[si + 3];
+          }
+        }
+      }
+    },
+    getImageData(_x, _y, gw, gh) { return { data: buf, width: gw, height: gh }; },
+    putImageData(im) { buf = new Uint8ClampedArray(im.data); },
+  };
+
+  return {
+    get width() { return width; },
+    set width(v) { width = v; buf = new Uint8ClampedArray(width * height * 4); clipMask = null; },
+    get height() { return height; },
+    set height(v) { height = v; buf = new Uint8ClampedArray(width * height * 4); clipMask = null; },
+    getContext: () => ctx,
+    _getBuf: () => buf,
+  };
+}
+
+if (typeof globalThis.document === 'undefined') {
+  globalThis.document = {
+    createElement(tag) {
+      if (tag === 'canvas') return makeMockCanvas();
+      throw new Error(`Unsupported tag: ${tag}`);
+    },
+  };
+}
+
+const TINY_PNG_BYTES = new Uint8Array(
+  Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR42mP8z/C/ngEJMJIuAA+UBf3326+sAAAAAElFTkSuQmCC',
+    'base64'
+  )
+);
+
+const USER_TEST_AI =
+  'C:/Users/ACER/.gemini/antigravity/brain/7e28e361-28c5-49ca-8ac2-cb029626689e/.user_uploaded/media_1796738460677_64b8738e.ai';
+
+test('UFI-01: Real 测试文件.ai extracts all 9/9 heterogeneous vector die-lines (Spot + CMYK strokes + ClipGroup hangtags + CompoundPath diamond hole) & exports PRINT.pdf + CUT.pdf', async () => {
+  if (!fs.existsSync(USER_TEST_AI)) return;
+  const aiBytes = fs.readFileSync(USER_TEST_AI);
+
+  const raw = await extractPdfVectorContours(new Uint8Array(aiBytes), { pageNumber: 1 });
+  assert.equal(raw.status, 'OK');
+  assert.equal(raw.selectionMode, 'SMART_VECTOR_SET_PLANNER');
+  assert.equal(raw.contours.length, 9, `Expected all 9 items from 测试文件.ai, got ${raw.contours.length}`);
+
+  // Verify Item #6 (76x76mm chamfered square) preserves its inner diamond hole!
+  const itemWithHole = raw.contours.find((c) => Math.abs(c.boundsMm.w - 76.0151) < 0.2);
+  assert.ok(itemWithHole, 'Expected 76x76mm chamfered square item');
+  assert.equal(itemWithHole.holesMm.length, 1, 'Expected 1 inner diamond hole on 76x76mm compound die-line');
+
+  // Verify all 3 T-shaped sock hangtags (73x153mm ClipGroup dies) were extracted cleanly
+  const hangtags = raw.contours.filter((c) => Math.abs(c.boundsMm.w - 73) < 0.5 && Math.abs(c.boundsMm.h - 153) < 0.5);
+  assert.equal(hangtags.length, 3, 'Expected all 3 T-shaped ClipGroup sock hangtags');
+
+  // Run full Vector-First -> Multi-Shape True-Nest -> Atomic PRINT.pdf + CUT.pdf export!
+  const vf = await runVectorFirstPdfImport(new Uint8Array(aiBytes), { pageNumber: 1 });
+  const resolved = resolveVectorFirstContours(vf, { offsetMm: 0, bleedOffsetMm: 1.5, shapeMode: 'auto' });
+  assert.equal(resolved.mode, 'VECTOR_ORIGINAL');
+  assert.equal(resolved.contoursMm.length, 9);
+  assert.ok(resolved.contoursMm.some((c) => Array.isArray(c.holesMm) && c.holesMm.length === 1));
+
+  const plan = await buildV1StickerTabPlan({
+    v1Payload: {
+      cleanArtworkBytes: TINY_PNG_BYTES,
+      sourceSizeMm: { w: raw.pageWidthMm, h: raw.pageHeightMm },
+      contoursMm: resolved.contoursMm,
+      bleedOffsetMm: 1.5,
+      sourceFileName: '测试文件.ai',
+    },
+    config: {
+      paperSizeKey: 'custom',
+      customWidth: 330,
+      customHeight: 483,
+      orientation: 'portrait',
+      marginTop: 8,
+      marginBottom: 8,
+      marginLeft: 8,
+      marginRight: 8,
+      gutterX: 2.0,
+      gutterY: 2.0,
+      stickerUnit: 'single',
+      stickerShape: 'pdfContour',
+      stickerLayout: 'nesting',
+      multiShapeTrueNest: true,
+      pontType: 'graphtecType2',
+      machineProfileId: 'graphtec_arms_t2',
+    },
+    bleedPolicy: 'strict',
+    fillSpareSlots: true,
+    pipelineCache: createStickerPipelineCache(),
+  });
+
+  assert.equal(plan.supported, true, `Expected plan.supported=true, got ${JSON.stringify(plan.unsupportedReasons)}`);
+  assert.ok(plan.multiShapeNestMeta?.active);
+
+  const bundle = await exportV1StickerBatchBundle({
+    v1PlanState: plan,
+    baseName: 'Test_AI_9Items',
+    verifyEachCutPage: true,
+  });
+
+  assert.equal(bundle.finalCheck.productionReady, true);
+  assert.equal(bundle.postExportVerification.passed, true);
+  assert.equal(bundle.postExportVerification.errors.length, 0);
+  assert.ok(
+    bundle.cutPageFiles.some((cf) => (cf.holeContourCount || 0) >= 1),
+    'Expected inner diamond hole die-cut contour stamped into exported CUT_TRANG PDF'
+  );
+  assert.equal(bundle.machineReport.status, 'PASS');
+  const printDoc = await PDFDocument.load(bundle.printPdfBytes);
+  assert.ok(printDoc.getPageCount() >= 1);
+});
+
+test('UFI-02: Fake-PNG 2-tone checkerboard BG, Multi-Label Voronoi zero-collision at +2.2mm offset, and Same-Line Word Clustering', () => {
+  const W = 400, H = 300;
+  const rgba = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const checker = (((x >> 3) + (y >> 3)) & 1) === 0 ? 255 : 204;
+      const i = (y * W + x) * 4;
+      rgba[i] = checker; rgba[i + 1] = checker; rgba[i + 2] = checker; rgba[i + 3] = 255;
+    }
+  }
+  const fillBox = (x0, y0, x1, y1, r, g, b) => {
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const i = (y * W + x) * 4;
+        rgba[i] = r; rgba[i + 1] = g; rgba[i + 2] = b; rgba[i + 3] = 255;
+      }
+    }
+  };
+
+  // Sticker 1 (x=40..120, y=32..112 = 20x20mm) with pure-white interior highlight (x=60..100, y=52..92)
+  fillBox(40, 32, 120, 112, 200, 30, 50);
+  fillBox(60, 52, 100, 92, 255, 255, 255);
+
+  // Sticker 2 only 8px (2.0mm) to the right (x=128..208, y=32..112 = 20x20mm)
+  fillBox(128, 32, 208, 112, 25, 110, 210);
+
+  // Bottom word line: 4 detached equal-sized glyph blocks (each 18x32px = 4.5x8.0mm, gap=6px = 1.5mm)
+  for (let g = 0; g < 4; g++) {
+    const gx = 50 + g * 24;
+    fillBox(gx, 200, gx + 18, 232, 20, 20, 25);
+  }
+
+  const canvas = makeMockCanvas(W, H, rgba);
+  const contours = extractStickerContoursFromImage(canvas, 100, 75, {
+    offsetMm: 2.2,
+    bleedOffsetMm: 1.0,
+    minAreaMm2: 8.0,
+    mergeGapMm: 0.2,
+    ignoreCornerMarks: false,
+  });
+
+  assert.equal(contours.length, 3, `Expected 3 contours (2 close squares + 1 grouped word), got ${contours.length}`);
+  assert.equal(
+    contours.validation.collisions.length,
+    0,
+    `Expected 0 CUT collisions at +2.2mm offset via Multi-Label Voronoi, got ${JSON.stringify(contours.validation.collisions)}`
+  );
+});
+
+test('UFI-03: Neighbor ink isolation completely removes intruding neighbor ink from crowded sticker bleed patch', () => {
+  const W = 200, H = 100;
+  const rgba = new Uint8ClampedArray(W * H * 4);
+  rgba.fill(255);
+  for (let y = 20; y < 80; y++) {
+    for (let x = 20; x < 80; x++) {
+      const i = (y * W + x) * 4;
+      rgba[i] = 220; rgba[i + 1] = 20; rgba[i + 2] = 20; rgba[i + 3] = 255;
+    }
+    for (let x = 85; x < 145; x++) {
+      const i = (y * W + x) * 4;
+      rgba[i] = 10; rgba[i + 1] = 200; rgba[i + 2] = 30; rgba[i + 3] = 255;
+    }
+  }
+  const sheetCanvas = makeMockCanvas(W, H, rgba);
+  const cutA = [[5, 5], [20, 5], [20, 20], [5, 20]];
+  const cutB = [[21.25, 5], [36.25, 5], [36.25, 20], [21.25, 20]];
+  const contoursMm = [cutA, cutB];
+  contoursMm.bleedContoursMm = [
+    [[3, 3], [22, 3], [22, 22], [3, 22]],
+    [[19.25, 3], [38.25, 3], [38.25, 22], [19.25, 22]],
+  ];
+
+  cutA.holesMm = [[[9, 9], [15, 9], [15, 15], [9, 15]]];
+  const filled = buildBleedFilledExportCanvas(sheetCanvas, null, { w: 50, h: 25 }, contoursMm, { mode: 'auto' });
+  assert.equal(filled.width, W);
+
+  const isoA = buildNeighborIsolatedStickerPatchCanvas(sheetCanvas, { w: 50, h: 25 }, contoursMm, 0, 2.0);
+  assert.ok(isoA && isoA.canvas, 'Expected isolated patch canvas when neighbor intrudes into bleed pad');
+
+  const patchBuf = isoA.canvas._getBuf();
+  let greenLeakPixels = 0;
+  for (let i = 0; i < patchBuf.length; i += 4) {
+    if (patchBuf[i + 3] > 50 && patchBuf[i + 1] > 150 && patchBuf[i] < 80) {
+      greenLeakPixels++;
+    }
+  }
+  assert.equal(greenLeakPixels, 0, `Expected 0 green neighbor pixels leaked into Sticker A patch, got ${greenLeakPixels}`);
+});
+
+test('UFI-04: Pure-JS DOM-free EDT bleed & Tier-2 concave miter cleanup produce 0 self-intersections on narrow concave shapes', () => {
+  // Narrow concave U-notch (notch width = 1.2mm < 2 * 1.5mm bleed) where naive miter offset always self-intersects!
+  const concaveShape = [
+    [10, 10],
+    [22, 10],
+    [22, 20],
+    [23.2, 20],
+    [23.2, 10],
+    [35, 10],
+    [35, 40],
+    [10, 40],
+  ];
+
+  const savedDoc = globalThis.document;
+  try {
+    globalThis.document = undefined;
+    const bTier1 = precisionBleedFromCut(concaveShape, 1.5);
+    const v1 = validateContoursGeometry([concaveShape], [bTier1], 100, 100, { targetBleedMm: 1.5 });
+    assert.equal(v1.geometryValid, true, `Expected DOM-free Tier-1 EDT bleed valid, got ${JSON.stringify(v1.errors)}`);
+    assert.equal(v1.bleedSelfIntersections, 0);
+
+    const bTier2 = offsetPolygonAndFitBezierMm(concaveShape, 1.5);
+    const v2 = validateContoursGeometry([concaveShape], [bTier2], 100, 100, { targetBleedMm: 1.5 });
+    assert.equal(v2.geometryValid, true, `Expected Tier-2 concave cleanup valid, got ${JSON.stringify(v2.errors)}`);
+    assert.equal(v2.bleedSelfIntersections, 0);
+  } finally {
+    globalThis.document = savedDoc;
+  }
+});

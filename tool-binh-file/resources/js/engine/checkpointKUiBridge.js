@@ -20,6 +20,7 @@ import {
   exportAndValidateBatchH2,
 } from './productionPlanningAdapterH2.js';
 import { verifyExportedCutPdfGeometry } from './postExportGeometryVerifier.js';
+import { buildNeighborIsolatedStickerPatchCanvas } from './contourBleedFill.js';
 
 // Browser-safe minimal Buffer shim for LOCKED validators (e.g. productionPairValidator.js)
 // that call Buffer.from(uint8).toString('latin1') when running in Chrome/Vite without Node globals.
@@ -457,6 +458,7 @@ export function releaseCheckpointKOutput(resourceStore, output) {
  */
 export async function buildStudioStickerJobsV1({
   cleanArtworkBytes,
+  cleanArtworkCanvas = null,
   mimeType = 'image/png',
   sourceSizeMm,
   contoursMm,
@@ -507,6 +509,14 @@ export async function buildStudioStickerJobsV1({
     }
 
     const localCut = translateContourToLocalOrigin(cutPoly, bounds.minX, bounds.minY);
+    if (Array.isArray(cutPoly.holesMm) && cutPoly.holesMm.length > 0) {
+      localCut.holesMm = cutPoly.holesMm.map((h) => {
+        const lh = translateContourToLocalOrigin(h, bounds.minX, bounds.minY);
+        lh.isHole = true;
+        lh.winding = h.winding || null;
+        return lh;
+      });
+    }
     Object.assign(localCut, {
       provenance: cutPoly.provenance || contoursMm.provenance || 'RASTER_DERIVED',
       coordinateSystem: 'JOB_LOCAL_MM_Y_DOWN',
@@ -518,6 +528,51 @@ export async function buildStudioStickerJobsV1({
     const cropY = Math.max(0, Math.min(sourceSizeMm.h - 0.01, bounds.minY));
     const cropW = Math.max(0.01, Math.min(bw, sourceSizeMm.w - cropX));
     const cropH = Math.max(0.01, Math.min(bh, sourceSizeMm.h - cropY));
+
+    // Per-sticker neighbor ink isolation on crowded multi-sticker sheets:
+    // When a browser canvas is available and another sticker's CUT overlaps this sticker's bleed margin,
+    // isolate this sticker onto its own neighbor-free RGBA PNG resource so neighbor ink never leaks into PRINT.pdf!
+    let jobAssetId = assetId;
+    let jobResourceId = resMeta.resourceId;
+    let jobCropBoxMm = { x: cropX, y: cropY, w: cropW, h: cropH };
+    if (
+      cleanArtworkCanvas &&
+      typeof cleanArtworkCanvas.toBlob === 'function' &&
+      contoursMm.length >= 2 &&
+      effectiveBleedMm > 0.05
+    ) {
+      try {
+        const isoPatch = buildNeighborIsolatedStickerPatchCanvas(
+          cleanArtworkCanvas,
+          sourceSizeMm,
+          contoursMm,
+          i,
+          effectiveBleedMm
+        );
+        if (isoPatch && isoPatch.canvas) {
+          const patchBlob = await new Promise((resolve) => isoPatch.canvas.toBlob(resolve, 'image/png'));
+          if (patchBlob) {
+            const patchBytes = new Uint8Array(await patchBlob.arrayBuffer());
+            if (patchBytes.byteLength > 0) {
+              const isoMeta = await resourceStore.acquire(patchBytes, {
+                kind: 'source_file',
+                mimeType: 'image/png',
+              });
+              jobAssetId = `${assetId}-ISO-${i + 1}`;
+              jobResourceId = isoMeta.resourceId;
+              jobCropBoxMm = isoPatch.cropBoxMm;
+              assets.push({
+                assetId: jobAssetId,
+                naturalSizeMm: isoPatch.naturalSizeMm,
+                resourceId: isoMeta.resourceId,
+              });
+            }
+          }
+        }
+      } catch {
+        // Fallback safely to shared sheet asset
+      }
+    }
 
     const jobId = `JOB-${String(i + 1).padStart(3, '0')}`;
     const geometryKey = await computeExactGeometryKey(localCut, { w: bw, h: bh }, localCut.winding || 'CW');
@@ -558,14 +613,14 @@ export async function buildStudioStickerJobsV1({
       jobRevision: 1,
       label: `${labelPrefix} #${i + 1}`,
       origin: {
-        sourceAssetId: assetId,
+        sourceAssetId: jobAssetId,
         pageIndex: 1,
         sourceStickerIndex: i + 1,
         sourceRegionMm: { x: cropX, y: cropY, w: cropW, h: cropH },
       },
       artworkRef: {
-        resourceId: resMeta.resourceId,
-        cropBoxMm: { x: cropX, y: cropY, w: cropW, h: cropH },
+        resourceId: jobResourceId,
+        cropBoxMm: jobCropBoxMm,
       },
       bleedConfig,
       canonicalCut,

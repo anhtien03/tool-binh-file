@@ -99,11 +99,35 @@ export function scaleContourMm(contour, scaleX, scaleY) {
       })
     : undefined;
   const scaledAnchors = Array.isArray(contour?.anchorsMm) ? contour.anchorsMm.map(scalePt) : undefined;
+  const scaledHoles =
+    Array.isArray(contour?.holesMm) && contour.holesMm.length > 0
+      ? contour.holesMm.map((hole) => {
+          const hPts = Array.isArray(hole) ? hole.map(scalePt) : Array.isArray(hole?.poly) ? hole.poly.map(scalePt) : [];
+          const hBez = Array.isArray(hole?.beziersMm)
+            ? hole.beziersMm.map((cmd) => {
+                const out = { type: cmd.type };
+                if (cmd.to) out.to = scalePt(cmd.to);
+                if (cmd.c1) out.c1 = scalePt(cmd.c1);
+                if (cmd.c2) out.c2 = scalePt(cmd.c2);
+                return out;
+              })
+            : undefined;
+          const outHole = [...hPts];
+          Object.assign(outHole, {
+            beziersMm: hBez,
+            closed: true,
+            isHole: true,
+            winding: hole?.winding || null,
+          });
+          return outHole;
+        })
+      : undefined;
 
   const outContour = [...scaledPts];
   Object.assign(outContour, {
     beziersMm: scaledBeziers,
     anchorsMm: scaledAnchors,
+    ...(scaledHoles ? { holesMm: scaledHoles } : {}),
     closed: contour?.closed !== false,
     cornerCount: contour?.cornerCount || 0,
   });

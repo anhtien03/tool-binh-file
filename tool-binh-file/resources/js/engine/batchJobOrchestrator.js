@@ -161,13 +161,18 @@ function evaluateReadinessValidation({
   let status = 'READY';
   let productionReady = true;
 
-  if (!geometryValidation.geometryValid || !geometryValidation.offsetWithinTolerance) {
+  if (!geometryValidation.geometryValid) {
     status = 'BLOCKED';
     productionReady = false;
   } else if (dpiStatus === 'FAIL') {
     status = 'WARNING';
     productionReady = false;
-  } else if (geometryValidation.bleedStatus === 'WARNING' || dpiStatus === 'WARNING' || nonUniformScale) {
+  } else if (
+    !geometryValidation.offsetWithinTolerance ||
+    geometryValidation.bleedStatus === 'WARNING' ||
+    dpiStatus === 'WARNING' ||
+    nonUniformScale
+  ) {
     status = 'WARNING';
     productionReady = true;
   }

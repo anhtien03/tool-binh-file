@@ -120,6 +120,140 @@ function groupStickerComponents(raw, cw, ch, pxPerMm, padPx, minAreaPx, options)
     if(c.originalArea>=minAreaPx)return true;
     report.discarded++;record(c,'discarded');return false;
   });
+
+  // Pass 2: Same-Line Typography / Word-Line Clustering (merges equal-sized sibling characters on a shared baseline
+  // into a unified word sticker without gluing standalone decorative icons onto large portraits).
+  if (options.wordLineGrouping !== false && kept.length >= 3) {
+    const isGlyphCandidate = (c) => {
+      const areaMm2 = c.pixels.length / (pxPerMm * pxPerMm);
+      return c.rawHmm >= 1.8 && c.rawHmm <= 26 && c.rawWmm >= 0.6 && c.rawWmm <= 36 && areaMm2 <= 380;
+    };
+    const glyphIndices = [];
+    for (let i = 0; i < kept.length; i++) {
+      if (isGlyphCandidate(kept[i])) glyphIndices.push(i);
+    }
+    if (glyphIndices.length >= 2) {
+      const parentUf = kept.map((_, i) => i);
+      const findUf = (x) => {
+        while (parentUf[x] !== x) {
+          parentUf[x] = parentUf[parentUf[x]];
+          x = parentUf[x];
+        }
+        return x;
+      };
+      const wordBridges = [];
+
+      for (let gi = 0; gi < glyphIndices.length; gi++) {
+        const i = glyphIndices[gi];
+        const A = kept[i];
+        for (let gj = gi + 1; gj < glyphIndices.length; gj++) {
+          const j = glyphIndices[gj];
+          const B = kept[j];
+          const minH = Math.min(A.rawHmm, B.rawHmm);
+          const maxH = Math.max(A.rawHmm, B.rawHmm);
+          if (maxH > minH * 2.2) continue;
+          const overlapY = Math.min(A.rawMaxYmm, B.rawMaxYmm) - Math.max(A.rawMinYmm, B.rawMinYmm);
+          if (overlapY < minH * 0.58) continue;
+          const gapX = Math.max(0, A.rawMinXmm - B.rawMaxXmm, B.rawMinXmm - A.rawMaxXmm);
+          const maxKernMm = Math.min(3.2, minH * 0.42);
+          if (gapX > maxKernMm) continue;
+
+          // Ensure no unrelated large sticker sits inside the inter-character gap box
+          const bx0 = Math.min(A.minPX, B.minPX);
+          const bx1 = Math.max(A.maxPX, B.maxPX);
+          const by0 = Math.min(A.minPY, B.minPY);
+          const by1 = Math.max(A.maxPY, B.maxPY);
+          let intruded = false;
+          for (let k = 0; k < kept.length; k++) {
+            if (k === i || k === j || isGlyphCandidate(kept[k])) continue;
+            const O = kept[k];
+            if (!(O.maxPX < bx0 || O.minPX > bx1 || O.maxPY < by0 || O.minPY > by1)) {
+              intruded = true;
+              break;
+            }
+          }
+          if (intruded) continue;
+
+          const ri = findUf(i);
+          const rj = findUf(j);
+          if (ri !== rj) {
+            parentUf[rj] = ri;
+            const leftC = A.minPX <= B.minPX ? A : B;
+            const rightC = leftC === A ? B : A;
+            const cyPx = Math.round((Math.max(leftC.minPY, rightC.minPY) + Math.min(leftC.maxPY, rightC.maxPY)) * 0.5);
+            wordBridges.push({
+              rootHint: i,
+              x0: leftC.maxPX,
+              x1: rightC.minPX,
+              y: cyPx,
+              halfH: Math.max(2, Math.round(minH * pxPerMm * 0.22)),
+            });
+          }
+        }
+      }
+
+      if (wordBridges.length > 0) {
+        const groups = new Map();
+        for (let i = 0; i < kept.length; i++) {
+          const r = findUf(i);
+          if (!groups.has(r)) groups.set(r, []);
+          groups.get(r).push(i);
+        }
+        const nextKept = [];
+        for (const [r, memberIdxs] of groups.entries()) {
+          if (memberIdxs.length === 1) {
+            nextKept.push(kept[memberIdxs[0]]);
+            continue;
+          }
+          // Require >= 3 letters (or >= 2 letters with close kerning) to form a word cluster
+          const base = kept[memberIdxs[0]];
+          const pixSet = new Set();
+          let minPX = Infinity, maxPX = -Infinity, minPY = Infinity, maxPY = -Infinity;
+          for (const idx of memberIdxs) {
+            const comp = kept[idx];
+            for (const p of comp.pixels) {
+              pixSet.add(p);
+              const px = p % cw;
+              const py = (p / cw) | 0;
+              if (px < minPX) minPX = px;
+              if (px > maxPX) maxPX = px;
+              if (py < minPY) minPY = py;
+              if (py > maxPY) maxPY = py;
+            }
+          }
+          for (const wb of wordBridges) {
+            if (findUf(wb.rootHint) !== r) continue;
+            const xStart = Math.max(1, Math.min(wb.x0, wb.x1) - 1);
+            const xEnd = Math.min(cw - 2, Math.max(wb.x0, wb.x1) + 1);
+            const yStart = Math.max(1, wb.y - wb.halfH);
+            const yEnd = Math.min(ch - 2, wb.y + wb.halfH);
+            for (let py = yStart; py <= yEnd; py++) {
+              const row = py * cw;
+              for (let px = xStart; px <= xEnd; px++) {
+                pixSet.add(row + px);
+              }
+            }
+          }
+          base.pixels = [...pixSet];
+          base.minPX = minPX;
+          base.maxPX = maxPX;
+          base.minPY = minPY;
+          base.maxPY = maxPY;
+          base.rawWmm = (maxPX - minPX + 1) / pxPerMm;
+          base.rawHmm = (maxPY - minPY + 1) / pxPerMm;
+          base.rawMinXmm = (minPX - padPx) / pxPerMm;
+          base.rawMaxXmm = (maxPX - padPx) / pxPerMm;
+          base.rawMinYmm = (minPY - padPx) / pxPerMm;
+          base.rawMaxYmm = (maxPY - padPx) / pxPerMm;
+          base.fillRatio = base.pixels.length / Math.max(1, (maxPX - minPX + 1) * (maxPY - minPY + 1));
+          report.merged += memberIdxs.length - 1;
+          nextKept.push(base);
+        }
+        return { kept: nextKept, report };
+      }
+    }
+  }
+
   return {kept,report};
 }
 
@@ -1014,6 +1148,25 @@ export function offsetPolygonAndFitBezierMm(ptsMm, deltaMm, fitOptions = {}) {
   const fitted = fitCornerPreservingBezier(offsetPts, { ...fitOptions, skipDensePreFair: true, smoothPasses: 0 });
   const arr = [...fitted.ptsMm];
   Object.assign(arr, fitted);
+
+  // Self-intersection & concave-notch topological cleanup:
+  // Raw miter polygon offsetting inherently crosses over inside concave pockets narrower than 2 * deltaMm
+  // (e.g. multi-curve vector characters like 54-Bézier penguins). When outward offset self-intersects or
+  // crosses CUT, resolve via Pure-JS Euclidean Distance Transform (zero DOM/<canvas> dependency).
+  if (deltaMm > 0 && deltaMm <= PRECISION_BLEED_BUDGET.maxOffsetMm) {
+    const check = validateSingleBleedAgainstCut(ptsMm, arr, deltaMm);
+    if (!check.geometryValid) {
+      try {
+        const edtClean = computePureJsEdtBleedFromCut(ptsMm, deltaMm, fitOptions);
+        if (edtClean && validateSingleBleedAgainstCut(ptsMm, edtClean, deltaMm).geometryValid) {
+          return edtClean;
+        }
+      } catch {
+        // Return original arr if EDT fallback cannot run
+      }
+    }
+  }
+
   return arr;
 }
 
@@ -1502,62 +1655,216 @@ export function precisionBleedFromCut(cut, delta, fitOpts = {}) {
     budgetState.usedPixels = (budgetState.usedPixels || 0) + w * h;
   }
 
-  if (typeof document === 'undefined' || !document.createElement) {
-    throw new Error('Precision BLEED requires Canvas 2D DOM environment');
+  if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    try {
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (ctx) {
+        ctx.clearRect(0, 0, w, h);
+        ctx.fillStyle = '#000000';
+        canvasContour(ctx, cut, (p) => [(p[0] - x) * scale, (p[1] - y) * scale]);
+        ctx.fill();
+
+        const rgba = ctx.getImageData(0, 0, w, h).data;
+        let mask = new Uint8Array(w * h);
+        let fgCount = 0;
+        for (let i = 0; i < mask.length; i++) {
+          if (rgba[4 * i + 3] >= 128) {
+            mask[i] = 1;
+            fgCount++;
+          }
+        }
+        if (fgCount >= 4) {
+          const dist = computeDistanceField(mask, w, h);
+          // Half-pixel (+0.5px) accounts for pixel-center quantization between outer CUT edge and traced foreground pixel center
+          const threshPx = numDelta * scale + 0.5;
+          for (let i = 0; i < mask.length; i++) {
+            mask[i] = dist[i] <= threshPx ? 1 : 0;
+          }
+          mask = fillInteriorHoles(mask, w, h);
+
+          const loops = traceConnectedContoursChainNone(mask, w, h, 3);
+          if (loops.length > 0) {
+            loops.sort((a, b) => Math.abs(signedPolygonArea(b)) - Math.abs(signedPolygonArea(a)));
+            const raw = loops[0].map((p) => [x + (p[0] + 0.5) / scale, y + (p[1] + 0.5) / scale]);
+            const candidateProfiles = [
+              { simplifyTolMm: 0.06, tension: 0.2 },
+              { simplifyTolMm: 0.025, tension: 0.1 },
+              { simplifyTolMm: 0.01, tension: 0.02 },
+            ];
+            for (const prof of candidateProfiles) {
+              const fitted = fitCornerPreservingBezier(raw, {
+                ...fitOpts,
+                simplifyTolMm: prof.simplifyTolMm,
+                smoothPasses: 0,
+                tension: prof.tension,
+                preserveOffset: true,
+              });
+              const result = Object.assign([...fitted.ptsMm], fitted, {
+                bleedMethod: 'precision',
+                scalePxPerMm: Math.round(scale * 100) / 100,
+                pixelsUsed: w * h,
+              });
+              if (validateSingleBleedAgainstCut(cut, result, numDelta).geometryValid) {
+                return result;
+              }
+            }
+          }
+        }
+      }
+    } finally {
+      // Deterministically release backing-store memory
+      canvas.width = 0;
+      canvas.height = 0;
+    }
   }
 
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  try {
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) throw new Error('Failed to acquire 2D context for precision BLEED');
-    ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = '#000000';
-    canvasContour(ctx, cut, (p) => [(p[0] - x) * scale, (p[1] - y) * scale]);
-    ctx.fill();
+  // Pure-JS Euclidean Distance Transform fallback (works identically in Web Workers, headless Node,
+  // and whenever sub-pixel sharp tips or concave notches failed 2D canvas anti-aliasing)
+  return computePureJsEdtBleedOnGrid(cut, cutFlat, numDelta, x, y, scale, w, h, fitOpts);
+}
 
-    const rgba = ctx.getImageData(0, 0, w, h).data;
-    let mask = new Uint8Array(w * h);
-    let fgCount = 0;
-    for (let i = 0; i < mask.length; i++) {
-      if (rgba[4 * i + 3] >= 128) {
-        mask[i] = 1;
-        fgCount++;
+function rasterizePolygonSupercoverMask(cutFlat, originX, originY, scale, w, h) {
+  const mask = new Uint8Array(w * h);
+  const n = cutFlat.length;
+  if (n < 3) return { mask, fgCount: 0 };
+
+  const pxPts = new Float64Array(n * 2);
+  let minPy = Infinity;
+  let maxPy = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const px = (cutFlat[i][0] - originX) * scale;
+    const py = (cutFlat[i][1] - originY) * scale;
+    pxPts[i * 2] = px;
+    pxPts[i * 2 + 1] = py;
+    if (py < minPy) minPy = py;
+    if (py > maxPy) maxPy = py;
+  }
+
+  // 1. Exact even-odd interior scanline fill at pixel centers (px + 0.5, py + 0.5)
+  const y0 = Math.max(0, Math.floor(minPy));
+  const y1 = Math.min(h - 1, Math.ceil(maxPy));
+  for (let py = y0; py <= y1; py++) {
+    const sy = py + 0.5;
+    const xs = [];
+    for (let i = 0, j = n - 1; i < n; j = i++) {
+      const xi = pxPts[i * 2];
+      const yi = pxPts[i * 2 + 1];
+      const xj = pxPts[j * 2];
+      const yj = pxPts[j * 2 + 1];
+      if ((yi > sy) !== (yj > sy)) {
+        xs.push(xi + ((sy - yi) * (xj - xi)) / (yj - yi));
       }
     }
-    if (fgCount < 4) throw new Error('Precision BLEED: rasterized CUT mask is empty');
-
-    const dist = computeDistanceField(mask, w, h);
-    // Half-pixel (+0.5px) accounts for pixel-center quantization between outer CUT edge and traced foreground pixel center
-    const threshPx = numDelta * scale + 0.5;
-    for (let i = 0; i < mask.length; i++) {
-      mask[i] = dist[i] <= threshPx ? 1 : 0;
+    xs.sort((a, b) => a - b);
+    const rowOff = py * w;
+    for (let k = 0; k + 1 < xs.length; k += 2) {
+      const xStart = Math.max(0, Math.ceil(xs[k] - 0.5));
+      const xEnd = Math.min(w - 1, Math.floor(xs[k + 1] - 0.5));
+      for (let px = xStart; px <= xEnd; px++) {
+        mask[rowOff + px] = 1;
+      }
     }
-    mask = fillInteriorHoles(mask, w, h);
+  }
 
-    const loops = traceConnectedContoursChainNone(mask, w, h, 3);
-    if (!loops.length) throw new Error('Precision BLEED: no contour traced');
-    loops.sort((a, b) => Math.abs(signedPolygonArea(b)) - Math.abs(signedPolygonArea(a)));
-    const raw = loops[0].map((p) => [x + (p[0] + 0.5) / scale, y + (p[1] + 0.5) / scale]);
+  // 2. Boundary edge super-cover so sub-pixel spikes/tips always anchor dist=0
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const x0 = pxPts[j * 2];
+    const y0e = pxPts[j * 2 + 1];
+    const x1 = pxPts[i * 2];
+    const y1e = pxPts[i * 2 + 1];
+    const steps = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1e - y0e) * 2));
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps;
+      const gx = Math.floor(x0 + (x1 - x0) * t);
+      const gy = Math.floor(y0e + (y1e - y0e) * t);
+      if (gx >= 0 && gx < w && gy >= 0 && gy < h) {
+        mask[gy * w + gx] = 1;
+      }
+    }
+  }
+
+  let fgCount = 0;
+  for (let i = 0; i < mask.length; i++) fgCount += mask[i];
+  return { mask, fgCount };
+}
+
+function computePureJsEdtBleedOnGrid(cut, cutFlat, numDelta, x, y, scale, w, h, fitOpts = {}) {
+  const { mask: rawMask, fgCount } = rasterizePolygonSupercoverMask(cutFlat, x, y, scale, w, h);
+  if (fgCount < 4) throw new Error('Precision BLEED: pure-JS rasterized CUT mask is empty');
+
+  const dist = computeDistanceField(rawMask, w, h);
+  const threshPx = numDelta * scale + 0.6;
+  let mask = new Uint8Array(w * h);
+  for (let i = 0; i < mask.length; i++) {
+    mask[i] = dist[i] <= threshPx ? 1 : 0;
+  }
+  mask = fillInteriorHoles(mask, w, h);
+
+  const loops = traceConnectedContoursChainNone(mask, w, h, 3);
+  if (!loops.length) throw new Error('Precision BLEED: no contour traced in pure-JS EDT');
+  loops.sort((a, b) => Math.abs(signedPolygonArea(b)) - Math.abs(signedPolygonArea(a)));
+  const raw = loops[0].map((p) => [x + (p[0] + 0.5) / scale, y + (p[1] + 0.5) / scale]);
+
+  const candidateProfiles = [
+    { simplifyTolMm: 0.055, tension: 0.18 },
+    { simplifyTolMm: 0.022, tension: 0.09 },
+    { simplifyTolMm: 0.008, tension: 0.01 },
+  ];
+  let lastResult = null;
+  for (const prof of candidateProfiles) {
     const fitted = fitCornerPreservingBezier(raw, {
       ...fitOpts,
-      simplifyTolMm: 0.06,
+      simplifyTolMm: prof.simplifyTolMm,
       smoothPasses: 0,
-      tension: 0.2,
+      tension: prof.tension,
       preserveOffset: true,
     });
-    const result = Object.assign([...fitted.ptsMm], fitted, {
+    lastResult = Object.assign([...fitted.ptsMm], fitted, {
       bleedMethod: 'precision',
       scalePxPerMm: Math.round(scale * 100) / 100,
       pixelsUsed: w * h,
     });
-    return result;
-  } finally {
-    // Deterministically release backing-store memory
-    canvas.width = 0;
-    canvas.height = 0;
+    if (validateSingleBleedAgainstCut(cut, lastResult, numDelta).geometryValid) {
+      return lastResult;
+    }
   }
+  return lastResult;
+}
+
+function computePureJsEdtBleedFromCut(cut, deltaMm, fitOpts = {}) {
+  const numDelta = Number(deltaMm);
+  if (!Number.isFinite(numDelta) || numDelta <= 0) return null;
+  const cutFlat = flattenValidation(cut);
+  if (cutFlat.length < 3) return null;
+  const b = contourBoundsMm(cut);
+  if (!b.valid || b.width < 0.1 || b.height < 0.1) return null;
+
+  const margin = numDelta + 1.0;
+  const x = b.minX - margin;
+  const y = b.minY - margin;
+  const wmm = b.width + 2 * margin;
+  const hmm = b.height + 2 * margin;
+  let scale = Math.min(
+    PRECISION_BLEED_BUDGET.maxScalePxPerMm,
+    Math.sqrt(PRECISION_BLEED_BUDGET.maxPixelsPerSticker / Math.max(1e-3, wmm * hmm)),
+    PRECISION_BLEED_BUDGET.maxCanvasEdgePx / Math.max(wmm, hmm)
+  );
+  let w = Math.max(8, Math.ceil(wmm * scale));
+  let h = Math.max(8, Math.ceil(hmm * scale));
+  while (
+    (w * h > PRECISION_BLEED_BUDGET.maxPixelsPerSticker ||
+      w > PRECISION_BLEED_BUDGET.maxCanvasEdgePx ||
+      h > PRECISION_BLEED_BUDGET.maxCanvasEdgePx) &&
+    scale > 0.5
+  ) {
+    scale *= 0.94;
+    w = Math.max(8, Math.ceil(wmm * scale));
+    h = Math.max(8, Math.ceil(hmm * scale));
+  }
+  return computePureJsEdtBleedOnGrid(cut, cutFlat, numDelta, x, y, scale, w, h, fitOpts);
 }
 
 export function validateContoursGeometry(
@@ -2192,36 +2499,140 @@ export function extractStickerContoursFromImage(imgElement, totalWidthMm, totalH
       // Only use pure-alpha mode if at least 15% of the page grid is genuinely transparent
       const useAlpha = transparentSamples > totalSamples * 0.15;
 
-      // Determine true opaque background RGB (pick brightest / near-white sample from border so a transparent (0,0,0,0) corner pixel never sets bg to black!)
+      // Determine true opaque background RGB(s):
+      // Supports solid paper-white, cream/gray, colored solid backgrounds, AND 2-tone fake-PNG checkerboard backgrounds!
       let bgR = 255, bgG = 255, bgB = 255;
-      if (!useAlpha && opaqueBorderSamples.length > 0) {
-        opaqueBorderSamples.sort((a, b) => b[0] + b[1] + b[2] - (a[0] + a[1] + a[2]));
-        const topSample = opaqueBorderSamples[Math.floor(opaqueBorderSamples.length * 0.15)] || opaqueBorderSamples[0];
-        bgR = topSample[0];
-        bgG = topSample[1];
-        bgB = topSample[2];
+      let bg2R = -1, bg2G = -1, bg2B = -1;
+      let isNonWhiteOrCheckerBg = false;
+      if (!useAlpha) {
+        // Sample tight 3px outer perimeter rim of the image to find true modal background color(s)
+        const rimBuckets = new Map();
+        const addRimPx = (sx, sy) => {
+          const i4 = (sy * cw + sx) * 4;
+          if (imgData[i4 + 3] < 242) return;
+          const r = imgData[i4], g = imgData[i4 + 1], b = imgData[i4 + 2];
+          const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+          let entry = rimBuckets.get(key);
+          if (!entry) {
+            entry = { count: 0, sumR: 0, sumG: 0, sumB: 0 };
+            rimBuckets.set(key, entry);
+          }
+          entry.count++;
+          entry.sumR += r;
+          entry.sumG += g;
+          entry.sumB += b;
+        };
+        const x0 = padPx, x1 = padPx + workW - 1, y0 = padPx, y1 = padPx + workH - 1;
+        for (let x = x0; x <= x1; x += 2) {
+          addRimPx(x, y0);
+          addRimPx(x, Math.min(y1, y0 + 2));
+          addRimPx(x, y1);
+          addRimPx(x, Math.max(y0, y1 - 2));
+        }
+        for (let y = y0; y <= y1; y += 2) {
+          addRimPx(x0, y);
+          addRimPx(Math.min(x1, x0 + 2), y);
+          addRimPx(x1, y);
+          addRimPx(Math.max(x0, x1 - 2), y);
+        }
+        const sortedBuckets = [...rimBuckets.values()].sort((a, b) => b.count - a.count);
+        const totalRim = sortedBuckets.reduce((acc, e) => acc + e.count, 0);
+        if (sortedBuckets.length > 0 && sortedBuckets[0].count >= totalRim * 0.22) {
+          const b0 = sortedBuckets[0];
+          bgR = Math.round(b0.sumR / b0.count);
+          bgG = Math.round(b0.sumG / b0.count);
+          bgB = Math.round(b0.sumB / b0.count);
+          // Check for 2-tone fake-PNG checkerboard (e.g. white ~255 + neutral gray ~190..238 covering >= 65% of rim)
+          if (sortedBuckets.length >= 2 && sortedBuckets[1].count >= totalRim * 0.18 && (b0.count + sortedBuckets[1].count) >= totalRim * 0.62) {
+            const b1 = sortedBuckets[1];
+            const c1R = Math.round(b1.sumR / b1.count);
+            const c1G = Math.round(b1.sumG / b1.count);
+            const c1B = Math.round(b1.sumB / b1.count);
+            const neutral0 = Math.max(bgR, bgG, bgB) - Math.min(bgR, bgG, bgB) <= 18;
+            const neutral1 = Math.max(c1R, c1G, c1B) - Math.min(c1R, c1G, c1B) <= 18;
+            const diff01 = Math.abs(bgR - c1R) + Math.abs(bgG - c1G) + Math.abs(bgB - c1B);
+            if (neutral0 && neutral1 && diff01 >= 36 && diff01 <= 240 && Math.max(bgR, c1R) >= 235 && Math.min(bgR, c1R) >= 165) {
+              bg2R = c1R;
+              bg2G = c1G;
+              bg2B = c1B;
+              isNonWhiteOrCheckerBg = true;
+            }
+          }
+          if (bgR + bgG + bgB < 700) {
+            isNonWhiteOrCheckerBg = true;
+          }
+        } else if (opaqueBorderSamples.length > 0) {
+          opaqueBorderSamples.sort((a, b) => b[0] + b[1] + b[2] - (a[0] + a[1] + a[2]));
+          const topSample = opaqueBorderSamples[Math.floor(opaqueBorderSamples.length * 0.15)] || opaqueBorderSamples[0];
+          bgR = topSample[0];
+          bgG = topSample[1];
+          bgB = topSample[2];
+        }
       }
 
       let fgMask = new Uint8Array(cw * ch);
+      const matchesOpaqueBg = (r, g, b) => {
+        if (Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB) <= bgTolerance * 2) return true;
+        if (bg2R >= 0 && Math.abs(r - bg2R) + Math.abs(g - bg2G) + Math.abs(b - bg2B) <= bgTolerance * 2) return true;
+        return false;
+      };
 
-      for (let y = padPx; y < padPx + workH; y++) {
-        for (let x = padPx; x < padPx + workW; x++) {
-          const i4 = (y * cw + x) * 4;
-          const a = imgData[i4 + 3];
-          // Transparent pixels (a < alphaThreshold) are ALWAYS background (0), even when useAlpha is false!
-          if (a < alphaThreshold) continue;
-          if (useAlpha) {
-            fgMask[y * cw + x] = 1;
-          } else {
-            const dr = Math.abs(imgData[i4] - bgR);
-            const dg = Math.abs(imgData[i4 + 1] - bgG);
-            const db = Math.abs(imgData[i4 + 2] - bgB);
-              if (dr + dg + db > bgTolerance * 2) {
-                fgMask[y * cw + x] = 1;
-              }
+      if (!useAlpha && isNonWhiteOrCheckerBg) {
+        // Border-Seeded Exterior Flood-Fill for colored / gray / fake-PNG checkerboard backgrounds:
+        // Preserves 100% of interior highlights matching background tones inside stickers!
+        const candBg = new Uint8Array(cw * ch);
+        for (let y = 0; y < ch; y++) {
+          const inY = y >= padPx && y < padPx + workH;
+          for (let x = 0; x < cw; x++) {
+            const idx = y * cw + x;
+            if (!inY || x < padPx || x >= padPx + workW) {
+              candBg[idx] = 1;
+              continue;
+            }
+            const i4 = idx * 4;
+            if (imgData[i4 + 3] < alphaThreshold || matchesOpaqueBg(imgData[i4], imgData[i4 + 1], imgData[i4 + 2])) {
+              candBg[idx] = 1;
             }
           }
         }
+        const extVisited = new Uint8Array(cw * ch);
+        const bfsQ = new Int32Array(cw * ch);
+        let qHead = 0, qTail = 0;
+        extVisited[0] = 1;
+        bfsQ[qTail++] = 0;
+        while (qHead < qTail) {
+          const cur = bfsQ[qHead++];
+          const cx = cur % cw;
+          const cy = (cur / cw) | 0;
+          if (cx > 0 && candBg[cur - 1] && !extVisited[cur - 1]) { extVisited[cur - 1] = 1; bfsQ[qTail++] = cur - 1; }
+          if (cx + 1 < cw && candBg[cur + 1] && !extVisited[cur + 1]) { extVisited[cur + 1] = 1; bfsQ[qTail++] = cur + 1; }
+          if (cy > 0 && candBg[cur - cw] && !extVisited[cur - cw]) { extVisited[cur - cw] = 1; bfsQ[qTail++] = cur - cw; }
+          if (cy + 1 < ch && candBg[cur + cw] && !extVisited[cur + cw]) { extVisited[cur + cw] = 1; bfsQ[qTail++] = cur + cw; }
+        }
+        for (let y = padPx; y < padPx + workH; y++) {
+          const row = y * cw;
+          for (let x = padPx; x < padPx + workW; x++) {
+            const idx = row + x;
+            if (!extVisited[idx] && imgData[idx * 4 + 3] >= alphaThreshold) {
+              fgMask[idx] = 1;
+            }
+          }
+        }
+      } else {
+        for (let y = padPx; y < padPx + workH; y++) {
+          for (let x = padPx; x < padPx + workW; x++) {
+            const i4 = (y * cw + x) * 4;
+            const a = imgData[i4 + 3];
+            // Transparent pixels (a < alphaThreshold) are ALWAYS background (0), even when useAlpha is false!
+            if (a < alphaThreshold) continue;
+            if (useAlpha) {
+              fgMask[y * cw + x] = 1;
+            } else if (!matchesOpaqueBg(imgData[i4], imgData[i4 + 1], imgData[i4 + 2])) {
+              fgMask[y * cw + x] = 1;
+            }
+          }
+        }
+      }
 
         // STEP 1A: PDF XObject-Aware Refinement (handles full rectangular photos with white floor highlights like /Im3,
         // dirty off-white JPEG boxes like /Im11-/Im12, and multi-word text banners like /Im0)
@@ -2525,6 +2936,106 @@ export function extractStickerContoursFromImage(imgElement, totalWidthMm, totalH
           maxTotalPixels: options.maxTotalBleedPixels ?? PRECISION_BLEED_BUDGET.maxTotalPixelsPerRun,
         };
 
+        // Multi-Label Generalized Voronoi Territory Map across all isolated sticker components:
+        // Guarantees that expanding any component by +offsetMm (e.g. +1.25..+3.0mm) NEVER collides with or merges into a neighbor!
+        let vorOwner1 = null;
+        let vorDist1 = null;
+        let vorDist2 = null;
+        if (filteredComponents.length >= 2 && (offsetMm > 0.2 || Object.keys(perStickerOverrides).length > 0)) {
+          const totalGridPx = cw * ch;
+          const INF_D = 1e9;
+          vorOwner1 = new Int32Array(totalGridPx);
+          vorOwner1.fill(-1);
+          const vorOwner2 = new Int32Array(totalGridPx);
+          vorOwner2.fill(-1);
+          vorDist1 = new Float32Array(totalGridPx);
+          vorDist1.fill(INF_D);
+          vorDist2 = new Float32Array(totalGridPx);
+          vorDist2.fill(INF_D);
+
+          for (let cIdx = 0; cIdx < filteredComponents.length; cIdx++) {
+            if (perStickerOverrides[cIdx]?.hidden) continue;
+            for (const gIdx of filteredComponents[cIdx].pixels) {
+              vorOwner1[gIdx] = cIdx;
+              vorDist1[gIdx] = 0;
+            }
+          }
+
+          const tryRelaxVor = (idx, candOwner, candDist) => {
+            if (candOwner < 0) return;
+            if (vorOwner1[idx] === candOwner) {
+              if (candDist < vorDist1[idx]) vorDist1[idx] = candDist;
+            } else if (candDist < vorDist1[idx]) {
+              vorOwner2[idx] = vorOwner1[idx];
+              vorDist2[idx] = vorDist1[idx];
+              vorOwner1[idx] = candOwner;
+              vorDist1[idx] = candDist;
+            } else if (vorOwner2[idx] === candOwner) {
+              if (candDist < vorDist2[idx]) vorDist2[idx] = candDist;
+            } else if (candDist < vorDist2[idx]) {
+              vorOwner2[idx] = candOwner;
+              vorDist2[idx] = candDist;
+            }
+          };
+
+          const D_ORTH = 1.0;
+          const D_DIAG = 1.41421356;
+          // Forward Chamfer 2-nearest-label pass
+          for (let y = 0; y < ch; y++) {
+            const row = y * cw;
+            for (let x = 0; x < cw; x++) {
+              const idx = row + x;
+              if (x > 0) {
+                const n = idx - 1;
+                tryRelaxVor(idx, vorOwner1[n], vorDist1[n] + D_ORTH);
+                tryRelaxVor(idx, vorOwner2[n], vorDist2[n] + D_ORTH);
+              }
+              if (y > 0) {
+                const n = idx - cw;
+                tryRelaxVor(idx, vorOwner1[n], vorDist1[n] + D_ORTH);
+                tryRelaxVor(idx, vorOwner2[n], vorDist2[n] + D_ORTH);
+                if (x > 0) {
+                  const nd1 = n - 1;
+                  tryRelaxVor(idx, vorOwner1[nd1], vorDist1[nd1] + D_DIAG);
+                  tryRelaxVor(idx, vorOwner2[nd1], vorDist2[nd1] + D_DIAG);
+                }
+                if (x + 1 < cw) {
+                  const nd2 = n + 1;
+                  tryRelaxVor(idx, vorOwner1[nd2], vorDist1[nd2] + D_DIAG);
+                  tryRelaxVor(idx, vorOwner2[nd2], vorDist2[nd2] + D_DIAG);
+                }
+              }
+            }
+          }
+          // Backward Chamfer 2-nearest-label pass
+          for (let y = ch - 1; y >= 0; y--) {
+            const row = y * cw;
+            for (let x = cw - 1; x >= 0; x--) {
+              const idx = row + x;
+              if (x + 1 < cw) {
+                const n = idx + 1;
+                tryRelaxVor(idx, vorOwner1[n], vorDist1[n] + D_ORTH);
+                tryRelaxVor(idx, vorOwner2[n], vorDist2[n] + D_ORTH);
+              }
+              if (y + 1 < ch) {
+                const n = idx + cw;
+                tryRelaxVor(idx, vorOwner1[n], vorDist1[n] + D_ORTH);
+                tryRelaxVor(idx, vorOwner2[n], vorDist2[n] + D_ORTH);
+                if (x + 1 < cw) {
+                  const nd1 = n + 1;
+                  tryRelaxVor(idx, vorOwner1[nd1], vorDist1[nd1] + D_DIAG);
+                  tryRelaxVor(idx, vorOwner2[nd1], vorDist2[nd1] + D_DIAG);
+                }
+                if (x > 0) {
+                  const nd2 = n - 1;
+                  tryRelaxVor(idx, vorOwner1[nd2], vorDist1[nd2] + D_DIAG);
+                  tryRelaxVor(idx, vorOwner2[nd2], vorDist2[nd2] + D_DIAG);
+                }
+              }
+            }
+          }
+        }
+
           for (let compIdx = 0; compIdx < filteredComponents.length; compIdx++) {
             const comp = filteredComponents[compIdx];
             const override = perStickerOverrides[compIdx] || {};
@@ -2636,6 +3147,29 @@ export function extractStickerContoursFromImage(imgElement, totalWidthMm, totalH
                 const thr = Math.abs(itemOffsetPx);
                 for (let i = 0; i < lw * lh; i++) {
                   if (distBg[i] > thr) locCut[i] = 1;
+                }
+              }
+
+              // Enforce Multi-Label Voronoi Midline Territory so neighboring CUT contours NEVER collide or overlap!
+              if (vorOwner1 && itemOffsetPx > 0.15) {
+                const halfClearPx = Math.max(0.85, 0.22 * pxPerMm);
+                for (let ly = 0; ly < lh; ly++) {
+                  const gy = ly - itemPadPx + comp.minPY;
+                  const lRow = ly * lw;
+                  if (gy < 0 || gy >= ch) continue;
+                  const gRow = gy * cw;
+                  for (let lx = 0; lx < lw; lx++) {
+                    const lIdx = lRow + lx;
+                    if (!locCut[lIdx] || locFg[lIdx]) continue;
+                    const gx = lx - itemPadPx + comp.minPX;
+                    if (gx < 0 || gx >= cw) continue;
+                    const gIdx = gRow + gx;
+                    if (vorOwner1[gIdx] !== compIdx) {
+                      locCut[lIdx] = 0;
+                    } else if (vorDist2[gIdx] - vorDist1[gIdx] < halfClearPx * 2) {
+                      locCut[lIdx] = 0;
+                    }
+                  }
                 }
               }
 
@@ -3135,6 +3669,15 @@ export function extractStickerContoursFromImage(imgElement, totalWidthMm, totalH
                       color: magentaCut,
                       thicknessPt: 0.35,
                     });
+                    if (Array.isArray(cutPoly?.holesMm)) {
+                      for (const holePoly of cutPoly.holesMm) {
+                        if (!holePoly || holePoly.length < 3) continue;
+                        drawClosedBezierContourOnPdfPage(page, holePoly, toPdfPt, {
+                          color: magentaCut,
+                          thicknessPt: 0.35,
+                        });
+                      }
+                    }
                   }
 
                   return await doc.save();

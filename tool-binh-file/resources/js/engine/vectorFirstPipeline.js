@@ -90,8 +90,28 @@ export function convertVectorContourToStudioPoly(
   }
   const sArea = signedPolyArea(tess.poly);
   const poly = tess.poly.map(([x, y]) => [x, y]);
+  const holesMm = Array.isArray(vecContour.holesMm)
+    ? vecContour.holesMm
+        .map((h) => {
+          const hb = cloneBeziersMm(h.beziersMm);
+          const ht = tessellateAndVerifyContourMm({ beziersMm: hb, closed: true }, { flatnessMm });
+          if (!ht.valid || !Array.isArray(ht.poly) || ht.poly.length < 3) return null;
+          const hp = ht.poly.map(([x, y]) => [x, y]);
+          Object.assign(hp, {
+            beziersMm: hb,
+            closed: true,
+            isHole: true,
+            winding: h.winding || (signedPolyArea(ht.poly) >= 0 ? 'CW' : 'CCW'),
+            boundsMm: h.boundsMm || null,
+          });
+          return hp;
+        })
+        .filter(Boolean)
+    : [];
+
   Object.assign(poly, {
     beziersMm: clonedBeziers,
+    holesMm,
     closed: true,
     cornerCount: 0,
     compIdx: Math.max(0, (vecContour.stickerIndex || 1) - 1),

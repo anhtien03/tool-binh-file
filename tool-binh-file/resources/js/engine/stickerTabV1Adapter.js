@@ -582,7 +582,10 @@ export function buildPreviewPlanFromH2Batch(
           : Number(rm?.ty) || 0;
       const wMm = isRot90 ? pl.targetSizeMm.h : pl.targetSizeMm.w;
       const hMm = isRot90 ? pl.targetSizeMm.w : pl.targetSizeMm.h;
-      const crop = job?.artworkRef?.cropBoxMm || { x: 0, y: 0, w: pl.targetSizeMm.w, h: pl.targetSizeMm.h };
+      const crop =
+        job?.origin?.sourceRegionMm ||
+        job?.artworkRef?.cropBoxMm ||
+        { x: 0, y: 0, w: pl.targetSizeMm.w, h: pl.targetSizeMm.h };
       const assetId = job?.origin?.sourceAssetId;
       const artworkPageIdx = assetIdToPageIdx && assetIdToPageIdx.has(assetId) ? assetIdToPageIdx.get(assetId) : 0;
 
@@ -614,11 +617,19 @@ export function buildPreviewPlanFromH2Batch(
       });
 
       if (cutWorld?.beziersMm && cutWorld.beziersMm.length >= 2) {
+        const rawHoles = job?.productionGeometry?.cutTargetMm?.holesMm;
+        const holesWorld =
+          Array.isArray(rawHoles) && rawHoles.length > 0
+            ? rawHoles
+                .map((hl) => transformContourByRigidMatrixMm(hl, pl.rigidMatrixMm))
+                .filter((hw) => hw && ((hw.beziersMm && hw.beziersMm.length >= 2) || hw.length >= 3))
+            : null;
         stickerCutPaths.push({
           kind: 'bezier',
           beziersMm: cutWorld.beziersMm,
           pts: cutWorld,
           closed: true,
+          ...(holesWorld && holesWorld.length > 0 ? { holesMm: holesWorld } : {}),
         });
       }
       if (bleedWorld?.beziersMm && bleedWorld.beziersMm.length >= 2) {
@@ -1456,6 +1467,8 @@ export async function buildV1StickerTabPlan({
 
       const built = await buildStudioStickerJobsV1({
         cleanArtworkBytes: pg.cleanArtworkBytes,
+        cleanArtworkCanvas:
+          pg.cleanArtworkCanvas || (payloadPages.length === 1 ? v1Payload.cleanArtworkCanvas : null) || null,
         mimeType: 'image/png',
         sourceSizeMm: pg.sourceSizeMm,
         contoursMm: selectedContours,
@@ -1468,6 +1481,9 @@ export async function buildV1StickerTabPlan({
         contourProvenance: pg.contourProvenance || v1Payload.contourProvenance || null,
         pipelineCache: cache,
       });
+      for (const ast of built.assets) {
+        assetIdToPageIdx.set(ast.assetId, pIdx);
+      }
 
       const pagePrefix = payloadPages.length > 1 ? `P${pg.pageNum || pIdx + 1}-` : '';
       const pageJobs = built.jobs.map((j) =>
@@ -1571,8 +1587,7 @@ export async function buildV1StickerTabPlan({
   let effectiveBleedOverlapConfirmed = bleedOverlapConfirmed;
   let effectiveBleedOverlapJustification = bleedOverlapJustification;
 
-  if (stickerLayout === 'nesting' && !isSingleSkuJobSet) {
-    const hasMultiDistinctPage = pageEntries.some((e) => e.isMultiDistinct);
+  const hasMultiDistinctPage = pageEntries.some((e) => e.isMultiDistinct);
     const needsHeterogeneousRescue = pageEntries.some((entry) => {
       if (!entry.isMultiDistinct) return false;
       const orient = chooseGridOrientation({
@@ -1608,7 +1623,6 @@ export async function buildV1StickerTabPlan({
     }
 
     if (
-      (stickerLayout === 'honeycomb' || stickerLayout === 'nesting') &&
       (stickerLayout === 'honeycomb' || stickerLayout === 'nesting' || shouldRunMultiShapeTrueNest) &&
       cutGapMm < 2.0 - 1e-6 &&
       !compat.warnings.some((w) => w.includes('khuyến nghị khe hở dao ≥ 2 mm'))
@@ -2124,11 +2138,9 @@ export async function buildV1StickerTabPlan({
       pageEntries.length > 1 &&
       pageEntries.every((e) => !e.isMultiDistinct && e.pageJobs.length === 1);
 
-    if (handledByTrueShapeInterlock || handledByHoneycomb) {
-      // sheetTemplates, allJobs, and allAssets already populated by True-Shape Interlock or Honeycomb solver
-      if (handledByTrueShapeInterlock || handledByHoneycomb || handledByMultiShapeTrueNest) {
-        // sheetTemplates, allJobs, and allAssets already populated by True-Shape Interlock, Honeycomb, or Multi-Shape True-Nest solver
-      } else if (useSmartBlueprintPath && activeSmartOption) {
+    if (handledByTrueShapeInterlock || handledByHoneycomb || handledByMultiShapeTrueNest) {
+      // sheetTemplates, allJobs, and allAssets already populated by True-Shape Interlock, Honeycomb, or Multi-Shape True-Nest solver
+    } else if (useSmartBlueprintPath && activeSmartOption) {
         const entryByPageNum = new Map(pageEntries.map((e) => [e.pageNum, e]));
         const totalProducedByJobId = new Map();
 
@@ -3119,6 +3131,81 @@ export async function buildV1StickerTabPlan({
       }
     }
 
+    function stampHoleCutContoursOnPage(doc, page, sheet, jobs, requireSpot = true, spotName = 'CutContour') {
+      if (!sheet?.placements?.length || !Array.isArray(jobs)) return { totalHoles: 0, curvedHoles: 0 };
+      const MM_TO_PT_LOCAL = 72 / 25.4;
+      const hMm = Number(sheet.heightMm) || 0;
+      const jobMap = new Map(jobs.map((j) => [j.jobId, j]));
+      const f4 = (v) => (Math.round(v * 10000) / 10000).toFixed(4);
+      const ops = [];
+      let totalHoles = 0;
+      let curvedHoles = 0;
+
+      for (const pl of sheet.placements) {
+        const job = jobMap.get(pl.jobId);
+        const holes = job?.productionGeometry?.cutTargetMm?.holesMm;
+        if (!Array.isArray(holes) || holes.length === 0) continue;
+        for (const hl of holes) {
+          const hw = transformContourByRigidMatrixMm(hl, pl.rigidMatrixMm);
+          if (!hw) continue;
+          let hasCurve = false;
+          const subOps = [];
+          if (Array.isArray(hw.beziersMm) && hw.beziersMm.length >= 2) {
+            for (const cmd of hw.beziersMm) {
+              if (cmd.type === 'M' && cmd.to) {
+                subOps.push(`${f4(cmd.to[0] * MM_TO_PT_LOCAL)} ${f4((hMm - cmd.to[1]) * MM_TO_PT_LOCAL)} m`);
+              } else if (cmd.type === 'L' && cmd.to) {
+                subOps.push(`${f4(cmd.to[0] * MM_TO_PT_LOCAL)} ${f4((hMm - cmd.to[1]) * MM_TO_PT_LOCAL)} l`);
+              } else if (cmd.type === 'C' && cmd.c1 && cmd.c2 && cmd.to) {
+                hasCurve = true;
+                subOps.push(
+                  `${f4(cmd.c1[0] * MM_TO_PT_LOCAL)} ${f4((hMm - cmd.c1[1]) * MM_TO_PT_LOCAL)} ` +
+                    `${f4(cmd.c2[0] * MM_TO_PT_LOCAL)} ${f4((hMm - cmd.c2[1]) * MM_TO_PT_LOCAL)} ` +
+                    `${f4(cmd.to[0] * MM_TO_PT_LOCAL)} ${f4((hMm - cmd.to[1]) * MM_TO_PT_LOCAL)} c`
+                );
+              }
+            }
+          } else if (Array.isArray(hw) && hw.length >= 3) {
+            for (let k = 0; k < hw.length; k++) {
+              const [hx, hy] = hw[k];
+              subOps.push(`${f4(hx * MM_TO_PT_LOCAL)} ${f4((hMm - hy) * MM_TO_PT_LOCAL)} ${k === 0 ? 'm' : 'l'}`);
+            }
+          }
+          if (subOps.length >= 2) {
+            subOps.push('h S');
+            ops.push(subOps.join('\n'));
+            totalHoles++;
+            if (hasCurve) curvedHoles++;
+          }
+        }
+      }
+
+      if (totalHoles === 0) return { totalHoles: 0, curvedHoles: 0 };
+
+      let colorHeader = '0 1 0 0 K';
+      if (requireSpot) {
+        const csTag = ensureSpotCutContourColorSpace(doc, page, spotName);
+        colorHeader = `/${csTag} CS\n1 SCN`;
+      }
+      const streamStr = `\nq\n0.5 w\n1 J\n1 j\n${colorHeader}\n${ops.join('\n')}\nQ\n`;
+      const encoded = new TextEncoder().encode(streamStr);
+      const newStream = PDFRawStream.of(doc.context.obj({ Length: PDFNumber.of(encoded.length) }), encoded);
+      const streamRef = doc.context.register(newStream);
+
+      const rawContents = page.node.get(PDFName.of('Contents'));
+      if (!rawContents) {
+        page.node.set(PDFName.of('Contents'), streamRef);
+      } else {
+        const resolved = doc.context.lookup(rawContents);
+        if (resolved instanceof PDFArray || (resolved && typeof resolved.push === 'function')) {
+          resolved.push(streamRef);
+        } else {
+          page.node.set(PDFName.of('Contents'), doc.context.obj([rawContents, streamRef]));
+        }
+      }
+      return { totalHoles, curvedHoles };
+    }
+
     export async function exportV1StickerBatchBundle({
       v1PlanState,
       baseName = 'tem',
@@ -3265,27 +3352,52 @@ export async function buildV1StickerTabPlan({
               impositionPlan: singleSheetPlan,
               jobs: sheetJobs,
             });
-            if (verification.status !== 'PASS') {
-              const reason = verification.blockers?.[0]?.message || 'Lỗi hình học CUT PDF tách trang';
-              if (!verification.passed || verification.status === 'BLOCK') {
-                const reason =
-                  verification.errors?.[0] ||
-                  verification.blockers?.[0]?.message ||
-                  'Lỗi hình học CUT PDF tách trang';
-                throw new Error(`Hậu kiểm CUT_TRANG_${sIdx + 1}.pdf thất bại (BLOCK): ${reason}`);
-              }
+            if (!verification.passed || verification.status === 'BLOCK') {
+              const reason =
+                verification.errors?.[0] ||
+                verification.blockers?.[0]?.message ||
+                'Lỗi hình học CUT PDF tách trang';
+              throw new Error(`Hậu kiểm CUT_TRANG_${sIdx + 1}.pdf thất bại (BLOCK): ${reason}`);
             }
+          }
 
-            cutPageFiles.push({
+          // Stamp inner compound-path die-cut holes (holesMm) onto CUT PDF page after outer placement verification
+          const holeStats = stampHoleCutContoursOnPage(
+            singleDoc,
+            singleDoc.getPage(0),
+            sheet,
+            v1PlanState.jobs,
+            requireSpotCutContour,
+            'CutContour'
+          );
+          const finalSingleBytes = holeStats.totalHoles > 0 ? await singleDoc.save() : singleBytes;
+          if (holeStats.totalHoles > 0) {
+            stampHoleCutContoursOnPage(
+              srcCutDoc,
+              srcCutDoc.getPage(sIdx),
+              sheet,
+              v1PlanState.jobs,
+              requireSpotCutContour,
+              'CutContour'
+            );
+          }
+
+          cutPageFiles.push({
               pageNumber: sIdx + 1,
               fileName: `PrintKitV1_FileBe_${safeBase}_TRANG_${sIdx + 1}.pdf`,
-              bytes: singleBytes,
+              bytes: finalSingleBytes,
               widthMm: sheet.widthMm,
               heightMm: sheet.heightMm,
               placementCount: sheet.placements.length,
+              holeContourCount: holeStats.totalHoles,
+              bezierCutContourCount: sheet.placements.length + holeStats.curvedHoles,
               verification,
             });
           }
+
+          const finalCutCombinedPdfBytes = cutPageFiles.some((f) => (f.holeContourCount || 0) > 0)
+            ? await srcCutDoc.save()
+            : cutCombinedPdfBytes;
 
           const aiFiles = includeLayeredAi
             ? await exportLayeredAiFiles({
@@ -3324,7 +3436,7 @@ export async function buildV1StickerTabPlan({
 
           return {
             printPdfBytes,
-            cutCombinedPdfBytes,
+            cutCombinedPdfBytes: finalCutCombinedPdfBytes,
             cutPageFiles,
             aiFiles,
             geometryReport: dualReports.geometryReport,

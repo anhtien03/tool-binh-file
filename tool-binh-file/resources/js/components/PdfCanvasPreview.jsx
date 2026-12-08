@@ -1065,6 +1065,33 @@ export default function PdfCanvasPreview({
               }
             }
             if (cp.closed) ctx.closePath();
+            if (Array.isArray(cp.holesMm) && cp.holesMm.length > 0) {
+              for (const hl of cp.holesMm) {
+                if (Array.isArray(hl.beziersMm) && hl.beziersMm.length >= 2) {
+                  for (const cmd of hl.beziersMm) {
+                    if (cmd.type === 'M' && cmd.to) ctx.moveTo(cmd.to[0] * scale, cmd.to[1] * scale);
+                    else if (cmd.type === 'L' && cmd.to) ctx.lineTo(cmd.to[0] * scale, cmd.to[1] * scale);
+                    else if (cmd.type === 'C' && cmd.c1 && cmd.c2 && cmd.to) {
+                      ctx.bezierCurveTo(
+                        cmd.c1[0] * scale,
+                        cmd.c1[1] * scale,
+                        cmd.c2[0] * scale,
+                        cmd.c2[1] * scale,
+                        cmd.to[0] * scale,
+                        cmd.to[1] * scale
+                      );
+                    }
+                  }
+                  ctx.closePath();
+                } else if (Array.isArray(hl) && hl.length >= 3) {
+                  hl.forEach(([hx, hy], idx) => {
+                    if (idx === 0) ctx.moveTo(hx * scale, hy * scale);
+                    else ctx.lineTo(hx * scale, hy * scale);
+                  });
+                  ctx.closePath();
+                }
+              }
+            }
           } else if (cp.kind === 'poly') {
             if (cp.pts && cp.pts.length >= 2) {
               cp.pts.forEach(([px, py], idx) => {
@@ -1072,6 +1099,33 @@ export default function PdfCanvasPreview({
                 else ctx.lineTo(px * scale, py * scale);
               });
               if (cp.closed) ctx.closePath();
+            if (Array.isArray(cp.holesMm) && cp.holesMm.length > 0) {
+              for (const hl of cp.holesMm) {
+                if (Array.isArray(hl.beziersMm) && hl.beziersMm.length >= 2) {
+                  for (const cmd of hl.beziersMm) {
+                    if (cmd.type === 'M' && cmd.to) ctx.moveTo(cmd.to[0] * scale, cmd.to[1] * scale);
+                    else if (cmd.type === 'L' && cmd.to) ctx.lineTo(cmd.to[0] * scale, cmd.to[1] * scale);
+                    else if (cmd.type === 'C' && cmd.c1 && cmd.c2 && cmd.to) {
+                      ctx.bezierCurveTo(
+                        cmd.c1[0] * scale,
+                        cmd.c1[1] * scale,
+                        cmd.c2[0] * scale,
+                        cmd.c2[1] * scale,
+                        cmd.to[0] * scale,
+                        cmd.to[1] * scale
+                      );
+                    }
+                  }
+                  ctx.closePath();
+                } else if (Array.isArray(hl) && hl.length >= 3) {
+                  hl.forEach(([hx, hy], idx) => {
+                    if (idx === 0) ctx.moveTo(hx * scale, hy * scale);
+                    else ctx.lineTo(hx * scale, hy * scale);
+                  });
+                  ctx.closePath();
+                }
+              }
+            }
             }
           } else if (cp.kind === 'ellipse') {
             ctx.ellipse(cp.cx * scale, cp.cy * scale, cp.rx * scale, cp.ry * scale, 0, 0, Math.PI * 2);

@@ -263,12 +263,15 @@ export function analyzeStickerRimColors(sourceCanvas, cutPolyMm, totalWmm, total
   const { nx, ny } = computeInwardNormalsMm(ringPoints);
   const m = ringPoints.length;
 
-  // Probe strictly near the actual CUT boundary (1px .. ~0.35mm inside CUT):
-  // - If the pixel immediately inside CUT is white paper / white die-cut margin -> that rim segment IS WHITE (#ffffff)!
-  //   (Never dig 2mm across a white margin into spiky black hair!)
-  // - If the pixel immediately inside CUT is colored/dark artwork (e.g. flat portrait shoulder or offsetMm <= 0) -> extend that color!
+  // Probe inside CUT boundary:
+  // - For VECTOR_ORIGINAL die-lines (e.g. Illustrator `.ai`/`.pdf` where the stroked die-line itself is rendered at 0..0.25mm on rawCanvas),
+  //   probe at [0.38, 0.62, 0.95, 1.35] mm inside CUT (like `sampleNearDie` in `com.bleedkit.irregular`) so we never sample the die-line stroke ink!
+  // - For RASTER_DERIVED contours: probe strictly near CUT (1px .. ~0.35mm inside CUT) so intentional white die-cut borders stay white.
   const onePxMm = 1 / Math.max(1, Math.min(pxPerMmX, pxPerMmY));
-  const nearRimDepths = [Math.max(0.04, onePxMm * 0.9), Math.max(0.12, onePxMm * 2.0), Math.max(0.24, onePxMm * 3.2)];
+  const isVectorDie = cutPolyMm?.provenance === 'VECTOR_ORIGINAL' || cutPolyMm?.provenance === 'VECTOR_TRANSFORMED';
+  const nearRimDepths = isVectorDie
+    ? [Math.max(0.36, onePxMm * 2.2), Math.max(0.62, onePxMm * 3.6), Math.max(0.95, onePxMm * 5.2), Math.max(1.35, onePxMm * 7.5)]
+    : [Math.max(0.04, onePxMm * 0.9), Math.max(0.12, onePxMm * 2.0), Math.max(0.24, onePxMm * 3.2)];
 
   const rawRgb = new Array(m).fill(null);
   let whiteCount = 0;
@@ -332,20 +335,25 @@ export function analyzeStickerRimColors(sourceCanvas, cutPolyMm, totalWmm, total
     if (!rawRgb[i]) rawRgb[i] = [255, 255, 255];
   }
 
-  // 7-tap circular Gaussian tangential smoothing along perimeter to eliminate spiky-hair zebra/barcode stripes!
+  // Edge-preserving bilateral tangential smoothing along perimeter:
+  // Smooths jagged raster noise within each color run while keeping sharp multi-color transitions (|dRGB| > 80) crisp!
   const weights = [1, 3, 6, 7, 6, 3, 1];
-  const wSum = 27;
   const ringColors = new Array(m);
   for (let i = 0; i < m; i++) {
-    let sr = 0, sg = 0, sb = 0;
+    const center = rawRgb[i];
+    let sr = 0, sg = 0, sb = 0, wAcc = 0;
     for (let k = -3; k <= 3; k++) {
       const c = rawRgb[(i + k + m) % m];
+      const diff = Math.abs(c[0] - center[0]) + Math.abs(c[1] - center[1]) + Math.abs(c[2] - center[2]);
+      if (k !== 0 && diff > 80) continue;
       const wt = weights[k + 3];
       sr += c[0] * wt;
       sg += c[1] * wt;
       sb += c[2] * wt;
+      wAcc += wt;
     }
-    ringColors[i] = `rgb(${Math.round(sr / wSum)}, ${Math.round(sg / wSum)}, ${Math.round(sb / wSum)})`;
+    const denom = Math.max(1, wAcc);
+    ringColors[i] = `rgb(${Math.round(sr / denom)}, ${Math.round(sg / denom)}, ${Math.round(sb / denom)})`;
   }
 
   let medianColor = '#ffffff';
@@ -465,8 +473,141 @@ function paintStickerBleedZone(ctx, rawCanvas, cutPolyMm, bPoly, sizeMm, padMm, 
 }
 
 /**
+ * Paint inward bleed inside interior die-cut holes (`cutPolyMm.holesMm`) using `reverseNormals`:
+ * Samples printed artwork colors just OUTSIDE the hole boundary (inside the sticker body)
+ * and extends radial multi-color bleed bands INWARD into the hole interior!
+ */
+function paintStickerHoleInwardBleed(ctx, rawCanvas, cutPolyMm, sizeMm, padMm, scaleX, scaleY, { mode, solidColorHex, bleedDepthMm = 1.5 }) {
+  const holes = cutPolyMm?.holesMm;
+  if (!Array.isArray(holes) || holes.length === 0 || !rawCanvas) return;
+  const w = rawCanvas.width;
+  const h = rawCanvas.height;
+  if (w < 4 || h < 4) return;
+  const pxPerMmX = w / Math.max(1, sizeMm.w);
+  const pxPerMmY = h / Math.max(1, sizeMm.h);
+  const srcCtx = rawCanvas.getContext('2d', { willReadFrequently: true });
+  if (!srcCtx) return;
+
+  for (const holePoly of holes) {
+    if (!holePoly || holePoly.length < 3) continue;
+    ctx.save();
+    if (traceContourPathOnCtx(ctx, holePoly, padMm, scaleX, scaleY)) {
+      ctx.clip();
+      if (mode === 'solid') {
+        ctx.strokeStyle = solidColorHex;
+        ctx.lineWidth = Math.max(2, bleedDepthMm * 2 * scaleX);
+        traceContourPathOnCtx(ctx, holePoly, padMm, scaleX, scaleY);
+        ctx.stroke();
+        ctx.restore();
+        continue;
+      }
+
+      const P = resampleClosedPolyMm(holePoly, Math.min(140, Math.max(48, holePoly.length)));
+      const { nx: inHoleNx, ny: inHoleNy } = computeInwardNormalsMm(P);
+      const m = P.length;
+      const reachInMm = Math.max(1.2, Number(bleedDepthMm) || 1.5);
+      const probeOutDepths = [0.42, 0.75, 1.15];
+
+      let hMinX = Infinity, hMinY = Infinity, hMaxX = -Infinity, hMaxY = -Infinity;
+      for (const [hx, hy] of P) {
+        if (hx < hMinX) hMinX = hx;
+        if (hy < hMinY) hMinY = hy;
+        if (hx > hMaxX) hMaxX = hx;
+        if (hy > hMaxY) hMaxY = hy;
+      }
+      const bx0 = Math.max(0, Math.floor((hMinX - 2.5) * pxPerMmX));
+      const by0 = Math.max(0, Math.floor((hMinY - 2.5) * pxPerMmY));
+      const bx1 = Math.min(w - 1, Math.ceil((hMaxX + 2.5) * pxPerMmX));
+      const by1 = Math.min(h - 1, Math.ceil((hMaxY + 2.5) * pxPerMmY));
+      const bw = bx1 - bx0 + 1;
+      const bh = by1 - by0 + 1;
+      if (bw > 0 && bh > 0) {
+        const data = srcCtx.getImageData(bx0, by0, bw, bh).data;
+        const holeCols = new Array(m).fill(solidColorHex);
+        for (let i = 0; i < m; i++) {
+          const [px, py] = P[i];
+          // Reverse normal (-inHoleNx, -inHoleNy) points OUT of the hole = INTO the printed sticker body!
+          const matNx = -inHoleNx[i];
+          const matNy = -inHoleNy[i];
+          for (const dMm of probeOutDepths) {
+            const sx = Math.round((px + matNx * dMm) * pxPerMmX) - bx0;
+            const sy = Math.round((py + matNy * dMm) * pxPerMmY) - by0;
+            if (sx < 0 || sy < 0 || sx >= bw || sy >= bh) continue;
+            const idx = (sy * bw + sx) * 4;
+            if (data[idx + 3] >= 180) {
+              holeCols[i] = `rgb(${data[idx]}, ${data[idx + 1]}, ${data[idx + 2]})`;
+              break;
+            }
+          }
+        }
+        for (let i = 0; i < m; i++) {
+          const j = (i + 1) % m;
+          const col = holeCols[i];
+          const p0x = P[i][0] - inHoleNx[i] * 0.15;
+          const p0y = P[i][1] - inHoleNy[i] * 0.15;
+          const p1x = P[j][0] - inHoleNx[j] * 0.15;
+          const p1y = P[j][1] - inHoleNy[j] * 0.15;
+          const i0x = P[i][0] + inHoleNx[i] * reachInMm;
+          const i0y = P[i][1] + inHoleNy[i] * reachInMm;
+          const i1x = P[j][0] + inHoleNx[j] * reachInMm;
+          const i1y = P[j][1] + inHoleNy[j] * reachInMm;
+          ctx.fillStyle = col;
+          ctx.strokeStyle = col;
+          ctx.lineWidth = Math.max(1.1, 0.22 * scaleX);
+          ctx.beginPath();
+          ctx.moveTo((padMm + p0x) * scaleX, (padMm + p0y) * scaleY);
+          ctx.lineTo((padMm + p1x) * scaleX, (padMm + p1y) * scaleY);
+          ctx.lineTo((padMm + i1x) * scaleX, (padMm + i1y) * scaleY);
+          ctx.lineTo((padMm + i0x) * scaleX, (padMm + i0y) * scaleY);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+    }
+    ctx.restore();
+  }
+}
+
+function traceCutMinusHolesOnCtx(ctx, cutPoly, padMm, scaleX, scaleY) {
+  if (!traceContourPathOnCtx(ctx, cutPoly, padMm, scaleX, scaleY)) return false;
+  const holes = cutPoly?.holesMm;
+  if (Array.isArray(holes) && holes.length > 0) {
+    for (const hPoly of holes) {
+      if (!hPoly || hPoly.length < 3) continue;
+      if (hPoly.beziersMm && hPoly.beziersMm.length >= 2) {
+        for (const cmd of hPoly.beziersMm) {
+          if (cmd.type === 'M' && cmd.to) ctx.moveTo((padMm + cmd.to[0]) * scaleX, (padMm + cmd.to[1]) * scaleY);
+          else if (cmd.type === 'L' && cmd.to) ctx.lineTo((padMm + cmd.to[0]) * scaleX, (padMm + cmd.to[1]) * scaleY);
+          else if (cmd.type === 'C' && cmd.c1 && cmd.c2 && cmd.to) {
+            ctx.bezierCurveTo(
+              (padMm + cmd.c1[0]) * scaleX,
+              (padMm + cmd.c1[1]) * scaleY,
+              (padMm + cmd.c2[0]) * scaleX,
+              (padMm + cmd.c2[1]) * scaleY,
+              (padMm + cmd.to[0]) * scaleX,
+              (padMm + cmd.to[1]) * scaleY
+            );
+          }
+        }
+      } else {
+        hPoly.forEach(([px, py], idx) => {
+          const vx = (padMm + px) * scaleX;
+          const vy = (padMm + py) * scaleY;
+          if (idx === 0) ctx.moveTo(vx, vy);
+          else ctx.lineTo(vx, vy);
+        });
+      }
+      ctx.closePath();
+    }
+    return 'evenodd';
+  }
+  return 'nonzero';
+}
+
+/**
  * Restore 100% authentic original artwork (including interior white background inside logos/text/hair gaps!)
- * strictly inside every CUT contour so bleed color NEVER leaks into the interior of any sticker.
+ * strictly inside every CUT contour (excluding punched `holesMm` so inward hole bleed stays intact!).
  */
 function compositeOriginalInsideCutContours(ctx, rawCanvas, contoursMm, padMm, scaleX, scaleY, x0, y0, w0, h0) {
   if (!rawCanvas || !Array.isArray(contoursMm) || contoursMm.length === 0) return;
@@ -474,8 +615,9 @@ function compositeOriginalInsideCutContours(ctx, rawCanvas, contoursMm, padMm, s
     const cutPoly = contoursMm[i];
     if (!cutPoly || cutPoly.invalid || cutPoly.length < 3) continue;
     ctx.save();
-    if (traceContourPathOnCtx(ctx, cutPoly, padMm, scaleX, scaleY)) {
-      ctx.clip();
+    const rule = traceCutMinusHolesOnCtx(ctx, cutPoly, padMm, scaleX, scaleY);
+    if (rule) {
+      ctx.clip(rule);
       ctx.drawImage(rawCanvas, x0, y0, w0, h0);
     }
     ctx.restore();
@@ -514,8 +656,14 @@ export function drawContourBleedFillPreview(
   // 2. Restore 100% original pixels (including white spaces inside logos/text!) strictly inside CUT contours
   compositeOriginalInsideCutContours(ctx, rawCanvas, contoursMm, padMm, scale, scale, x0, y0, w0, h0);
 
-  // 3. Composite exterior-paper-knocked-out artwork on top so anti-aliased artwork edges blend seamlessly
+  // 3. Composite exterior-paper-knocked-out artwork on top & paint inward hole bleed on compound die-cuts
   ctx.drawImage(transparentCanvas || rawCanvas, x0, y0, w0, h0);
+  for (let i = 0; i < contoursMm.length; i++) {
+    paintStickerHoleInwardBleed(ctx, rawCanvas, contoursMm[i], sizeMm, padMm, scale, scale, {
+      mode,
+      solidColorHex,
+    });
+  }
 }
 
 /**
@@ -556,6 +704,12 @@ export function buildBleedFilledExportCanvas(
   compositeOriginalInsideCutContours(ctx, rawCanvas, contoursMm, 0, scaleX, scaleY, 0, 0, out.width, out.height);
 
   ctx.drawImage(transparentCanvas || rawCanvas, 0, 0, out.width, out.height);
+  for (let i = 0; i < contoursMm.length; i++) {
+    paintStickerHoleInwardBleed(ctx, rawCanvas, contoursMm[i], sizeMm, 0, scaleX, scaleY, {
+      mode,
+      solidColorHex,
+    });
+  }
   return out;
 }
 
@@ -578,6 +732,10 @@ function shiftSingleContourMm(poly, dxMm, dyMm) {
       return { ...cmd };
     });
   }
+  if (Array.isArray(poly.holesMm) && poly.holesMm.length > 0) {
+    shifted.holesMm = poly.holesMm.map((h) => shiftSingleContourMm(h, dxMm, dyMm));
+  }
+  if (poly.isHole !== undefined) shifted.isHole = poly.isHole;
   if (poly.closed !== undefined) shifted.closed = poly.closed;
   if (poly.compIdx !== undefined) shifted.compIdx = poly.compIdx;
   if (poly.provenance !== undefined) shifted.provenance = poly.provenance;
@@ -671,6 +829,13 @@ export function buildPaddedHandoffCanvasAndContours(
       rawCanvas.height
     );
     ctx.drawImage(transparentCanvas || rawCanvas, x0, y0, rawCanvas.width, rawCanvas.height);
+    for (let i = 0; i < contoursMm.length; i++) {
+      paintStickerHoleInwardBleed(ctx, rawCanvas, contoursMm[i], sizeMm, padMm, scaleX, scaleY, {
+        mode,
+        solidColorHex,
+        bleedDepthMm: bleedOffsetMm || 1.5,
+      });
+    }
   } else {
     ctx.drawImage(rawCanvas, x0, y0, rawCanvas.width, rawCanvas.height);
   }
@@ -688,5 +853,144 @@ export function buildPaddedHandoffCanvasAndContours(
     canvas: out,
     sizeMm: { w: newWmm, h: newHmm },
     contoursMm: shiftedContours,
+  };
+}
+
+/**
+ * Build an isolated neighbor-free RGBA patch canvas for a single sticker `targetIndex` on a crowded sheet.
+ * Masks out 100% of neighbor `j !== targetIndex` CUT polygons and replaces those masked pixels with
+ * `targetIndex`'s own outward rim bleed color so neighbor ink NEVER leaks into `targetIndex`'s bleed zone!
+ */
+export function buildNeighborIsolatedStickerPatchCanvas(
+  cleanSheetCanvas,
+  sourceSizeMm,
+  contoursMm,
+  targetIndex,
+  bleedPadMm = 2.0
+) {
+  if (!cleanSheetCanvas || !Array.isArray(contoursMm) || !contoursMm[targetIndex]) return null;
+  const targetCut = contoursMm[targetIndex];
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const [x, y] of targetCut) {
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  }
+  if (!Number.isFinite(minX) || maxX <= minX || maxY <= minY) return null;
+
+  const cutW = maxX - minX;
+  const cutH = maxY - minY;
+  const pad = Math.max(1.0, Number(bleedPadMm) || 1.5) + 1.5;
+  const patchX0 = Math.max(0, minX - pad);
+  const patchY0 = Math.max(0, minY - pad);
+  const patchX1 = Math.min(sourceSizeMm.w, maxX + pad);
+  const patchY1 = Math.min(sourceSizeMm.h, maxY + pad);
+  const patchWmm = patchX1 - patchX0;
+  const patchHmm = patchY1 - patchY0;
+  if (patchWmm <= 0.05 || patchHmm <= 0.05) return null;
+
+  // Check whether any neighbor `j !== targetIndex` actually intrudes into [patchX0..patchX1, patchY0..patchY1]
+  const intrudingNeighbors = [];
+  for (let j = 0; j < contoursMm.length; j++) {
+    if (j === targetIndex) continue;
+    const nb = contoursMm[j];
+    if (!Array.isArray(nb) || nb.length < 3) continue;
+    let nx0 = Infinity, ny0 = Infinity, nx1 = -Infinity, ny1 = -Infinity;
+    for (const [x, y] of nb) {
+      if (x < nx0) nx0 = x;
+      if (y < ny0) ny0 = y;
+      if (x > nx1) nx1 = x;
+      if (y > ny1) ny1 = y;
+    }
+    if (!(nx1 < patchX0 || nx0 > patchX1 || ny1 < patchY0 || ny0 > patchY1)) {
+      intrudingNeighbors.push(nb);
+    }
+  }
+  if (intrudingNeighbors.length === 0) return null;
+
+  const scaleX = cleanSheetCanvas.width / Math.max(1, sourceSizeMm.w);
+  const scaleY = cleanSheetCanvas.height / Math.max(1, sourceSizeMm.h);
+  const pw = Math.max(8, Math.round(patchWmm * scaleX));
+  const ph = Math.max(8, Math.round(patchHmm * scaleY));
+
+  const patchCanvas = document.createElement('canvas');
+  patchCanvas.width = pw;
+  patchCanvas.height = ph;
+  const pCtx = patchCanvas.getContext('2d');
+  if (!pCtx) return null;
+
+  const effScaleX = pw / patchWmm;
+  const effScaleY = ph / patchHmm;
+
+  // 1. Copy the patch region from cleanSheetCanvas
+  pCtx.drawImage(
+    cleanSheetCanvas,
+    patchX0 * scaleX,
+    patchY0 * scaleY,
+    patchWmm * scaleX,
+    patchHmm * scaleY,
+    0,
+    0,
+    pw,
+    ph
+  );
+
+  // 2. Erase every intruding neighbor's CUT interior and fill with target sticker's own outward bleed zone!
+  const bleedPoly = contoursMm.bleedContoursMm?.[targetIndex] || targetCut;
+  const fillCol = sampleStickerEdgeColor(cleanSheetCanvas, targetCut, sourceSizeMm.w, sourceSizeMm.h, '#ffffff');
+
+  // Apply exact coordinate transform (-patchX0, -patchY0) to erase neighbor interiors & repaint target bleed
+  for (const nb of intrudingNeighbors) {
+    const shiftedNb = shiftSingleContourMm(nb, -patchX0, -patchY0);
+    pCtx.save();
+    pCtx.globalCompositeOperation = 'destination-out';
+    if (traceContourPathOnCtx(pCtx, shiftedNb, 0, effScaleX, effScaleY)) {
+      pCtx.fill();
+      pCtx.lineWidth = Math.max(2.0, 0.45 * effScaleX);
+      pCtx.stroke();
+    }
+    pCtx.restore();
+
+    // Repaint target sticker's bleed color underneath the knocked-out neighbor region
+    pCtx.save();
+    pCtx.globalCompositeOperation = 'destination-over';
+    const shiftedBleed = shiftSingleContourMm(bleedPoly, -patchX0, -patchY0);
+    if (traceContourPathOnCtx(pCtx, shiftedBleed, 0, effScaleX, effScaleY)) {
+      pCtx.fillStyle = fillCol;
+      pCtx.fill();
+    }
+    pCtx.restore();
+  }
+
+  // 3. Re-assert 100% of target sticker's own CUT interior on top so target sticker itself is untouched
+  const shiftedTarget = shiftSingleContourMm(targetCut, -patchX0, -patchY0);
+  pCtx.save();
+  const rule = traceCutMinusHolesOnCtx(pCtx, shiftedTarget, 0, effScaleX, effScaleY);
+  if (rule) {
+    pCtx.clip(rule);
+    pCtx.drawImage(
+      cleanSheetCanvas,
+      patchX0 * scaleX,
+      patchY0 * scaleY,
+      patchWmm * scaleX,
+      patchHmm * scaleY,
+      0,
+      0,
+      pw,
+      ph
+    );
+  }
+  pCtx.restore();
+
+  return {
+    canvas: patchCanvas,
+    naturalSizeMm: { w: patchWmm, h: patchHmm },
+    cropBoxMm: {
+      x: Math.max(0, minX - patchX0),
+      y: Math.max(0, minY - patchY0),
+      w: Math.min(cutW, patchWmm - Math.max(0, minX - patchX0)),
+      h: Math.min(cutH, patchHmm - Math.max(0, minY - patchY0)),
+    },
   };
 }

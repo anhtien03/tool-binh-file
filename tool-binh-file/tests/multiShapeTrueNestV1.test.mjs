@@ -244,3 +244,68 @@ test('MSN-02 & MSN-04: Balanced Fill allocation & Web Worker PACK_MULTISHAPE_TRU
   const direct = packMultiShapeTrueNest(payload);
   assert.deepEqual(resMsg.result.sheets[0].placements, direct.sheets[0].placements);
 });
+
+test('MSN-05: Deep narrow U-groove / spiky contours with valid outward bleed envelope pass post-export CUT.pdf check without false BLEED_INVALID', async () => {
+  // Deep narrow U-groove (1.4mm gap < 2 * 1.5mm bleed) causes outward bleed to bridge across the groove -> bleedStatus='FAIL' (SUSTAINED_OVER), geometryValid=true
+  const uGrooveShape = makePolyContour(
+    [
+      [0, 0],
+      [20, 0],
+      [20, 32],
+      [21.4, 32],
+      [21.4, 0],
+      [42, 0],
+      [42, 48],
+      [0, 48],
+    ],
+    10,
+    10
+  );
+
+  const plan = await buildV1StickerTabPlan({
+    v1Payload: {
+      cleanArtworkBytes: TINY_PNG_BYTES,
+      sourceSizeMm: { w: 120, h: 120 },
+      contoursMm: [uGrooveShape],
+      bleedOffsetMm: 1.5,
+      sourceFileName: 'Deep_UGroove_Sticker.png',
+    },
+    config: {
+      paperSizeKey: 'D330x390',
+      orientation: 'portrait',
+      marginTop: 12,
+      marginBottom: 12,
+      marginLeft: 12,
+      marginRight: 12,
+      gutterX: 2.0,
+      gutterY: 2.0,
+      stickerUnit: 'single',
+      stickerShape: 'pdfContour',
+      stickerLayout: 'nesting',
+      multiShapeTrueNest: true,
+      pontType: 'graphtecType2',
+      machineProfileId: 'graphtec_arms_t2',
+    },
+    bleedPolicy: 'strict',
+    fillSpareSlots: false,
+    pipelineCache: createStickerPipelineCache(),
+  });
+
+  assert.equal(plan.supported, true);
+  assert.equal(plan.jobs[0].validation.geometryValidation.geometryValid, true);
+  assert.equal(plan.jobs[0].validation.geometryValidation.bleedStatus, 'FAIL');
+
+  const bundle = await exportV1StickerBatchBundle({
+    v1PlanState: plan,
+    baseName: 'Deep_UGroove_Sticker',
+    verifyEachCutPage: true,
+  });
+
+  assert.equal(bundle.finalCheck.productionReady, true);
+  assert.equal(bundle.postExportVerification.passed, true);
+  assert.equal(bundle.postExportVerification.errors.length, 0);
+  assert.ok(
+    bundle.postExportVerification.warnings.some((w) => w.includes('BLEED_TOLERANCE_NOTE')),
+    'Expected non-blocking BLEED_TOLERANCE_NOTE warning for bridged U-groove'
+  );
+});

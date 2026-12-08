@@ -510,7 +510,7 @@ export async function validateMachineCompatibility({
       const vecCheck = await validateCutVectorStream(cf.bytes, {
         requireSpotCutContour,
         spotColorName: profile?.spotCutColorName || 'CutContour',
-        expectedContourCount: cf.placementCount,
+        expectedContourCount: cf.bezierCutContourCount ?? cf.placementCount,
       });
       if (vecCheck.hasSpotCutContour) totalSpotOk++;
       if (!vecCheck.ok) {
