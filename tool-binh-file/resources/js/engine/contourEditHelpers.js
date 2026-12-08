@@ -681,1312 +681,1289 @@ export function sanitizeStickerTraceBuffer(src, { bgTolerance = 26, splitBarrier
 
   comps.sort((a, b) => b.cnt - a.cnt);
   const largest = comps[0].cnt;
-    const maxMainT = comps[0].maxT || 1;
-    if (largest < Math.max(200, Math.round(180 * resScale * resScale))) {
-      return { width: w, height: h, data, stats: { preFillWiresStripped, bottlenecksSplit, trashRemoved: 0, mainCount: comps.length, satellitesMerged: 0 } };
+  const maxMainT = comps[0].maxT || 1;
+  if (largest < Math.max(200, Math.round(180 * resScale * resScale))) {
+    return { width: w, height: h, data, stats: { preFillWiresStripped, bottlenecksSplit, trashRemoved: 0, mainCount: comps.length, satellitesMerged: 0 } };
+  }
+
+  // Resolution-invariant thresholds (identical behavior at 724x1024, 1054x1491, 2480x3508, etc.)
+  const wireMaxT = Math.max(4, Math.min(18, Math.ceil(resScale * 4.5), Math.floor(maxMainT * 0.10)));
+  const wrapWireMaxT = Math.max(wireMaxT, Math.min(22, Math.floor(maxMainT * 0.12)));
+  const microSpeckMaxPx = Math.max(24, Math.round(28 * resScale * resScale));
+  const microSpeckMaxT = Math.max(2, Math.ceil(resScale * 2.2));
+  const haloRad = Math.max(1, Math.min(4, Math.ceil(resScale * 1.4)));
+
+  const thickMains = comps.filter((c) => c.cnt >= largest * 0.12 && c.maxT >= Math.max(10, Math.round(maxMainT * 0.22)));
+  const overlapsAnyMain = (c) => {
+    for (let i = 0; i < thickMains.length; i++) {
+      const m = thickMains[i];
+      if (c.minX < m.maxX && c.maxX > m.minX && c.minY < m.maxY && c.maxY > m.minY) return true;
     }
+    return false;
+  };
 
-    // Resolution-invariant thresholds (identical behavior at 724x1024, 1054x1491, 2480x3508, etc.)
-    const wireMaxT = Math.max(4, Math.min(18, Math.ceil(resScale * 4.5), Math.floor(maxMainT * 0.10)));
-    const wrapWireMaxT = Math.max(wireMaxT, Math.min(22, Math.floor(maxMainT * 0.12)));
-    const microSpeckMaxPx = Math.max(24, Math.round(28 * resScale * resScale));
-    const microSpeckMaxT = Math.max(2, Math.ceil(resScale * 2.2));
-    const haloRad = Math.max(1, Math.min(4, Math.ceil(resScale * 1.4)));
+  // 5. Pass 1: Erase broken thin printed gray cutline arcs & micro specks (scale-invariant)
+  const trash = [];
+  const kept = [];
+  for (const c of comps) {
+    const isMainBody = thickMains.includes(c);
+    const isThinGrayWire =
+      !isMainBody &&
+      canStripGrayWires &&
+      c.maxT <= wireMaxT &&
+      c.avgSat <= 26 &&
+      c.avgLum >= 118 &&
+      c.fillRatio < 0.42 &&
+      c.cnt < largest * 0.16;
+    const isWrappingGrayArc =
+      !isMainBody &&
+      canStripGrayWires &&
+      c.maxT <= wrapWireMaxT &&
+      c.avgSat <= 32 &&
+      c.avgLum >= 105 &&
+      c.fillRatio < 0.22 &&
+      c.cnt < largest * 0.18 &&
+      overlapsAnyMain(c);
+    const isMicroSpeck = !isMainBody && c.cnt < microSpeckMaxPx && c.maxT <= microSpeckMaxT;
+    const isLightGrayDust =
+      !isMainBody && canStripGrayWires && c.avgSat <= 18 && c.avgLum >= 170 && c.cnt < largest * 0.004;
+    if (isThinGrayWire || isWrappingGrayArc || isMicroSpeck || isLightGrayDust) {
+      trash.push(c);
+    } else {
+      kept.push(c);
+    }
+  }
 
-    const thickMains = comps.filter((c) => c.cnt >= largest * 0.12 && c.maxT >= Math.max(10, Math.round(maxMainT * 0.22)));
-    const overlapsAnyMain = (c) => {
-      for (let i = 0; i < thickMains.length; i++) {
-        const m = thickMains[i];
-        if (c.minX < m.maxX && c.maxX > m.minX && c.minY < m.maxY && c.maxY > m.minY) return true;
+  for (const c of trash) {
+    for (let k = 0; k < c.pixels.length; k++) {
+      const p = c.pixels[k];
+      const i = p * 4;
+      data[i] = bgR;
+      data[i + 1] = bgG;
+      data[i + 2] = bgB;
+      data[i + 3] = useAlpha ? 0 : 255;
+      // Also clear neutral light-gray anti-alias halo directly adjacent to erased wire
+      if (canStripGrayWires) {
+        const cx = p % w;
+        const cy = (p - cx) / w;
+        for (let dy = -haloRad; dy <= haloRad; dy++) {
+          const ny = cy + dy;
+          if (ny < 0 || ny >= h) continue;
+          const nrow = ny * w;
+          for (let dx = -haloRad; dx <= haloRad; dx++) {
+            if (!dx && !dy) continue;
+            const nx = cx + dx;
+            if (nx < 0 || nx >= w) continue;
+            const np = nrow + nx;
+            if (filled[np]) continue;
+            const ni = np * 4;
+            const nr = data[ni], ng = data[ni + 1], nb = data[ni + 2];
+            if (Math.max(nr, ng, nb) - Math.min(nr, ng, nb) <= 28 && 0.299 * nr + 0.587 * ng + 0.114 * nb >= 160) {
+              data[ni] = bgR;
+              data[ni + 1] = bgG;
+              data[ni + 2] = bgB;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 6. Pass 2: Smoothly bridge close detached satellite details (stars, hearts, speech bubbles, sparks)
+  // to their unambiguous parent sticker on the tracing copy ONLY.
+  const mains = kept.filter((c) => c.cnt >= largest * 0.14 && c.maxT >= Math.max(8, Math.round(8 * resScale)));
+  const sats = kept.filter((c) => !mains.includes(c));
+  let satellitesMerged = 0;
+
+  if (mains.length >= 1 && sats.length > 0) {
+    const samplePts = (arr, maxN) => {
+      if (arr.length <= maxN) return arr;
+      const step = arr.length / maxN;
+      const out = [];
+      for (let i = 0; i < maxN; i++) out.push(arr[Math.floor(i * step)]);
+      return out;
+    };
+
+    const paintDisk = (px, py, rad) => {
+      const r2 = rad * rad;
+      for (let dy = -rad; dy <= rad; dy++) {
+        const ny = py + dy;
+        if (ny < 0 || ny >= h) continue;
+        const nrow = ny * w;
+        for (let dx = -rad; dx <= rad; dx++) {
+          if (dx * dx + dy * dy > r2) continue;
+          const nx = px + dx;
+          if (nx < 0 || nx >= w) continue;
+          const i = (nrow + nx) * 4;
+          data[i] = 40;
+          data[i + 1] = 40;
+          data[i + 2] = 40;
+          data[i + 3] = 255;
+        }
+      }
+    };
+
+    const segmentHitsSplitBarrier = (a, b) => {
+      if (!splitBarrier || splitBarrier.length !== n) return false;
+      const distAB = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const steps = Math.max(2, Math.ceil(distAB * 2));
+      for (let t = 0; t <= steps; t++) {
+        const u = t / steps;
+        const cx = Math.round(a[0] + (b[0] - a[0]) * u);
+        const cy = Math.round(a[1] + (b[1] - a[1]) * u);
+        for (let dy = -2; dy <= 2; dy++) {
+          const ny = cy + dy;
+          if (ny < 0 || ny >= h) continue;
+          const row = ny * w;
+          for (let dx = -2; dx <= 2; dx++) {
+            const nx = cx + dx;
+            if (nx >= 0 && nx < w && splitBarrier[row + nx]) return true;
+          }
+        }
       }
       return false;
     };
 
-    // 5. Pass 1: Erase broken thin printed gray cutline arcs & micro specks (scale-invariant)
-    const trash = [];
-    const kept = [];
-    for (const c of comps) {
-      const isMainBody = thickMains.includes(c);
-      const isThinGrayWire =
-        !isMainBody &&
-        canStripGrayWires &&
-        c.maxT <= wireMaxT &&
-        c.avgSat <= 26 &&
-        c.avgLum >= 118 &&
-        c.fillRatio < 0.42 &&
-        c.cnt < largest * 0.16;
-        const isWrappingGrayArc =
-          !isMainBody &&
-          canStripGrayWires &&
-          c.maxT <= wrapWireMaxT &&
-          c.avgSat <= 32 &&
-          c.avgLum >= 105 &&
-          c.fillRatio < 0.22 &&
-          c.cnt < largest * 0.18 &&
-          overlapsAnyMain(c);
-        const isMicroSpeck = !isMainBody && c.cnt < microSpeckMaxPx && c.maxT <= microSpeckMaxT;
-        const isLightGrayDust =
-          !isMainBody && canStripGrayWires && c.avgSat <= 18 && c.avgLum >= 170 && c.cnt < largest * 0.004;
-        if (isThinGrayWire || isWrappingGrayArc || isMicroSpeck || isLightGrayDust) {
-          trash.push(c);
-        } else {
-          kept.push(c);
+    const paintCapsule = (a, b, rad) => {
+      if (segmentHitsSplitBarrier(a, b)) return;
+      const distAB = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const steps = Math.max(1, Math.ceil(distAB * 1.5));
+      for (let t = 0; t <= steps; t++) {
+        const u = t / steps;
+        paintDisk(Math.round(a[0] + (b[0] - a[0]) * u), Math.round(a[1] + (b[1] - a[1]) * u), rad);
+      }
+    };
+
+    // 6A. Peer Clustering for Monochrome Black Ink Text / Logos (e.g. `HH` + `HIEUTHUHAI`, `HIEU/THU/HAI`, signature strokes):
+    // Group nearby dark monochrome letters/strokes with EACH OTHER so multi-letter word stickers become 1 clean sticker
+    // instead of fragmenting or getting swallowed into an adjacent photo portrait.
+    const monoInk = sats.filter((c) => c.avgSat <= 10 && c.avgLum <= 92);
+    const monoClustered = new Set();
+    if (monoInk.length >= 2) {
+      const monoBounds = monoInk.map((c) => samplePts(c.boundary, 160));
+      const peerMaxGap = Math.max(10, Math.round(13 * resScale));
+      for (let i = 0; i < monoInk.length; i++) {
+        for (let j = i + 1; j < monoInk.length; j++) {
+          const ci = monoInk[i], cj = monoInk[j];
+          const bdx = Math.max(0, ci.minX - cj.maxX, cj.minX - ci.maxX);
+          const bdy = Math.max(0, ci.minY - cj.maxY, cj.minY - ci.maxY);
+          if (Math.hypot(bdx, bdy) > peerMaxGap + 2) continue;
+
+          let md = Infinity;
+          let pair = null;
+          const bi = monoBounds[i], bj = monoBounds[j];
+          for (let a = 0; a < bi.length; a++) {
+            for (let b = 0; b < bj.length; b++) {
+              const d = Math.hypot(bi[a][0] - bj[b][0], bi[a][1] - bj[b][1]);
+              if (d < md) {
+                md = d;
+                pair = [bi[a], bj[b]];
+              }
+            }
+          }
+          if (pair && md <= peerMaxGap) {
+            paintCapsule(pair[0], pair[1], Math.max(2, Math.ceil(2.5 * resScale)));
+            monoClustered.add(ci);
+            monoClustered.add(cj);
+          }
+        }
+      }
+    }
+
+    const mainBounds = mains.map((m) => samplePts(m.boundary, 700));
+
+    for (const s of sats) {
+      const isDarkMonochrome = s.avgSat <= 10 && s.avgLum <= 92;
+
+      const sb = samplePts(s.boundary, 180);
+      let bestIdx = -1;
+      let bestD = Infinity;
+      let secondD = Infinity;
+      let bestPair = null;
+
+      for (let mi = 0; mi < mains.length; mi++) {
+        const m = mains[mi];
+        const bdx = Math.max(0, m.minX - s.maxX, s.minX - m.maxX);
+        const bdy = Math.max(0, m.minY - s.maxY, s.minY - m.maxY);
+        const bdist = Math.hypot(bdx, bdy);
+        if (bdist > secondD + Math.ceil(6 * resScale)) continue;
+
+        let md = Infinity;
+        let mp = null;
+        const mb = mainBounds[mi];
+        for (let ai = 0; ai < sb.length; ai++) {
+          const a = sb[ai];
+          for (let bi = 0; bi < mb.length; bi++) {
+            const b = mb[bi];
+            const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+            if (d < md) {
+              md = d;
+              mp = [a, b];
+            }
+          }
+        }
+        if (md < bestD) {
+          secondD = bestD;
+          bestD = md;
+          bestIdx = mi;
+          bestPair = mp;
+        } else if (md < secondD) {
+          secondD = md;
         }
       }
 
-      for (const c of trash) {
-        for (let k = 0; k < c.pixels.length; k++) {
-          const p = c.pixels[k];
-          const i = p * 4;
-          data[i] = bgR;
-          data[i + 1] = bgG;
-          data[i + 2] = bgB;
-          data[i + 3] = useAlpha ? 0 : 255;
-          // Also clear neutral light-gray anti-alias halo directly adjacent to erased wire
-          if (canStripGrayWires) {
-            const cx = p % w;
-            const cy = (p - cx) / w;
-              for (let dy = -haloRad; dy <= haloRad; dy++) {
-                const ny = cy + dy;
-                if (ny < 0 || ny >= h) continue;
-                const nrow = ny * w;
-                  for (let dx = -haloRad; dx <= haloRad; dx++) {
-                    if (!dx && !dy) continue;
-                    const nx = cx + dx;
-                    if (nx < 0 || nx >= w) continue;
-                    const np = nrow + nx;
-                    if (filled[np]) continue;
-                    const ni = np * 4;
-                    const nr = data[ni], ng = data[ni + 1], nb = data[ni + 2];
-                      if (Math.max(nr, ng, nb) - Math.min(nr, ng, nb) <= 28 && 0.299 * nr + 0.587 * ng + 0.114 * nb >= 160) {
-                        data[ni] = bgR;
-                        data[ni + 1] = bgG;
-                        data[ni + 2] = bgB;
-                      }
-                    }
-                  }
-                }
-              }
-            }
-
-            // 6. Pass 2: Smoothly bridge close detached satellite details (stars, hearts, speech bubbles, sparks)
-            // to their unambiguous parent sticker on the tracing copy ONLY.
-            const mains = kept.filter((c) => c.cnt >= largest * 0.14 && c.maxT >= Math.max(8, Math.round(8 * resScale)));
-            const sats = kept.filter((c) => !mains.includes(c));
-            let satellitesMerged = 0;
-
-            if (mains.length >= 1 && sats.length > 0) {
-              const samplePts = (arr, maxN) => {
-                if (arr.length <= maxN) return arr;
-                const step = arr.length / maxN;
-                const out = [];
-                for (let i = 0; i < maxN; i++) out.push(arr[Math.floor(i * step)]);
-                return out;
-              };
-
-              const paintDisk = (px, py, rad) => {
-                const r2 = rad * rad;
-                for (let dy = -rad; dy <= rad; dy++) {
-                  const ny = py + dy;
-                  if (ny < 0 || ny >= h) continue;
-                  const nrow = ny * w;
-                  for (let dx = -rad; dx <= rad; dx++) {
-                    if (dx * dx + dy * dy > r2) continue;
-                    const nx = px + dx;
-                    if (nx < 0 || nx >= w) continue;
-                    const i = (nrow + nx) * 4;
-                    data[i] = 40;
-                    data[i + 1] = 40;
-                    data[i + 2] = 40;
-                    data[i + 3] = 255;
-                  }
-                }
-              };
-
-              const segmentHitsSplitBarrier = (a, b) => {
-                if (!splitBarrier || splitBarrier.length !== n) return false;
-                const distAB = Math.hypot(b[0] - a[0], b[1] - a[1]);
-                const steps = Math.max(2, Math.ceil(distAB * 2));
-                for (let t = 0; t <= steps; t++) {
-                  const u = t / steps;
-                  const cx = Math.round(a[0] + (b[0] - a[0]) * u);
-                  const cy = Math.round(a[1] + (b[1] - a[1]) * u);
-                  for (let dy = -2; dy <= 2; dy++) {
-                    const ny = cy + dy;
-                    if (ny < 0 || ny >= h) continue;
-                    const row = ny * w;
-                    for (let dx = -2; dx <= 2; dx++) {
-                      const nx = cx + dx;
-                      if (nx >= 0 && nx < w && splitBarrier[row + nx]) return true;
-                    }
-                  }
-                }
-                return false;
-              };
-
-              const paintCapsule = (a, b, rad) => {
-                if (segmentHitsSplitBarrier(a, b)) return;
-                const distAB = Math.hypot(b[0] - a[0], b[1] - a[1]);
-                const steps = Math.max(1, Math.ceil(distAB * 1.5));
-                for (let t = 0; t <= steps; t++) {
-                  const u = t / steps;
-                  paintDisk(Math.round(a[0] + (b[0] - a[0]) * u), Math.round(a[1] + (b[1] - a[1]) * u), rad);
-                }
-              };
-
-              // 6A. Peer Clustering for Monochrome Black Ink Text / Logos (e.g. `HH` + `HIEUTHUHAI`, `HIEU/THU/HAI`, signature strokes):
-              // Group nearby dark monochrome letters/strokes with EACH OTHER so multi-letter word stickers become 1 clean sticker
-              // instead of fragmenting or getting swallowed into an adjacent photo portrait.
-              const monoInk = sats.filter((c) => c.avgSat <= 10 && c.avgLum <= 92);
-              const monoClustered = new Set();
-              if (monoInk.length >= 2) {
-                const monoBounds = monoInk.map((c) => samplePts(c.boundary, 160));
-                const peerMaxGap = Math.max(10, Math.round(13 * resScale));
-                for (let i = 0; i < monoInk.length; i++) {
-                  for (let j = i + 1; j < monoInk.length; j++) {
-                    const ci = monoInk[i], cj = monoInk[j];
-                    const bdx = Math.max(0, ci.minX - cj.maxX, cj.minX - ci.maxX);
-                    const bdy = Math.max(0, ci.minY - cj.maxY, cj.minY - ci.maxY);
-                    if (Math.hypot(bdx, bdy) > peerMaxGap + 2) continue;
-
-                    let md = Infinity;
-                    let pair = null;
-                    const bi = monoBounds[i], bj = monoBounds[j];
-                    for (let a = 0; a < bi.length; a++) {
-                      for (let b = 0; b < bj.length; b++) {
-                        const d = Math.hypot(bi[a][0] - bj[b][0], bi[a][1] - bj[b][1]);
-                        if (d < md) {
-                          md = d;
-                          pair = [bi[a], bj[b]];
-                        }
-                      }
-                    }
-                    if (pair && md <= peerMaxGap) {
-                      paintCapsule(pair[0], pair[1], Math.max(2, Math.ceil(2.5 * resScale)));
-                      monoClustered.add(ci);
-                      monoClustered.add(cj);
-                    }
-                  }
-                }
-              }
-
-              const mainBounds = mains.map((m) => samplePts(m.boundary, 700));
-
-              for (const s of sats) {
-                const isDarkMonochrome = s.avgSat <= 10 && s.avgLum <= 92;
-
-                const sb = samplePts(s.boundary, 180);
-                let bestIdx = -1;
-                let bestD = Infinity;
-                let secondD = Infinity;
-                let bestPair = null;
-
-                for (let mi = 0; mi < mains.length; mi++) {
-                  const m = mains[mi];
-                  const bdx = Math.max(0, m.minX - s.maxX, s.minX - m.maxX);
-                  const bdy = Math.max(0, m.minY - s.maxY, s.minY - m.maxY);
-                  const bdist = Math.hypot(bdx, bdy);
-                  if (bdist > secondD + Math.ceil(6 * resScale)) continue;
-
-                  let md = Infinity;
-                  let mp = null;
-                  const mb = mainBounds[mi];
-                  for (let ai = 0; ai < sb.length; ai++) {
-                    const a = sb[ai];
-                    for (let bi = 0; bi < mb.length; bi++) {
-                      const b = mb[bi];
-                      const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
-                      if (d < md) {
-                        md = d;
-                        mp = [a, b];
-                      }
-                    }
-                  }
-                  if (md < bestD) {
-                    secondD = bestD;
-                    bestD = md;
-                    bestIdx = mi;
-                    bestPair = mp;
-                  } else if (md < secondD) {
-                    secondD = md;
-                  }
-                }
-
-                if (bestIdx < 0 || !bestPair) continue;
-                const parent = mains[bestIdx];
-                const padIn = Math.round(4 * resScale);
-                const isInsideParentBox =
-                  s.cnt <= parent.cnt * 0.04 &&
-                  s.minX >= parent.minX - padIn &&
-                  s.maxX <= parent.maxX + padIn &&
-                  s.minY >= parent.minY - padIn &&
-                  s.maxY <= parent.maxY + padIn;
-
-                if (!isInsideParentBox && monoClustered.has(s)) continue;
-
-                if (isDarkMonochrome && !isInsideParentBox) {
-                  const isTinyComicTick =
-                    (s.cnt <= parent.cnt * 0.015 &&
-                      Math.max(s.bw, s.bh) <= Math.round(32 * resScale) &&
-                      bestD <= Math.round(10 * resScale)) ||
-                    (s.cnt <= parent.cnt * 0.025 &&
-                      Math.max(s.bw, s.bh) <= Math.round(58 * resScale) &&
-                      bestD <= Math.max(4, Math.round(5.5 * resScale)));
-                  if (!isTinyComicTick) continue;
-                }
-
-                const maxGap = Math.max(Math.round(16 * resScale), Math.min(parent.bw, parent.bh) * 0.13);
-                const isSmallEnough =
-                  s.cnt <= parent.cnt * 0.16 &&
-                  s.maxT <= parent.maxT * 0.48 &&
-                  s.bw <= parent.bw * 0.35 &&
-                  s.bh <= parent.bh * 0.35;
-                const isUnambiguouslyCloser = mains.length < 2 || bestD <= secondD * 0.68 || bestD <= Math.round(13 * resScale);
-
-                if (isSmallEnough && bestD <= maxGap && isUnambiguouslyCloser) {
-                  satellitesMerged++;
-                  // Collect facing boundary pairs near the shortest gap to build a smooth waist (not a thin pin)
-                  const mb = mainBounds[bestIdx];
-                  const nearPairs = [];
-                  const nearLim = bestD + Math.max(Math.round(6 * resScale), Math.min(Math.round(14 * resScale), Math.min(s.bw, s.bh) * 0.25));
-                  for (let ai = 0; ai < sb.length; ai++) {
-                    const a = sb[ai];
-                    let md = Infinity;
-                    let bp = null;
-                    for (let bi = 0; bi < mb.length; bi++) {
-                      const b = mb[bi];
-                      const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
-                      if (d < md) {
-                        md = d;
-                        bp = b;
-                      }
-                    }
-                    if (bp && md <= nearLim) nearPairs.push([a, bp]);
-                  }
-
-                  const rad = Math.max(Math.ceil(2 * resScale), Math.min(Math.ceil(5 * resScale), Math.round(Math.min(s.bw, s.bh) * 0.14)));
-                  paintCapsule(bestPair[0], bestPair[1], rad);
-                  // Also bridge up to 4 evenly spaced facing pairs so wide satellites (e.g. speech bubble) get a smooth die-cut neck
-                  if (nearPairs.length >= 2) {
-                    const stride = Math.max(1, Math.floor(nearPairs.length / 4));
-                    for (let k = 0; k < nearPairs.length; k += stride) {
-                      paintCapsule(nearPairs[k][0], nearPairs[k][1], Math.max(Math.ceil(2 * resScale), rad - 1));
-                    }
-                  }
-                }
-              }
-            }
-
-            return {
-              width: w,
-              height: h,
-              data,
-              stats: { preFillWiresStripped, bottlenecksSplit, trashRemoved: trash.length, mainCount: mains.length, satellitesMerged },
-            };
-          }
-
-          /**
-           * Non-destructive preprocessing copy for contour tracing ONLY.
-           * Original renderedCanvas artwork is NEVER mutated or deformed.
-           *
-           * - shadowRemovalMode === 'auto': strips soft drop shadows / low-alpha grey fringes
-           * - forcePngAlpha === true: strictly respects transparent PNG alpha channel
-           * - cleanPrintedOutlines === true: removes broken 1-3px printed gray cutlines & bridges detached satellites
-           * - manualMaskCanvas:
-           *     Red stroke (R > 128 && G < 80)   -> erase/exclude ("Xóa bóng")
-           *     Green stroke (G > 128 && R < 80) -> force-include ("Giữ lại")
-           */
-          export function preprocessCanvasForTracing(
-            canvas,
-            {
-              shadowRemovalMode = 'keep',
-              forcePngAlpha = false,
-              manualMaskCanvas = null,
-              whiteThreshold = 255,
-              cleanPrintedOutlines = false,
-            } = {}
-          ) {
-            const src = readRgbaBuffer(canvas);
-            if (!src) return canvas;
-
-            const safeWhiteThresh = Number.isFinite(Number(whiteThreshold))
-              ? Math.max(180, Math.min(255, Math.round(Number(whiteThreshold))))
-              : 255;
-            const needsWhiteRemoval = safeWhiteThresh < 255;
-            const needsShadow = shadowRemovalMode === 'auto';
-            const needsAlpha = Boolean(forcePngAlpha);
-            const needsCleanOutlines = Boolean(cleanPrintedOutlines);
-            const maskBuf = manualMaskCanvas ? readRgbaBuffer(manualMaskCanvas) : null;
-
-            if (!needsShadow && !needsAlpha && !maskBuf && !needsWhiteRemoval && !needsCleanOutlines) {
-              // Still return a clean copy if buffer-based, or original canvas when zero transforms requested
-              return canvas;
-            }
-
-            const { width, height, data } = src;
-            const totalPx = width * height;
-
-            // Detect whether image actually has meaningful transparency
-            let hasTransparency = false;
-            for (let i = 3; i < data.length; i += 4) {
-              if (data[i] < 245) {
-                hasTransparency = true;
-                break;
-              }
-            }
-
-            for (let p = 0; p < totalPx; p++) {
-              const idx = p * 4;
-              let r = data[idx];
-              let g = data[idx + 1];
-              let b = data[idx + 2];
-              let a = data[idx + 3];
-
-              if (needsAlpha && hasTransparency) {
-                if (a < 24) {
-                  data[idx] = 255;
-                  data[idx + 1] = 255;
-                  data[idx + 2] = 255;
-                  data[idx + 3] = 0;
-                  r = 255; g = 255; b = 255; a = 0;
-                } else {
-                  // Keep opaque interior pixels (even white sticker borders) as solid foreground for alpha tracer
-                  if (r > 245 && g > 245 && b > 245 && a >= 200) {
-                    data[idx] = 232;
-                    data[idx + 1] = 232;
-                    data[idx + 2] = 232;
-                  }
-                  data[idx + 3] = 255;
-                  a = 255;
-                }
-              }
-
-              if (needsWhiteRemoval && a > 0 && r >= safeWhiteThresh && g >= safeWhiteThresh && b >= safeWhiteThresh) {
-                data[idx] = 255;
-                data[idx + 1] = 255;
-                data[idx + 2] = 255;
-                data[idx + 3] = hasTransparency ? 0 : 255;
-                r = 255; g = 255; b = 255; a = hasTransparency ? 0 : 255;
-              }
-
-              if (needsShadow && a > 0) {
-                const maxC = Math.max(r, g, b);
-                const minC = Math.min(r, g, b);
-                const sat = maxC - minC;
-                const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-
-                if (hasTransparency) {
-                  // Semi-transparent soft drop shadow or grey halo around sticker
-                  const isSoftAlphaShadow = a < 175 || (a < 225 && sat < 26 && lum < 170);
-                  if (isSoftAlphaShadow) {
-                    data[idx] = 255;
-                    data[idx + 1] = 255;
-                    data[idx + 2] = 255;
-                    data[idx + 3] = 0;
-                    a = 0;
-                  }
-                } else {
-                  // Opaque white-background soft grey drop shadow (neutral low-chroma grey near white)
-                  const isLightGreyShadow = sat < 20 && lum >= 182 && lum <= 248;
-                  if (isLightGreyShadow) {
-                    data[idx] = 255;
-                    data[idx + 1] = 255;
-                    data[idx + 2] = 255;
-                    data[idx + 3] = 255;
-                  }
-                }
-              }
-
-              if (maskBuf && maskBuf.width === width && maskBuf.height === height) {
-                const mr = maskBuf.data[idx];
-                const mg = maskBuf.data[idx + 1];
-                const mb = maskBuf.data[idx + 2];
-                const ma = maskBuf.data[idx + 3];
-                if (ma > 32) {
-                  if ((mr > 128 && mg < 80) || (mb > 150 && mr < 80 && mg < 140)) {
-                    // Erase ("Xóa bóng" red) or Split Knife ("Tách tem" blue) -> exclude from contour
-                    data[idx] = 255;
-                    data[idx + 1] = 255;
-                    data[idx + 2] = 255;
-                    data[idx + 3] = hasTransparency ? 0 : 255;
-                  } else if (mg > 128 && mr < 80) {
-                    // Keep / Giữ lại -> force solid foreground on tracing copy only
-                    data[idx] = Math.min(r, 40);
-                    data[idx + 1] = Math.min(g, 40);
-                    data[idx + 2] = Math.min(b, 40);
-                    data[idx + 3] = 255;
-                  }
-                }
-              }
-            }
-
-            const reapplyManualSplitMask = (targetBuf) => {
-              if (!maskBuf || !targetBuf || !targetBuf.data) return;
-              const tw = targetBuf.width;
-              const th = targetBuf.height;
-              const sx = maskBuf.width / Math.max(1, tw);
-              const sy = maskBuf.height / Math.max(1, th);
-              for (let ty = 0; ty < th; ty++) {
-                const my = Math.min(maskBuf.height - 1, Math.round(ty * sy));
-                const mRow = my * maskBuf.width;
-                const tRow = ty * tw;
-                for (let tx = 0; tx < tw; tx++) {
-                  const mx = Math.min(maskBuf.width - 1, Math.round(tx * sx));
-                  const mi = (mRow + mx) * 4;
-                  const ma = maskBuf.data[mi + 3];
-                  if (ma > 32 && maskBuf.data[mi + 2] > 150 && maskBuf.data[mi] < 80 && maskBuf.data[mi + 1] < 140) {
-                    const ti = (tRow + tx) * 4;
-                    targetBuf.data[ti] = 255;
-                    targetBuf.data[ti + 1] = 255;
-                    targetBuf.data[ti + 2] = 255;
-                    targetBuf.data[ti + 3] = hasTransparency ? 0 : 255;
-                  }
-                }
-              }
-            };
-
-            const buildSplitBarrierForBuf = (targetBuf) => {
-              if (!maskBuf || !targetBuf || !targetBuf.data) return null;
-              const tw = targetBuf.width;
-              const th = targetBuf.height;
-              const sx = maskBuf.width / Math.max(1, tw);
-              const sy = maskBuf.height / Math.max(1, th);
-              const barrier = new Uint8Array(tw * th);
-              let count = 0;
-              for (let ty = 0; ty < th; ty++) {
-                const my = Math.min(maskBuf.height - 1, Math.round(ty * sy));
-                const mRow = my * maskBuf.width;
-                const tRow = ty * tw;
-                for (let tx = 0; tx < tw; tx++) {
-                  const mx = Math.min(maskBuf.width - 1, Math.round(tx * sx));
-                  const mi = (mRow + mx) * 4;
-                  const ma = maskBuf.data[mi + 3];
-                  if (ma > 32 && maskBuf.data[mi + 2] > 150 && maskBuf.data[mi] < 80 && maskBuf.data[mi + 1] < 140) {
-                    barrier[tRow + tx] = 1;
-                    count++;
-                  }
-                }
-              }
-              return count > 0 ? barrier : null;
-            };
-
-            if (needsCleanOutlines) {
-              // Normalize large browser canvases to <= 1280px (matching bleedContourEngine.js maxDim)
-              // so thin printed cutlines & satellite bridges behave identically at any DPI and stay ultra-fast.
-              if (src.isCanvas && typeof document !== 'undefined' && Math.max(width, height) > 1280) {
-                const preCanvas = writeRgbaBuffer(src);
-                const scale = 1280 / Math.max(width, height);
-                const nw = Math.max(16, Math.round(width * scale));
-                const nh = Math.max(16, Math.round(height * scale));
-                const scaled = document.createElement('canvas');
-                scaled.width = nw;
-                scaled.height = nh;
-                const sctx = scaled.getContext('2d');
-                sctx.drawImage(preCanvas, 0, 0, nw, nh);
-                const scaledBuf = readRgbaBuffer(scaled);
-                if (scaledBuf) {
-                  const splitBarrier = buildSplitBarrierForBuf(scaledBuf);
-                  sanitizeStickerTraceBuffer(scaledBuf, { splitBarrier });
-                  reapplyManualSplitMask(scaledBuf);
-                  return writeRgbaBuffer(scaledBuf);
-                }
-              }
-              const splitBarrier = buildSplitBarrierForBuf(src);
-              sanitizeStickerTraceBuffer(src, { splitBarrier });
-              reapplyManualSplitMask(src);
-            }
-
-            return writeRgbaBuffer(src);
-          }
-
-          /**
-           * Compute polygon bounding box in mm.
-           */
-          function polyBoundsMm(poly) {
-            let minX = Infinity;
-            let minY = Infinity;
-            let maxX = -Infinity;
-            let maxY = -Infinity;
-            for (let i = 0; i < poly.length; i++) {
-              const x = poly[i][0];
-              const y = poly[i][1];
-              if (x < minX) minX = x;
-              if (y < minY) minY = y;
-              if (x > maxX) maxX = x;
-              if (y > maxY) maxY = y;
-            }
-            return { minX, minY, maxX, maxY, w: maxX - minX, h: maxY - minY };
-          }
-
-          function polyAbsAreaMm2(poly) {
-            if (!Array.isArray(poly) || poly.length < 3) return 0;
-            let s = 0;
-            for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-              s += poly[j][0] * poly[i][1] - poly[i][0] * poly[j][1];
-            }
-            return Math.abs(s) * 0.5;
-          }
-
-          /**
-           * Standard ray-casting point-in-polygon check in mm.
-           */
-          export function pointInPolygonMm(poly, x, y) {
-            if (!Array.isArray(poly) || poly.length < 3) return false;
-            let inside = false;
-            for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-              const xi = poly[i][0];
-              const yi = poly[i][1];
-              const xj = poly[j][0];
-              const yj = poly[j][1];
-              const intersect = (yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi + 1e-12) + xi;
-              if (intersect) inside = !inside;
-            }
-            return inside;
-          }
-
-          /**
-           * Direct sticker hit-test on canvas in mm coordinates.
-           * Prefers exact point-in-polygon (smallest area if nested), with padded bbox fallback.
-           */
-          export function hitTestStickerAtMm(contoursMm, xMm, yMm, toleranceMm = 1.0) {
-            if (!Array.isArray(contoursMm) || contoursMm.length === 0) return null;
-            if (!Number.isFinite(xMm) || !Number.isFinite(yMm)) return null;
-
-            let bestPolyHit = null;
-            let bestBboxHit = null;
-
-            for (let idx = 0; idx < contoursMm.length; idx++) {
-              const poly = contoursMm[idx];
-              if (!Array.isArray(poly) || poly.length < 3) continue;
-              const compIdx = poly.compIdx !== undefined ? poly.compIdx : idx;
-              const b = polyBoundsMm(poly);
-
-              // Quick reject outside padded bbox
-              if (
-                xMm < b.minX - toleranceMm ||
-                xMm > b.maxX + toleranceMm ||
-                yMm < b.minY - toleranceMm ||
-                yMm > b.maxY + toleranceMm
-              ) {
-                continue;
-              }
-
-              const area = polyAbsAreaMm2(poly);
-              if (pointInPolygonMm(poly, xMm, yMm)) {
-                if (!bestPolyHit || area < bestPolyHit.area) {
-                  bestPolyHit = { index: idx, compIdx, hitType: 'polygon', area };
-                }
-              } else if (
-                xMm >= b.minX - toleranceMm &&
-                xMm <= b.maxX + toleranceMm &&
-                yMm >= b.minY - toleranceMm &&
-                yMm <= b.maxY + toleranceMm
-              ) {
-                const cx = (b.minX + b.maxX) * 0.5;
-                const cy = (b.minY + b.maxY) * 0.5;
-                const dist = Math.hypot(xMm - cx, yMm - cy);
-                if (!bestBboxHit || dist < bestBboxHit.dist) {
-                  bestBboxHit = { index: idx, compIdx, hitType: 'bbox', dist };
-                }
-              }
-            }
-
-            if (bestPolyHit) {
-              return { index: bestPolyHit.index, compIdx: bestPolyHit.compIdx, hitType: 'polygon' };
-            }
-            if (bestBboxHit) {
-              return { index: bestBboxHit.index, compIdx: bestBboxHit.compIdx, hitType: 'bbox' };
-            }
-            return null;
-          }
-
-          /**
-           * Build closed cubic Bézier path commands from a polygon with optional quadratic-fillet curves.
-           */
-          function buildLineBeziersFromPoly(poly) {
-            if (!Array.isArray(poly) || poly.length < 3) return [];
-            const cmds = [{ type: 'M', to: [poly[0][0], poly[0][1]] }];
-            for (let i = 1; i < poly.length; i++) {
-              cmds.push({ type: 'L', to: [poly[i][0], poly[i][1]] });
-            }
-            cmds.push({ type: 'L', to: [poly[0][0], poly[0][1]] });
-            return cmds;
-          }
-
-          /**
-           * Additive corner rounding (fillet) in mm.
-           * When cornerRadiusMm <= 0, returns `poly` untouched (preserving VECTOR_ORIGINAL Bézier 100%).
-           */
-          export function applyCornerRoundingMm(poly, cornerRadiusMm = 0) {
-            const r = Number(cornerRadiusMm) || 0;
-            if (!(r > 0.01) || !Array.isArray(poly) || poly.length < 3) {
-              return poly;
-            }
-
-            // Deduplicate closing vertex if duplicated
-            const pts = [];
-            for (let i = 0; i < poly.length; i++) {
-              const p = poly[i];
-              if (pts.length > 0) {
-                const prev = pts[pts.length - 1];
-                if (Math.hypot(p[0] - prev[0], p[1] - prev[1]) < 1e-4) continue;
-              }
-              pts.push([p[0], p[1]]);
-            }
-            if (pts.length > 2 && Math.hypot(pts[0][0] - pts[pts.length - 1][0], pts[0][1] - pts[pts.length - 1][1]) < 1e-4) {
-              pts.pop();
-            }
-            if (pts.length < 3) return poly;
-
-            const n = pts.length;
-            const outPts = [];
-            const beziers = [];
-            const SAMPLES = 4;
-
-            for (let i = 0; i < n; i++) {
-              const pPrev = pts[(i - 1 + n) % n];
-              const pCurr = pts[i];
-              const pNext = pts[(i + 1) % n];
-
-              const v1x = pPrev[0] - pCurr[0];
-              const v1y = pPrev[1] - pCurr[1];
-              const v2x = pNext[0] - pCurr[0];
-              const v2y = pNext[1] - pCurr[1];
-              const len1 = Math.hypot(v1x, v1y);
-              const len2 = Math.hypot(v2x, v2y);
-
-              if (len1 < 1e-4 || len2 < 1e-4) {
-                outPts.push([pCurr[0], pCurr[1]]);
-                continue;
-              }
-
-              const u1x = v1x / len1;
-              const u1y = v1y / len1;
-              const u2x = v2x / len2;
-              const u2y = v2y / len2;
-              const dot = Math.max(-1, Math.min(1, u1x * u2x + u1y * u2y));
-              const angle = Math.acos(dot);
-
-              // Nearly straight vertex (>= 172 deg) -> no fillet needed
-              if (angle > (172 * Math.PI) / 180) {
-                outPts.push([pCurr[0], pCurr[1]]);
-                if (beziers.length === 0) beziers.push({ type: 'M', to: [pCurr[0], pCurr[1]] });
-                else beziers.push({ type: 'L', to: [pCurr[0], pCurr[1]] });
-                continue;
-              }
-
-              const maxD = Math.min(len1 * 0.45, len2 * 0.45);
-              const halfAngle = angle * 0.5;
-              const tanHalf = Math.max(0.1, Math.tan(halfAngle));
-              const d = Math.min(maxD, r / tanHalf);
-
-              const startX = pCurr[0] + u1x * d;
-              const startY = pCurr[1] + u1y * d;
-              const endX = pCurr[0] + u2x * d;
-              const endY = pCurr[1] + u2y * d;
-
-              // Quadratic-to-cubic exact elevation: c1 = start + 2/3*(curr - start), c2 = end + 2/3*(curr - end)
-              const c1x = startX + (2 / 3) * (pCurr[0] - startX);
-              const c1y = startY + (2 / 3) * (pCurr[1] - startY);
-              const c2x = endX + (2 / 3) * (pCurr[0] - endX);
-              const c2y = endY + (2 / 3) * (pCurr[1] - endY);
-
-              if (beziers.length === 0) {
-                beziers.push({ type: 'M', to: [startX, startY] });
-              } else {
-                beziers.push({ type: 'L', to: [startX, startY] });
-              }
-              beziers.push({
-                type: 'C',
-                c1: [c1x, c1y],
-                c2: [c2x, c2y],
-                to: [endX, endY],
-              });
-
-              for (let s = 0; s <= SAMPLES; s++) {
-                const t = s / SAMPLES;
-                const omt = 1 - t;
-                const qx = omt * omt * startX + 2 * omt * t * pCurr[0] + t * t * endX;
-                const qy = omt * omt * startY + 2 * omt * t * pCurr[1] + t * t * endY;
-                outPts.push([qx, qy]);
-              }
-            }
-
-            if (beziers.length >= 2) {
-              const first = beziers[0].to;
-              beziers.push({ type: 'L', to: [first[0], first[1]] });
-            }
-
-            const rounded = outPts.length >= 3 ? outPts : poly.map(([x, y]) => [x, y]);
-            rounded.beziersMm = beziers.length >= 3 ? beziers : buildLineBeziersFromPoly(rounded);
-            rounded.closed = true;
-            if (poly.compIdx !== undefined) rounded.compIdx = poly.compIdx;
-            if (poly.provenance !== undefined) rounded.provenance = poly.provenance;
-            if (poly.coordinateSystem !== undefined) rounded.coordinateSystem = poly.coordinateSystem;
-            if (poly.winding !== undefined) rounded.winding = poly.winding;
-            rounded.sourceMeta = { ...(poly.sourceMeta || {}), cornerRadiusMm: r };
-            return rounded;
-          }
-
-          /**
-           * Andrew's monotone chain 2D convex hull (guaranteed simple, closed, non-self-intersecting).
-           */
-          function convexHullMm(points) {
-            if (!Array.isArray(points) || points.length < 3) return points || [];
-            const sorted = points
-              .map(([x, y]) => [Number(x), Number(y)])
-              .sort((a, b) => (a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1]));
-
-            const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
-
-            const lower = [];
-            for (const p of sorted) {
-              while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) {
-                lower.pop();
-              }
-              lower.push(p);
-            }
-            const upper = [];
-            for (let i = sorted.length - 1; i >= 0; i--) {
-              const p = sorted[i];
-              while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) {
-                upper.pop();
-              }
-              upper.push(p);
-            }
-            lower.pop();
-            upper.pop();
-            return lower.concat(upper);
-          }
-
-          /**
-           * Merge 2+ selected sticker contours into 1 combined outer contour ("Gộp với tem").
-           * `selectedIndices` matches `poly.compIdx`, array index, or any id inside `poly.mergedFrom`.
-           * Builds a smooth organic capsule-bridged contour (instead of a huge straight convex tent)
-           * and re-syncs its BLEED contour.
-           */
-          export function mergeSelectedContours(contoursMm, selectedIndices = [], options = {}) {
-            if (!Array.isArray(contoursMm) || contoursMm.length < 2) return contoursMm;
-            const selSet = new Set(Array.isArray(selectedIndices) ? selectedIndices : []);
-            if (selSet.size < 2) return contoursMm;
-
-            const matchedPositions = [];
-            for (let i = 0; i < contoursMm.length; i++) {
-              const poly = contoursMm[i];
-              const cIdx = poly?.compIdx !== undefined ? poly.compIdx : i;
-              const hasSubMatch =
-                Array.isArray(poly?.mergedFrom) && poly.mergedFrom.some((subId) => selSet.has(subId));
-              if (selSet.has(cIdx) || hasSubMatch) {
-                matchedPositions.push(i);
-              }
-            }
-            if (matchedPositions.length < 2) return contoursMm;
-
-            const matchedSet = new Set(matchedPositions);
-            const firstPos = matchedPositions[0];
-            const firstPoly = contoursMm[firstPos];
-            const allPts = [];
-            const mergedCompIds = [];
-            const selectedRings = [];
-
-            for (const pos of matchedPositions) {
-              const poly = contoursMm[pos];
-              if (Array.isArray(poly?.mergedFrom) && poly.mergedFrom.length > 0) {
-                for (const id of poly.mergedFrom) {
-                  if (!mergedCompIds.includes(id)) mergedCompIds.push(id);
-                }
-              } else {
-                const id = poly?.compIdx !== undefined ? poly.compIdx : pos;
-                if (!mergedCompIds.includes(id)) mergedCompIds.push(id);
-              }
-              const ring = flattenContourRingMm(poly);
-              if (ring.length >= 3) selectedRings.push(ring);
-              for (const pt of ring) {
-                allPts.push([pt[0], pt[1]]);
-              }
-            }
-
-            let mergedCut = null;
-            if (selectedRings.length >= 2) {
-              const ub = polyBoundsMm(allPts);
-              const padMm = 4.0;
-              const x0 = ub.minX - padMm;
-              const y0 = ub.minY - padMm;
-              const wMm = ub.w + padMm * 2;
-              const hMm = ub.h + padMm * 2;
-              if (wMm > 0.5 && hMm > 0.5) {
-                const scale = Math.min(8.5, Math.sqrt(380000 / Math.max(1, wMm * hMm)), 1400 / Math.max(1, wMm, hMm));
-                const gw = Math.max(16, Math.ceil(wMm * scale));
-                const gh = Math.max(16, Math.ceil(hMm * scale));
-                const mask = new Uint8Array(gw * gh);
-                for (const ring of selectedRings) {
-                  rasterizeRingOntoMask(ring, mask, gw, gh, x0, y0, scale);
-                }
-
-                // Connect all selected rings via Minimum Spanning Tree of smooth rounded capsule bridges
-                const sampledRings = selectedRings.map((r) => {
-                  if (r.length <= 96) return r;
-                  const st = r.length / 96;
-                  const out = [];
-                  for (let k = 0; k < 96; k++) out.push(r[Math.floor(k * st)]);
-                  return out;
-                });
-                const ringBoxes = selectedRings.map((r) => polyBoundsMm(r));
-                const inTree = new Set([0]);
-                const paintMaskDisk = (px, py, radPx) => {
-                  const r2 = radPx * radPx;
-                  for (let dy = -radPx; dy <= radPx; dy++) {
-                    const ny = py + dy;
-                    if (ny < 0 || ny >= gh) continue;
-                    const row = ny * gw;
-                    for (let dx = -radPx; dx <= radPx; dx++) {
-                      if (dx * dx + dy * dy > r2) continue;
-                      const nx = px + dx;
-                      if (nx >= 0 && nx < gw) mask[row + nx] = 1;
-                    }
-                  }
-                };
-                const paintMaskCapsuleMm = (pA, pB, radMm) => {
-                  const ax = (pA[0] - x0) * scale;
-                  const ay = (pA[1] - y0) * scale;
-                  const bx = (pB[0] - x0) * scale;
-                  const by = (pB[1] - y0) * scale;
-                  const distPx = Math.hypot(bx - ax, by - ay);
-                  const steps = Math.max(1, Math.ceil(distPx * 1.5));
-                  const radPx = Math.max(2, Math.round(radMm * scale));
-                  for (let s = 0; s <= steps; s++) {
-                    const u = s / steps;
-                    paintMaskDisk(Math.round(ax + (bx - ax) * u), Math.round(ay + (by - ay) * u), radPx);
-                  }
-                };
-
-                while (inTree.size < sampledRings.length) {
-                  let bestD = Infinity;
-                  let bestU = -1;
-                  let bestV = -1;
-                  let bestPair = null;
-                  for (const u of inTree) {
-                    const ru = sampledRings[u];
-                    for (let v = 0; v < sampledRings.length; v++) {
-                      if (inTree.has(v)) continue;
-                      const rv = sampledRings[v];
-                      for (let ia = 0; ia < ru.length; ia++) {
-                        const a = ru[ia];
-                        for (let ib = 0; ib < rv.length; ib++) {
-                          const b = rv[ib];
-                          const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
-                          if (d < bestD) {
-                            bestD = d;
-                            bestU = u;
-                            bestV = v;
-                            bestPair = [a, b];
-                          }
-                        }
-                      }
-                    }
-                  }
-                  if (bestV < 0 || !bestPair) break;
-                  inTree.add(bestV);
-                  const minSpanMm = Math.min(
-                    ringBoxes[bestU].w,
-                    ringBoxes[bestU].h,
-                    ringBoxes[bestV].w,
-                    ringBoxes[bestV].h
-                  );
-                  const bridgeRadMm = Math.max(1.8, Math.min(4.8, minSpanMm * 0.22));
-                  paintMaskCapsuleMm(bestPair[0], bestPair[1], bridgeRadMm);
-
-                  // Add up to 3 nearby facing boundary pairs for a smooth die-cut waist
-                  const ru = sampledRings[bestU];
-                  const rv = sampledRings[bestV];
-                  const nearLim = bestD + Math.max(2.0, minSpanMm * 0.25);
-                  const nearPairs = [];
-                  for (let ia = 0; ia < ru.length; ia++) {
-                    const a = ru[ia];
-                    let md = Infinity;
-                    let bp = null;
-                    for (let ib = 0; ib < rv.length; ib++) {
-                      const b = rv[ib];
-                      const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
-                      if (d < md) {
-                        md = d;
-                        bp = b;
-                      }
-                    }
-                    if (bp && md <= nearLim) nearPairs.push([a, bp]);
-                  }
-                  if (nearPairs.length >= 2) {
-                    const stride = Math.max(1, Math.floor(nearPairs.length / 3));
-                    for (let k = 0; k < nearPairs.length; k += stride) {
-                      paintMaskCapsuleMm(nearPairs[k][0], nearPairs[k][1], Math.max(1.4, bridgeRadMm * 0.85));
-                    }
-                  }
-                }
-
-                // Gentle 1.4mm morphological close to round concave neck transitions
-                const closePx = Math.max(1.5, 1.4 * scale);
-                const outDist = computeEdtPixels(mask, gw, gh);
-                const dilated = new Uint8Array(gw * gh);
-                const invDil = new Uint8Array(gw * gh);
-                for (let p = 0; p < gw * gh; p++) {
-                  const on = outDist[p] <= closePx ? 1 : 0;
-                  dilated[p] = on;
-                  invDil[p] = on ? 0 : 1;
-                }
-                const inDist = computeEdtPixels(invDil, gw, gh);
-                const closedMask = new Uint8Array(gw * gh);
-                for (let p = 0; p < gw * gh; p++) {
-                  if (dilated[p] && inDist[p] > closePx - 0.35) closedMask[p] = 1;
-                }
-
-                const solid = keepLargestSolidComponent(closedMask, gw, gh);
-                const loopPx = solid ? traceSingleMaskLoopPx(solid, gw, gh) : null;
-                if (loopPx) {
-                  const rawPtsMm = loopPx.map(([px, py]) => [x0 + (px + 0.5) / scale, y0 + (py + 0.5) / scale]);
-                  const fitted = fitCornerPreservingBezier(rawPtsMm, {
-                    simplifyTolMm: Number(options.simplifyMm) || 0.16,
-                    cornerAngleDeg: Number(options.cornerAngleDeg) || 130,
-                    smoothPasses: 2,
-                  });
-                  mergedCut = [...fitted.ptsMm];
-                  Object.assign(mergedCut, fitted);
-                }
-              }
-            }
-
-            if (!mergedCut) {
-              const hull = convexHullMm(allPts);
-              if (hull.length < 3) return contoursMm;
-              hull.beziersMm = buildLineBeziersFromPoly(hull);
-              mergedCut = hull;
-            }
-
-            mergedCut.closed = true;
-            mergedCut.compIdx = firstPoly?.compIdx !== undefined ? firstPoly.compIdx : firstPos;
-            mergedCut.provenance = firstPoly?.provenance;
-            mergedCut.mergedFrom = mergedCompIds;
-
-            // Also merge / recompute corresponding bleed contour
-            const oldBleeds = Array.isArray(contoursMm.bleedContoursMm) ? contoursMm.bleedContoursMm : null;
-            const effBleedMm = Number(options.bleedOffsetMm) || 0;
-            let mergedBleed = null;
-            if (oldBleeds && oldBleeds.length === contoursMm.length) {
-              if (effBleedMm > 0.05) {
-                try {
-                  mergedBleed = precisionBleedFromCut(mergedCut, effBleedMm, {});
-                } catch {
-                  mergedBleed = null;
-                }
-                if (!mergedBleed) {
-                  mergedBleed = buildPureJsPrecisionBleedFromCut(mergedCut, effBleedMm, {});
-                }
-              }
-              if (!mergedBleed) {
-                const bleedPts = [];
-                for (const pos of matchedPositions) {
-                  const bPoly = oldBleeds[pos];
-                  if (Array.isArray(bPoly)) {
-                    for (const pt of bPoly) {
-                      if (Array.isArray(pt) && pt.length >= 2) bleedPts.push([pt[0], pt[1]]);
-                    }
-                  }
-                }
-                if (bleedPts.length >= 3) {
-                  const bHull = convexHullMm(bleedPts);
-                  bHull.beziersMm = buildLineBeziersFromPoly(bHull);
-                  bHull.closed = true;
-                  bHull.compIdx = mergedCut.compIdx;
-                  mergedBleed = bHull;
-                }
-              } else {
-                mergedBleed.compIdx = mergedCut.compIdx;
-              }
-            }
-
-            const result = [];
-            const newBleeds = [];
-            for (let i = 0; i < contoursMm.length; i++) {
-              if (i === firstPos) {
-                result.push(mergedCut);
-                if (oldBleeds) newBleeds.push(mergedBleed || mergedCut);
-              } else if (!matchedSet.has(i)) {
-                result.push(contoursMm[i]);
-                if (oldBleeds && oldBleeds[i]) newBleeds.push(oldBleeds[i]);
-              }
-            }
-
-            if (oldBleeds) result.bleedContoursMm = newBleeds;
-            if (contoursMm.bleedReport !== undefined) result.bleedReport = contoursMm.bleedReport;
-            if (contoursMm.groupingReport !== undefined) result.groupingReport = contoursMm.groupingReport;
-            if (contoursMm.provenance !== undefined) result.provenance = contoursMm.provenance;
-            if (Number(options.totalWidthMm) > 0 && Number(options.totalHeightMm) > 0) {
-              result.validation = validateContoursGeometry(
-                result,
-                oldBleeds ? newBleeds : [],
-                Number(options.totalWidthMm),
-                Number(options.totalHeightMm),
-                { targetBleedMm: effBleedMm > 0.05 ? effBleedMm : null }
-              );
-            } else if (contoursMm.validation !== undefined) {
-              result.validation = {
-                ...contoursMm.validation,
-                stickerCount: result.length,
-                closedCount: result.length,
-              };
-            }
-            return result;
-          }
-
-          /**
-           * Simple outward polygon expansion around centroid (fallback only when bleedContoursMm is missing).
-           */
-          function expandPolyOutwardMm(poly, deltaMm) {
-            if (!Array.isArray(poly) || poly.length < 3 || !(deltaMm > 0)) return poly;
-            let cx = 0;
-            let cy = 0;
-            for (const [x, y] of poly) {
-              cx += x;
-              cy += y;
-            }
-            cx /= poly.length;
-            cy /= poly.length;
-
-            const out = poly.map(([x, y]) => {
-              const dx = x - cx;
-              const dy = y - cy;
-              const len = Math.hypot(dx, dy);
-              if (len < 1e-6) return [x, y];
-              return [x + (dx / len) * deltaMm, y + (dy / len) * deltaMm];
-            });
-            out.beziersMm = buildLineBeziersFromPoly(out);
-            out.closed = true;
-            if (poly.compIdx !== undefined) out.compIdx = poly.compIdx;
-            if (poly.provenance !== undefined) out.provenance = poly.provenance;
-            return out;
-          }
-
-          /**
-           * Resolve final contours according to the 4 Dieline modes:
-           *  - 'original'   : Theo hình gốc
-           *  - 'png_alpha'  : Theo biên trong suốt PNG
-           *  - 'bleed_edge' : Theo mép tràn lề (uses bleedContoursMm[i] as active CUT)
-           *  - 'none'       : Không vẽ đường cắt (suppresses CUT output cleanly)
-           */
-          export function resolveDielineModeContours(contoursMm, dielineMode = DIELINE_MODES.ORIGINAL, bleedOffsetMm = 0) {
-            const mode = dielineMode || DIELINE_MODES.ORIGINAL;
-            if (!Array.isArray(contoursMm)) return [];
-
-            if (mode === DIELINE_MODES.NONE) {
-              const empty = [];
-              empty.bleedContoursMm = Array.isArray(contoursMm.bleedContoursMm) ? contoursMm.bleedContoursMm : [];
-              empty.dielineMode = DIELINE_MODES.NONE;
-              empty.dielineSuppressed = true;
-              empty.provenance = contoursMm.provenance;
-              empty.validation = contoursMm.validation;
-              return empty;
-            }
-
-            if (mode === DIELINE_MODES.BLEED_EDGE) {
-              const bleeds = Array.isArray(contoursMm.bleedContoursMm) ? contoursMm.bleedContoursMm : [];
-              const effDelta = Math.max(0.5, Number(bleedOffsetMm) || 0);
-              const out = contoursMm.map((poly, idx) => {
-                const bPoly = bleeds[idx];
-                if (Array.isArray(bPoly) && bPoly.length >= 3 && !bPoly.invalid) {
-                  const cloned = bPoly.map(([x, y]) => [x, y]);
-                  cloned.beziersMm = Array.isArray(bPoly.beziersMm) ? bPoly.beziersMm : buildLineBeziersFromPoly(cloned);
-                  cloned.closed = true;
-                  cloned.compIdx = poly.compIdx !== undefined ? poly.compIdx : idx;
-                  cloned.provenance = poly.provenance;
-                  cloned.sourceMeta = { ...(poly.sourceMeta || {}), promotedFromBleed: true };
-                  return cloned;
-                }
-                return expandPolyOutwardMm(poly, effDelta);
-              });
-              out.bleedContoursMm = bleeds;
-              out.dielineMode = DIELINE_MODES.BLEED_EDGE;
-              out.dielineSuppressed = false;
-              out.provenance = contoursMm.provenance;
-              out.validation = contoursMm.validation;
-              return out;
-            }
-
-            // 'original' or 'png_alpha': preserve exact array & Bézier references
-            contoursMm.dielineMode = mode;
-            contoursMm.dielineSuppressed = false;
-            return contoursMm;
-          }
-
-          /**
-           * Filter contours by export/handoff scope:
-           *  - selectionScope === 'selected' with selectedIndices.length > 0 -> only selected stickers
-           *  - selectionScope === 'all' -> all stickers on page
-           */
-          export function filterContoursByScope(contoursMm, { selectionScope = 'all', selectedIndices = [] } = {}) {
-            if (!Array.isArray(contoursMm) || contoursMm.length === 0) return contoursMm || [];
-            if (selectionScope !== 'selected' || !Array.isArray(selectedIndices) || selectedIndices.length === 0) {
-              return contoursMm;
-            }
-            const selSet = new Set(selectedIndices);
-            const oldBleeds = Array.isArray(contoursMm.bleedContoursMm) ? contoursMm.bleedContoursMm : [];
-            const filtered = [];
-            const filteredBleeds = [];
-
-            for (let i = 0; i < contoursMm.length; i++) {
-              const poly = contoursMm[i];
-              const cIdx = poly?.compIdx !== undefined ? poly.compIdx : i;
-              if (selSet.has(cIdx)) {
-                filtered.push(poly);
-                if (oldBleeds[i]) filteredBleeds.push(oldBleeds[i]);
-              }
-            }
-
-            filtered.bleedContoursMm = filteredBleeds;
-            filtered.provenance = contoursMm.provenance;
-            filtered.dielineMode = contoursMm.dielineMode;
-            filtered.dielineSuppressed = contoursMm.dielineSuppressed;
-            if (contoursMm.validation) {
-              filtered.validation = {
-                ...contoursMm.validation,
-                stickerCount: filtered.length,
-                closedCount: filtered.length,
-              };
-            }
-            return filtered;
-          }
-
-          const PT_TO_MM_HELPER = 25.4 / 72;
-
-          /**
-           * Inspect a PDF page's MediaBox, CropBox, TrimBox, and BleedBox (in top-down mm
-           * relative to the rendered viewport CropBox/MediaBox).
-           * Used for Vietnamese prepress "PDF đã có biên (tràn lề 2–3 mm)" workflow:
-           * detects explicit TrimBox < CropBox/MediaBox so CUT follows TrimBox and
-           * existing bleed artwork is preserved without double-bleeding.
-           */
-          export async function extractPdfTrimBleedBoxesMm(pdfBytes, pageNumber = 1) {
-            try {
-              const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
-              const count = doc.getPageCount();
-              if (count === 0) return null;
-              const idx = Math.max(0, Math.min(count - 1, (Number(pageNumber) || 1) - 1));
-              const page = doc.getPage(idx);
-
-              const mb = page.getMediaBox();
-              const cb = page.getCropBox() || mb;
-              const hasTrimEntry = Boolean(page.node.get(PDFName.of('TrimBox')));
-              const hasBleedEntry = Boolean(page.node.get(PDFName.of('BleedBox')));
-              const tb = hasTrimEntry ? page.getTrimBox() : null;
-              const bb = hasBleedEntry ? page.getBleedBox() : null;
-
-              // Viewport origin is cb (CropBox, or MediaBox if no CropBox)
-              const vpX = cb.x;
-              const vpY = cb.y;
-              const vpW = cb.width;
-              const vpH = cb.height;
-
-              const toTopDownMm = (box) => ({
-                x: (box.x - vpX) * PT_TO_MM_HELPER,
-                y: (vpY + vpH - (box.y + box.height)) * PT_TO_MM_HELPER,
-                w: box.width * PT_TO_MM_HELPER,
-                h: box.height * PT_TO_MM_HELPER,
-              });
-
-              const viewportMm = { x: 0, y: 0, w: vpW * PT_TO_MM_HELPER, h: vpH * PT_TO_MM_HELPER };
-              if (!tb) {
-                return {
-                  pageNumber: idx + 1,
-                  hasExplicitTrimBox: false,
-                  hasExplicitBleedBox: Boolean(bb),
-                  hasExistingBleed: false,
-                  viewportMm,
-                  trimRectMm: viewportMm,
-                  bleedRectMm: bb ? toTopDownMm(bb) : viewportMm,
-                  existingBleedMm: { left: 0, right: 0, top: 0, bottom: 0, min: 0, max: 0 },
-                };
-              }
-
-              const trimRectMm = toTopDownMm(tb);
-              const bleedRectMm = bb ? toTopDownMm(bb) : viewportMm;
-
-              const insetLeft = Math.max(0, trimRectMm.x);
-              const insetTop = Math.max(0, trimRectMm.y);
-              const insetRight = Math.max(0, viewportMm.w - (trimRectMm.x + trimRectMm.w));
-              const insetBottom = Math.max(0, viewportMm.h - (trimRectMm.y + trimRectMm.h));
-
-              const bLeft = Math.max(0, trimRectMm.x - bleedRectMm.x);
-              const bTop = Math.max(0, trimRectMm.y - bleedRectMm.y);
-              const bRight = Math.max(0, bleedRectMm.x + bleedRectMm.w - (trimRectMm.x + trimRectMm.w));
-              const bBottom = Math.max(0, bleedRectMm.y + bleedRectMm.h - (trimRectMm.y + trimRectMm.h));
-
-              const sidesInsetCount = [insetLeft, insetRight, insetTop, insetBottom].filter((v) => v >= 0.3).length;
-              const hasExplicitTrimBox =
-                sidesInsetCount >= 2 && trimRectMm.w >= 5 && trimRectMm.h >= 5;
-
-              const effLeft = hasBleedEntry ? bLeft : insetLeft;
-              const effRight = hasBleedEntry ? bRight : insetRight;
-              const effTop = hasBleedEntry ? bTop : insetTop;
-              const effBottom = hasBleedEntry ? bBottom : insetBottom;
-              const minBleed = Math.min(effLeft, effRight, effTop, effBottom);
-              const maxBleed = Math.max(effLeft, effRight, effTop, effBottom);
-
-              return {
-                pageNumber: idx + 1,
-                hasExplicitTrimBox,
-                hasExplicitBleedBox: hasBleedEntry,
-                hasExistingBleed: hasExplicitTrimBox && minBleed >= 0.5,
-                viewportMm,
-                trimRectMm,
-                bleedRectMm,
-                existingBleedMm: {
-                  left: +effLeft.toFixed(3),
-                  right: +effRight.toFixed(3),
-                  top: +effTop.toFixed(3),
-                  bottom: +effBottom.toFixed(3),
-                  min: +minBleed.toFixed(3),
-                  max: +maxBleed.toFixed(3),
-                },
-              };
-            } catch {
-              return null;
+      if (bestIdx < 0 || !bestPair) continue;
+      const parent = mains[bestIdx];
+      const padIn = Math.round(4 * resScale);
+      const isInsideParentBox =
+        s.cnt <= parent.cnt * 0.04 &&
+        s.minX >= parent.minX - padIn &&
+        s.maxX <= parent.maxX + padIn &&
+        s.minY >= parent.minY - padIn &&
+        s.maxY <= parent.maxY + padIn;
+
+      if (!isInsideParentBox && monoClustered.has(s)) continue;
+
+      if (isDarkMonochrome && !isInsideParentBox) {
+        const isTinyComicTick =
+          (s.cnt <= parent.cnt * 0.015 &&
+            Math.max(s.bw, s.bh) <= Math.round(32 * resScale) &&
+            bestD <= Math.round(10 * resScale)) ||
+          (s.cnt <= parent.cnt * 0.025 &&
+            Math.max(s.bw, s.bh) <= Math.round(58 * resScale) &&
+            bestD <= Math.max(4, Math.round(5.5 * resScale)));
+        if (!isTinyComicTick) continue;
+      }
+
+      const maxGap = Math.max(Math.round(16 * resScale), Math.min(parent.bw, parent.bh) * 0.13);
+      const isSmallEnough =
+        s.cnt <= parent.cnt * 0.16 &&
+        s.maxT <= parent.maxT * 0.48 &&
+        s.bw <= parent.bw * 0.35 &&
+        s.bh <= parent.bh * 0.35;
+      const isUnambiguouslyCloser = mains.length < 2 || bestD <= secondD * 0.68 || bestD <= Math.round(13 * resScale);
+
+      if (isSmallEnough && bestD <= maxGap && isUnambiguouslyCloser) {
+        satellitesMerged++;
+        // Collect facing boundary pairs near the shortest gap to build a smooth waist (not a thin pin)
+        const mb = mainBounds[bestIdx];
+        const nearPairs = [];
+        const nearLim = bestD + Math.max(Math.round(6 * resScale), Math.min(Math.round(14 * resScale), Math.min(s.bw, s.bh) * 0.25));
+        for (let ai = 0; ai < sb.length; ai++) {
+          const a = sb[ai];
+          let md = Infinity;
+          let bp = null;
+          for (let bi = 0; bi < mb.length; bi++) {
+            const b = mb[bi];
+            const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+            if (d < md) {
+              md = d;
+              bp = b;
             }
           }
+          if (bp && md <= nearLim) nearPairs.push([a, bp]);
+        }
 
-          /**
-           * Build a clean 4-corner closed vector contour from a PDF's explicit TrimBox
-           * and attach its BleedBox boundary so prepress PDFs with built-in bleed keep
-           * their original bleed artwork intact.
-           */
-          export function buildContourFromTrimBoxMm(trimBleedInfo, { offsetMm = 0, extraBleedMm = 0 } = {}) {
-            if (!trimBleedInfo?.trimRectMm) return [];
-            const off = Number(offsetMm) || 0;
-            const tr = trimBleedInfo.trimRectMm;
-            const x0 = tr.x - off;
-            const y0 = tr.y - off;
-            const x1 = tr.x + tr.w + off;
-            const y1 = tr.y + tr.h + off;
+        const rad = Math.max(Math.ceil(2 * resScale), Math.min(Math.ceil(5 * resScale), Math.round(Math.min(s.bw, s.bh) * 0.14)));
+        paintCapsule(bestPair[0], bestPair[1], rad);
+        // Also bridge up to 4 evenly spaced facing pairs so wide satellites (e.g. speech bubble) get a smooth die-cut neck
+        if (nearPairs.length >= 2) {
+          const stride = Math.max(1, Math.floor(nearPairs.length / 4));
+          for (let k = 0; k < nearPairs.length; k += stride) {
+            paintCapsule(nearPairs[k][0], nearPairs[k][1], Math.max(Math.ceil(2 * resScale), rad - 1));
+          }
+        }
+      }
+    }
+  }
 
-            const makeRectPoly = (ax, ay, bx, by) => {
-              const pts = [
-                [ax, ay],
-                [bx, ay],
-                [bx, by],
-                [ax, by],
-              ];
-              pts.beziersMm = [
-                { type: 'M', to: [ax, ay] },
-                { type: 'L', to: [bx, ay] },
-                { type: 'L', to: [bx, by] },
-                { type: 'L', to: [ax, by] },
-                { type: 'L', to: [ax, ay] },
-              ];
-              pts.closed = true;
-              pts.compIdx = 0;
-              pts.provenance = 'VECTOR_ORIGINAL';
-              return pts;
-            };
+  return {
+    width: w,
+    height: h,
+    data,
+    stats: { preFillWiresStripped, bottlenecksSplit, trashRemoved: trash.length, mainCount: mains.length, satellitesMerged },
+  };
+}
 
-            const cutPoly = makeRectPoly(x0, y0, x1, y1);
-            const contours = [cutPoly];
+/**
+ * Non-destructive preprocessing copy for contour tracing ONLY.
+ * Original renderedCanvas artwork is NEVER mutated or deformed.
+ *
+ * - shadowRemovalMode === 'auto': strips soft drop shadows / low-alpha grey fringes
+ * - forcePngAlpha === true: strictly respects transparent PNG alpha channel
+ * - cleanPrintedOutlines === true: removes broken 1-3px printed gray cutlines & bridges detached satellites
+ * - manualMaskCanvas:
+ *     Red stroke (R > 128 && G < 80)   -> erase/exclude ("Xóa bóng")
+ *     Green stroke (G > 128 && R < 80) -> force-include ("Giữ lại")
+ */
+export function preprocessCanvasForTracing(
+  canvas,
+  {
+    shadowRemovalMode = 'keep',
+    forcePngAlpha = false,
+    manualMaskCanvas = null,
+    whiteThreshold = 255,
+    cleanPrintedOutlines = false,
+  } = {}
+) {
+  const src = readRgbaBuffer(canvas);
+  if (!src) return canvas;
+
+  const safeWhiteThresh = Number.isFinite(Number(whiteThreshold))
+    ? Math.max(180, Math.min(255, Math.round(Number(whiteThreshold))))
+    : 255;
+  const needsWhiteRemoval = safeWhiteThresh < 255;
+  const needsShadow = shadowRemovalMode === 'auto';
+  const needsAlpha = Boolean(forcePngAlpha);
+  const needsCleanOutlines = Boolean(cleanPrintedOutlines);
+  const maskBuf = manualMaskCanvas ? readRgbaBuffer(manualMaskCanvas) : null;
+
+  if (!needsShadow && !needsAlpha && !maskBuf && !needsWhiteRemoval && !needsCleanOutlines) {
+    // Still return a clean copy if buffer-based, or original canvas when zero transforms requested
+    return canvas;
+  }
+
+  const { width, height, data } = src;
+  const totalPx = width * height;
+
+  // Detect whether image actually has meaningful transparency
+  let hasTransparency = false;
+  for (let i = 3; i < data.length; i += 4) {
+    if (data[i] < 245) {
+      hasTransparency = true;
+      break;
+    }
+  }
+
+  for (let p = 0; p < totalPx; p++) {
+    const idx = p * 4;
+    let r = data[idx];
+    let g = data[idx + 1];
+    let b = data[idx + 2];
+    let a = data[idx + 3];
+
+    if (needsAlpha && hasTransparency) {
+      if (a < 24) {
+        data[idx] = 255;
+        data[idx + 1] = 255;
+        data[idx + 2] = 255;
+        data[idx + 3] = 0;
+        r = 255; g = 255; b = 255; a = 0;
+      } else {
+        // Keep opaque interior pixels (even white sticker borders) as solid foreground for alpha tracer
+        if (r > 245 && g > 245 && b > 245 && a >= 200) {
+          data[idx] = 232;
+          data[idx + 1] = 232;
+          data[idx + 2] = 232;
+        }
+        data[idx + 3] = 255;
+        a = 255;
+      }
+    }
+
+    if (needsWhiteRemoval && a > 0 && r >= safeWhiteThresh && g >= safeWhiteThresh && b >= safeWhiteThresh) {
+      data[idx] = 255;
+      data[idx + 1] = 255;
+      data[idx + 2] = 255;
+      data[idx + 3] = hasTransparency ? 0 : 255;
+      r = 255; g = 255; b = 255; a = hasTransparency ? 0 : 255;
+    }
+
+    if (needsShadow && a > 0) {
+      const maxC = Math.max(r, g, b);
+      const minC = Math.min(r, g, b);
+      const sat = maxC - minC;
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+
+      if (hasTransparency) {
+        // Semi-transparent soft drop shadow or grey halo around sticker
+        const isSoftAlphaShadow = a < 175 || (a < 225 && sat < 26 && lum < 170);
+        if (isSoftAlphaShadow) {
+          data[idx] = 255;
+          data[idx + 1] = 255;
+          data[idx + 2] = 255;
+          data[idx + 3] = 0;
+          a = 0;
+        }
+      } else {
+        // Opaque white-background soft grey drop shadow (neutral low-chroma grey near white)
+        const isLightGreyShadow = sat < 20 && lum >= 182 && lum <= 248;
+        if (isLightGreyShadow) {
+          data[idx] = 255;
+          data[idx + 1] = 255;
+          data[idx + 2] = 255;
+          data[idx + 3] = 255;
+        }
+      }
+    }
+
+    if (maskBuf && maskBuf.width === width && maskBuf.height === height) {
+      const mr = maskBuf.data[idx];
+      const mg = maskBuf.data[idx + 1];
+      const mb = maskBuf.data[idx + 2];
+      const ma = maskBuf.data[idx + 3];
+      if (ma > 32) {
+        if ((mr > 128 && mg < 80) || (mb > 150 && mr < 80 && mg < 140)) {
+          // Erase ("Xóa bóng" red) or Split Knife ("Tách tem" blue) -> exclude from contour
+          data[idx] = 255;
+          data[idx + 1] = 255;
+          data[idx + 2] = 255;
+          data[idx + 3] = hasTransparency ? 0 : 255;
+        } else if (mg > 128 && mr < 80) {
+          // Keep / Giữ lại -> force solid foreground on tracing copy only
+          data[idx] = Math.min(r, 40);
+          data[idx + 1] = Math.min(g, 40);
+          data[idx + 2] = Math.min(b, 40);
+          data[idx + 3] = 255;
+        }
+      }
+    }
+  }
+
+  const reapplyManualSplitMask = (targetBuf) => {
+    if (!maskBuf || !targetBuf || !targetBuf.data) return;
+    const tw = targetBuf.width;
+    const th = targetBuf.height;
+    const sx = maskBuf.width / Math.max(1, tw);
+    const sy = maskBuf.height / Math.max(1, th);
+    for (let ty = 0; ty < th; ty++) {
+      const my = Math.min(maskBuf.height - 1, Math.round(ty * sy));
+      const mRow = my * maskBuf.width;
+      const tRow = ty * tw;
+      for (let tx = 0; tx < tw; tx++) {
+        const mx = Math.min(maskBuf.width - 1, Math.round(tx * sx));
+        const mi = (mRow + mx) * 4;
+        const ma = maskBuf.data[mi + 3];
+        if (ma > 32 && maskBuf.data[mi + 2] > 150 && maskBuf.data[mi] < 80 && maskBuf.data[mi + 1] < 140) {
+          const ti = (tRow + tx) * 4;
+          targetBuf.data[ti] = 255;
+          targetBuf.data[ti + 1] = 255;
+          targetBuf.data[ti + 2] = 255;
+          targetBuf.data[ti + 3] = hasTransparency ? 0 : 255;
+        }
+      }
+    }
+  };
+
+  const buildSplitBarrierForBuf = (targetBuf) => {
+    if (!maskBuf || !targetBuf || !targetBuf.data) return null;
+    const tw = targetBuf.width;
+    const th = targetBuf.height;
+    const sx = maskBuf.width / Math.max(1, tw);
+    const sy = maskBuf.height / Math.max(1, th);
+    const barrier = new Uint8Array(tw * th);
+    let count = 0;
+    for (let ty = 0; ty < th; ty++) {
+      const my = Math.min(maskBuf.height - 1, Math.round(ty * sy));
+      const mRow = my * maskBuf.width;
+      const tRow = ty * tw;
+      for (let tx = 0; tx < tw; tx++) {
+        const mx = Math.min(maskBuf.width - 1, Math.round(tx * sx));
+        const mi = (mRow + mx) * 4;
+        const ma = maskBuf.data[mi + 3];
+        if (ma > 32 && maskBuf.data[mi + 2] > 150 && maskBuf.data[mi] < 80 && maskBuf.data[mi + 1] < 140) {
+          barrier[tRow + tx] = 1;
+          count++;
+        }
+      }
+    }
+    return count > 0 ? barrier : null;
+  };
+
+  if (needsCleanOutlines) {
+    // Normalize large browser canvases to <= 1280px (matching bleedContourEngine.js maxDim)
+    // so thin printed cutlines & satellite bridges behave identically at any DPI and stay ultra-fast.
+    if (src.isCanvas && typeof document !== 'undefined' && Math.max(width, height) > 1280) {
+      const preCanvas = writeRgbaBuffer(src);
+      const scale = 1280 / Math.max(width, height);
+      const nw = Math.max(16, Math.round(width * scale));
+      const nh = Math.max(16, Math.round(height * scale));
+      const scaled = document.createElement('canvas');
+      scaled.width = nw;
+      scaled.height = nh;
+      const sctx = scaled.getContext('2d');
+      sctx.drawImage(preCanvas, 0, 0, nw, nh);
+      const scaledBuf = readRgbaBuffer(scaled);
+      if (scaledBuf) {
+        const splitBarrier = buildSplitBarrierForBuf(scaledBuf);
+        sanitizeStickerTraceBuffer(scaledBuf, { splitBarrier });
+        reapplyManualSplitMask(scaledBuf);
+        return writeRgbaBuffer(scaledBuf);
+      }
+    }
+    const splitBarrier = buildSplitBarrierForBuf(src);
+    sanitizeStickerTraceBuffer(src, { splitBarrier });
+    reapplyManualSplitMask(src);
+  }
+
+  return writeRgbaBuffer(src);
+}
+
+/**
+ * Compute polygon bounding box in mm.
+ */
+function polyBoundsMm(poly) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const x = poly[i][0];
+    const y = poly[i][1];
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  }
+  return { minX, minY, maxX, maxY, w: maxX - minX, h: maxY - minY };
+}
+
+function polyAbsAreaMm2(poly) {
+  if (!Array.isArray(poly) || poly.length < 3) return 0;
+  let s = 0;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    s += poly[j][0] * poly[i][1] - poly[i][0] * poly[j][1];
+  }
+  return Math.abs(s) * 0.5;
+}
+
+/**
+ * Standard ray-casting point-in-polygon check in mm.
+ */
+export function pointInPolygonMm(poly, x, y) {
+  if (!Array.isArray(poly) || poly.length < 3) return false;
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i][0];
+    const yi = poly[i][1];
+    const xj = poly[j][0];
+    const yj = poly[j][1];
+    const intersect = (yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+/**
+ * Direct sticker hit-test on canvas in mm coordinates.
+ * Prefers exact point-in-polygon (smallest area if nested), with padded bbox fallback.
+ */
+export function hitTestStickerAtMm(contoursMm, xMm, yMm, toleranceMm = 1.0) {
+  if (!Array.isArray(contoursMm) || contoursMm.length === 0) return null;
+  if (!Number.isFinite(xMm) || !Number.isFinite(yMm)) return null;
+
+  let bestPolyHit = null;
+  let bestBboxHit = null;
+
+  for (let idx = 0; idx < contoursMm.length; idx++) {
+    const poly = contoursMm[idx];
+    if (!Array.isArray(poly) || poly.length < 3) continue;
+    const compIdx = poly.compIdx !== undefined ? poly.compIdx : idx;
+    const b = polyBoundsMm(poly);
+
+    // Quick reject outside padded bbox
+    if (
+      xMm < b.minX - toleranceMm ||
+      xMm > b.maxX + toleranceMm ||
+      yMm < b.minY - toleranceMm ||
+      yMm > b.maxY + toleranceMm
+    ) {
+      continue;
+    }
+
+    const area = polyAbsAreaMm2(poly);
+    if (pointInPolygonMm(poly, xMm, yMm)) {
+      if (!bestPolyHit || area < bestPolyHit.area) {
+        bestPolyHit = { index: idx, compIdx, hitType: 'polygon', area };
+      }
+    } else if (
+      xMm >= b.minX - toleranceMm &&
+      xMm <= b.maxX + toleranceMm &&
+      yMm >= b.minY - toleranceMm &&
+      yMm <= b.maxY + toleranceMm
+    ) {
+      const cx = (b.minX + b.maxX) * 0.5;
+      const cy = (b.minY + b.maxY) * 0.5;
+      const dist = Math.hypot(xMm - cx, yMm - cy);
+      if (!bestBboxHit || dist < bestBboxHit.dist) {
+        bestBboxHit = { index: idx, compIdx, hitType: 'bbox', dist };
+      }
+    }
+  }
+
+  if (bestPolyHit) {
+    return { index: bestPolyHit.index, compIdx: bestPolyHit.compIdx, hitType: 'polygon' };
+  }
+  if (bestBboxHit) {
+    return { index: bestBboxHit.index, compIdx: bestBboxHit.compIdx, hitType: 'bbox' };
+  }
+  return null;
+}
+
+/**
+ * Build closed cubic Bézier path commands from a polygon with optional quadratic-fillet curves.
+ */
+function buildLineBeziersFromPoly(poly) {
+  if (!Array.isArray(poly) || poly.length < 3) return [];
+  const cmds = [{ type: 'M', to: [poly[0][0], poly[0][1]] }];
+  for (let i = 1; i < poly.length; i++) {
+    cmds.push({ type: 'L', to: [poly[i][0], poly[i][1]] });
+  }
+  cmds.push({ type: 'L', to: [poly[0][0], poly[0][1]] });
+  return cmds;
+}
+
+/**
+ * Additive corner rounding (fillet) in mm.
+ * When cornerRadiusMm <= 0, returns `poly` untouched (preserving VECTOR_ORIGINAL Bézier 100%).
+ */
+export function applyCornerRoundingMm(poly, cornerRadiusMm = 0) {
+  const r = Number(cornerRadiusMm) || 0;
+  if (!(r > 0.01) || !Array.isArray(poly) || poly.length < 3) {
+    return poly;
+  }
+
+  // Deduplicate closing vertex if duplicated
+  const pts = [];
+  for (let i = 0; i < poly.length; i++) {
+    const p = poly[i];
+    if (pts.length > 0) {
+      const prev = pts[pts.length - 1];
+      if (Math.hypot(p[0] - prev[0], p[1] - prev[1]) < 1e-4) continue;
+    }
+    pts.push([p[0], p[1]]);
+  }
+  if (pts.length > 2 && Math.hypot(pts[0][0] - pts[pts.length - 1][0], pts[0][1] - pts[pts.length - 1][1]) < 1e-4) {
+    pts.pop();
+  }
+  if (pts.length < 3) return poly;
+
+  const n = pts.length;
+  const outPts = [];
+  const beziers = [];
+  const SAMPLES = 4;
+
+  for (let i = 0; i < n; i++) {
+    const pPrev = pts[(i - 1 + n) % n];
+    const pCurr = pts[i];
+    const pNext = pts[(i + 1) % n];
+
+    const v1x = pPrev[0] - pCurr[0];
+    const v1y = pPrev[1] - pCurr[1];
+    const v2x = pNext[0] - pCurr[0];
+    const v2y = pNext[1] - pCurr[1];
+    const len1 = Math.hypot(v1x, v1y);
+    const len2 = Math.hypot(v2x, v2y);
+
+    if (len1 < 1e-4 || len2 < 1e-4) {
+      outPts.push([pCurr[0], pCurr[1]]);
+      continue;
+    }
+
+    const u1x = v1x / len1;
+    const u1y = v1y / len1;
+    const u2x = v2x / len2;
+    const u2y = v2y / len2;
+    const dot = Math.max(-1, Math.min(1, u1x * u2x + u1y * u2y));
+    const angle = Math.acos(dot);
+
+    // Nearly straight vertex (>= 172 deg) -> no fillet needed
+    if (angle > (172 * Math.PI) / 180) {
+      outPts.push([pCurr[0], pCurr[1]]);
+      if (beziers.length === 0) beziers.push({ type: 'M', to: [pCurr[0], pCurr[1]] });
+      else beziers.push({ type: 'L', to: [pCurr[0], pCurr[1]] });
+      continue;
+    }
+
+    const maxD = Math.min(len1 * 0.45, len2 * 0.45);
+    const halfAngle = angle * 0.5;
+    const tanHalf = Math.max(0.1, Math.tan(halfAngle));
+    const d = Math.min(maxD, r / tanHalf);
+
+    const startX = pCurr[0] + u1x * d;
+    const startY = pCurr[1] + u1y * d;
+    const endX = pCurr[0] + u2x * d;
+    const endY = pCurr[1] + u2y * d;
+
+    // Quadratic-to-cubic exact elevation: c1 = start + 2/3*(curr - start), c2 = end + 2/3*(curr - end)
+    const c1x = startX + (2 / 3) * (pCurr[0] - startX);
+    const c1y = startY + (2 / 3) * (pCurr[1] - startY);
+    const c2x = endX + (2 / 3) * (pCurr[0] - endX);
+    const c2y = endY + (2 / 3) * (pCurr[1] - endY);
+
+    if (beziers.length === 0) {
+      beziers.push({ type: 'M', to: [startX, startY] });
+    } else {
+      beziers.push({ type: 'L', to: [startX, startY] });
+    }
+    beziers.push({
+      type: 'C',
+      c1: [c1x, c1y],
+      c2: [c2x, c2y],
+      to: [endX, endY],
+    });
+
+    for (let s = 0; s <= SAMPLES; s++) {
+      const t = s / SAMPLES;
+      const omt = 1 - t;
+      const qx = omt * omt * startX + 2 * omt * t * pCurr[0] + t * t * endX;
+      const qy = omt * omt * startY + 2 * omt * t * pCurr[1] + t * t * endY;
+      outPts.push([qx, qy]);
+    }
+  }
+
+  if (beziers.length >= 2) {
+    const first = beziers[0].to;
+    beziers.push({ type: 'L', to: [first[0], first[1]] });
+  }
+
+  const rounded = outPts.length >= 3 ? outPts : poly.map(([x, y]) => [x, y]);
+  rounded.beziersMm = beziers.length >= 3 ? beziers : buildLineBeziersFromPoly(rounded);
+  rounded.closed = true;
+  if (poly.compIdx !== undefined) rounded.compIdx = poly.compIdx;
+  if (poly.provenance !== undefined) rounded.provenance = poly.provenance;
+  if (poly.coordinateSystem !== undefined) rounded.coordinateSystem = poly.coordinateSystem;
+  if (poly.winding !== undefined) rounded.winding = poly.winding;
+  rounded.sourceMeta = { ...(poly.sourceMeta || {}), cornerRadiusMm: r };
+  return rounded;
+}
+
+/**
+ * Andrew's monotone chain 2D convex hull (guaranteed simple, closed, non-self-intersecting).
+ */
+function convexHullMm(points) {
+  if (!Array.isArray(points) || points.length < 3) return points || [];
+  const sorted = points
+    .map(([x, y]) => [Number(x), Number(y)])
+    .sort((a, b) => (a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1]));
+
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+
+  const lower = [];
+  for (const p of sorted) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) {
+      lower.pop();
+    }
+    lower.push(p);
+  }
+  const upper = [];
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const p = sorted[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) {
+      upper.pop();
+    }
+    upper.push(p);
+  }
+  lower.pop();
+  upper.pop();
+  return lower.concat(upper);
+}
+
+/**
+ * Merge 2+ selected sticker contours into 1 combined outer contour ("Gộp với tem").
+ * `selectedIndices` matches `poly.compIdx`, array index, or any id inside `poly.mergedFrom`.
+ * Builds a smooth organic capsule-bridged contour (instead of a huge straight convex tent)
+ * and re-syncs its BLEED contour.
+ */
+export function mergeSelectedContours(contoursMm, selectedIndices = [], options = {}) {
+  if (!Array.isArray(contoursMm) || contoursMm.length < 2) return contoursMm;
+  const selSet = new Set(Array.isArray(selectedIndices) ? selectedIndices : []);
+  if (selSet.size < 2) return contoursMm;
+
+  const matchedPositions = [];
+  for (let i = 0; i < contoursMm.length; i++) {
+    const poly = contoursMm[i];
+    const cIdx = poly?.compIdx !== undefined ? poly.compIdx : i;
+    const hasSubMatch =
+      Array.isArray(poly?.mergedFrom) && poly.mergedFrom.some((subId) => selSet.has(subId));
+    if (selSet.has(cIdx) || hasSubMatch) {
+      matchedPositions.push(i);
+    }
+  }
+  if (matchedPositions.length < 2) return contoursMm;
+
+  const matchedSet = new Set(matchedPositions);
+  const firstPos = matchedPositions[0];
+  const firstPoly = contoursMm[firstPos];
+  const allPts = [];
+  const mergedCompIds = [];
+  const selectedRings = [];
+
+  for (const pos of matchedPositions) {
+    const poly = contoursMm[pos];
+    if (Array.isArray(poly?.mergedFrom) && poly.mergedFrom.length > 0) {
+      for (const id of poly.mergedFrom) {
+        if (!mergedCompIds.includes(id)) mergedCompIds.push(id);
+      }
+    } else {
+      const id = poly?.compIdx !== undefined ? poly.compIdx : pos;
+      if (!mergedCompIds.includes(id)) mergedCompIds.push(id);
+    }
+    const ring = flattenContourRingMm(poly);
+    if (ring.length >= 3) selectedRings.push(ring);
+    for (const pt of ring) {
+      allPts.push([pt[0], pt[1]]);
+    }
+  }
+
+  let mergedCut = null;
+  if (selectedRings.length >= 2) {
+    const ub = polyBoundsMm(allPts);
+    const padMm = 4.0;
+    const x0 = ub.minX - padMm;
+    const y0 = ub.minY - padMm;
+    const wMm = ub.w + padMm * 2;
+    const hMm = ub.h + padMm * 2;
+    if (wMm > 0.5 && hMm > 0.5) {
+      const scale = Math.min(8.5, Math.sqrt(380000 / Math.max(1, wMm * hMm)), 1400 / Math.max(1, wMm, hMm));
+      const gw = Math.max(16, Math.ceil(wMm * scale));
+      const gh = Math.max(16, Math.ceil(hMm * scale));
+      const mask = new Uint8Array(gw * gh);
+      for (const ring of selectedRings) {
+        rasterizeRingOntoMask(ring, mask, gw, gh, x0, y0, scale);
+      }
+
+      // Connect all selected rings via Minimum Spanning Tree of smooth rounded capsule bridges
+      const sampledRings = selectedRings.map((r) => {
+        if (r.length <= 96) return r;
+        const st = r.length / 96;
+        const out = [];
+        for (let k = 0; k < 96; k++) out.push(r[Math.floor(k * st)]);
+        return out;
+      });
+      const ringBoxes = selectedRings.map((r) => polyBoundsMm(r));
+      const inTree = new Set([0]);
+      const paintMaskDisk = (px, py, radPx) => {
+        const r2 = radPx * radPx;
+        for (let dy = -radPx; dy <= radPx; dy++) {
+          const ny = py + dy;
+          if (ny < 0 || ny >= gh) continue;
+          const row = ny * gw;
+          for (let dx = -radPx; dx <= radPx; dx++) {
+            if (dx * dx + dy * dy > r2) continue;
+            const nx = px + dx;
+            if (nx >= 0 && nx < gw) mask[row + nx] = 1;
+          }
+        }
+      };
+      const paintMaskCapsuleMm = (pA, pB, radMm) => {
+        const ax = (pA[0] - x0) * scale;
+        const ay = (pA[1] - y0) * scale;
+        const bx = (pB[0] - x0) * scale;
+        const by = (pB[1] - y0) * scale;
+        const distPx = Math.hypot(bx - ax, by - ay);
+        const steps = Math.max(1, Math.ceil(distPx * 1.5));
+        const radPx = Math.max(2, Math.round(radMm * scale));
+        for (let s = 0; s <= steps; s++) {
+          const u = s / steps;
+          paintMaskDisk(Math.round(ax + (bx - ax) * u), Math.round(ay + (by - ay) * u), radPx);
+        }
+      };
+
+      while (inTree.size < sampledRings.length) {
+        let bestD = Infinity;
+        let bestU = -1;
+        let bestV = -1;
+        let bestPair = null;
+        for (const u of inTree) {
+          const ru = sampledRings[u];
+          for (let v = 0; v < sampledRings.length; v++) {
+            if (inTree.has(v)) continue;
+            const rv = sampledRings[v];
+            for (let ia = 0; ia < ru.length; ia++) {
+              const a = ru[ia];
+              for (let ib = 0; ib < rv.length; ib++) {
+                const b = rv[ib];
+                const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+                if (d < bestD) {
+                  bestD = d;
+                  bestU = u;
+                  bestV = v;
+                  bestPair = [a, b];
+                }
+              }
+            }
+          }
+        }
+        if (bestV < 0 || !bestPair) break;
+        inTree.add(bestV);
+        const minSpanMm = Math.min(
+          ringBoxes[bestU].w,
+          ringBoxes[bestU].h,
+          ringBoxes[bestV].w,
+          ringBoxes[bestV].h
+        );
+        const bridgeRadMm = Math.max(1.8, Math.min(4.8, minSpanMm * 0.22));
+        paintMaskCapsuleMm(bestPair[0], bestPair[1], bridgeRadMm);
+
+        // Add up to 3 nearby facing boundary pairs for a smooth die-cut waist
+        const ru = sampledRings[bestU];
+        const rv = sampledRings[bestV];
+        const nearLim = bestD + Math.max(2.0, minSpanMm * 0.25);
+        const nearPairs = [];
+        for (let ia = 0; ia < ru.length; ia++) {
+          const a = ru[ia];
+          let md = Infinity;
+          let bp = null;
+          for (let ib = 0; ib < rv.length; ib++) {
+            const b = rv[ib];
+            const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+            if (d < md) {
+              md = d;
+              bp = b;
+            }
+          }
+          if (bp && md <= nearLim) nearPairs.push([a, bp]);
+        }
+        if (nearPairs.length >= 2) {
+          const stride = Math.max(1, Math.floor(nearPairs.length / 3));
+          for (let k = 0; k < nearPairs.length; k += stride) {
+            paintMaskCapsuleMm(nearPairs[k][0], nearPairs[k][1], Math.max(1.4, bridgeRadMm * 0.85));
+          }
+        }
+      }
+
+      // Gentle 1.4mm morphological close to round concave neck transitions
+      const closePx = Math.max(1.5, 1.4 * scale);
+      const outDist = computeEdtPixels(mask, gw, gh);
+      const dilated = new Uint8Array(gw * gh);
+      const invDil = new Uint8Array(gw * gh);
+      for (let p = 0; p < gw * gh; p++) {
+        const on = outDist[p] <= closePx ? 1 : 0;
+        dilated[p] = on;
+        invDil[p] = on ? 0 : 1;
+      }
+      const inDist = computeEdtPixels(invDil, gw, gh);
+      const closedMask = new Uint8Array(gw * gh);
+      for (let p = 0; p < gw * gh; p++) {
+        if (dilated[p] && inDist[p] > closePx - 0.35) closedMask[p] = 1;
+      }
+
+      const solid = keepLargestSolidComponent(closedMask, gw, gh);
+      const loopPx = solid ? traceSingleMaskLoopPx(solid, gw, gh) : null;
+      if (loopPx) {
+        const rawPtsMm = loopPx.map(([px, py]) => [x0 + (px + 0.5) / scale, y0 + (py + 0.5) / scale]);
+        const fitted = fitCornerPreservingBezier(rawPtsMm, {
+          simplifyTolMm: Number(options.simplifyMm) || 0.16,
+          cornerAngleDeg: Number(options.cornerAngleDeg) || 130,
+          smoothPasses: 2,
+        });
+        mergedCut = [...fitted.ptsMm];
+        Object.assign(mergedCut, fitted);
+      }
+    }
+  }
+
+  if (!mergedCut) {
+    const hull = convexHullMm(allPts);
+    if (hull.length < 3) return contoursMm;
+    hull.beziersMm = buildLineBeziersFromPoly(hull);
+    mergedCut = hull;
+  }
+
+  mergedCut.closed = true;
+  mergedCut.compIdx = firstPoly?.compIdx !== undefined ? firstPoly.compIdx : firstPos;
+  mergedCut.provenance = firstPoly?.provenance;
+  mergedCut.mergedFrom = mergedCompIds;
+
+  // Also merge / recompute corresponding bleed contour
+  const oldBleeds = Array.isArray(contoursMm.bleedContoursMm) ? contoursMm.bleedContoursMm : null;
+  const effBleedMm = Number(options.bleedOffsetMm) || 0;
+  let mergedBleed = null;
+  if (oldBleeds && oldBleeds.length === contoursMm.length) {
+    if (effBleedMm > 0.05) {
+      try {
+        mergedBleed = precisionBleedFromCut(mergedCut, effBleedMm, {});
+      } catch {
+        mergedBleed = null;
+      }
+      if (!mergedBleed) {
+        mergedBleed = buildPureJsPrecisionBleedFromCut(mergedCut, effBleedMm, {});
+      }
+    }
+    if (!mergedBleed) {
+      const bleedPts = [];
+      for (const pos of matchedPositions) {
+        const bPoly = oldBleeds[pos];
+        if (Array.isArray(bPoly)) {
+          for (const pt of bPoly) {
+            if (Array.isArray(pt) && pt.length >= 2) bleedPts.push([pt[0], pt[1]]);
+          }
+        }
+      }
+      if (bleedPts.length >= 3) {
+        const bHull = convexHullMm(bleedPts);
+        bHull.beziersMm = buildLineBeziersFromPoly(bHull);
+        bHull.closed = true;
+        bHull.compIdx = mergedCut.compIdx;
+        mergedBleed = bHull;
+      }
+    } else {
+      mergedBleed.compIdx = mergedCut.compIdx;
+    }
+  }
+
+  const result = [];
+  const newBleeds = [];
+  for (let i = 0; i < contoursMm.length; i++) {
+    if (i === firstPos) {
+      result.push(mergedCut);
+      if (oldBleeds) newBleeds.push(mergedBleed || mergedCut);
+    } else if (!matchedSet.has(i)) {
+      result.push(contoursMm[i]);
+      if (oldBleeds && oldBleeds[i]) newBleeds.push(oldBleeds[i]);
+    }
+  }
+
+  if (oldBleeds) result.bleedContoursMm = newBleeds;
+  if (contoursMm.bleedReport !== undefined) result.bleedReport = contoursMm.bleedReport;
+  if (contoursMm.groupingReport !== undefined) result.groupingReport = contoursMm.groupingReport;
+  if (contoursMm.provenance !== undefined) result.provenance = contoursMm.provenance;
+  if (Number(options.totalWidthMm) > 0 && Number(options.totalHeightMm) > 0) {
+    result.validation = validateContoursGeometry(
+      result,
+      oldBleeds ? newBleeds : [],
+      Number(options.totalWidthMm),
+      Number(options.totalHeightMm),
+      { targetBleedMm: effBleedMm > 0.05 ? effBleedMm : null }
+    );
+  } else if (contoursMm.validation !== undefined) {
+    result.validation = {
+      ...contoursMm.validation,
+      stickerCount: result.length,
+      closedCount: result.length,
+    };
+  }
+  return result;
+}
+
+/**
+ * Simple outward polygon expansion around centroid (fallback only when bleedContoursMm is missing).
+ */
+function expandPolyOutwardMm(poly, deltaMm) {
+  if (!Array.isArray(poly) || poly.length < 3 || !(deltaMm > 0)) return poly;
+  let cx = 0;
+  let cy = 0;
+  for (const [x, y] of poly) {
+    cx += x;
+    cy += y;
+  }
+  cx /= poly.length;
+  cy /= poly.length;
+
+  const out = poly.map(([x, y]) => {
+    const dx = x - cx;
+    const dy = y - cy;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-6) return [x, y];
+    return [x + (dx / len) * deltaMm, y + (dy / len) * deltaMm];
+  });
+  out.beziersMm = buildLineBeziersFromPoly(out);
+  out.closed = true;
+  if (poly.compIdx !== undefined) out.compIdx = poly.compIdx;
+  if (poly.provenance !== undefined) out.provenance = poly.provenance;
+  return out;
+}
+
+/**
+ * Resolve final contours according to the 4 Dieline modes:
+ *  - 'original'   : Theo hình gốc
+ *  - 'png_alpha'  : Theo biên trong suốt PNG
+ *  - 'bleed_edge' : Theo mép tràn lề (uses bleedContoursMm[i] as active CUT)
+ *  - 'none'       : Không vẽ đường cắt (suppresses CUT output cleanly)
+ */
+export function resolveDielineModeContours(contoursMm, dielineMode = DIELINE_MODES.ORIGINAL, bleedOffsetMm = 0) {
+  const mode = dielineMode || DIELINE_MODES.ORIGINAL;
+  if (!Array.isArray(contoursMm)) return [];
+
+  if (mode === DIELINE_MODES.NONE) {
+    const empty = [];
+    empty.bleedContoursMm = Array.isArray(contoursMm.bleedContoursMm) ? contoursMm.bleedContoursMm : [];
+    empty.dielineMode = DIELINE_MODES.NONE;
+    empty.dielineSuppressed = true;
+    empty.provenance = contoursMm.provenance;
+    empty.validation = contoursMm.validation;
+    return empty;
+  }
+
+  if (mode === DIELINE_MODES.BLEED_EDGE) {
+    const bleeds = Array.isArray(contoursMm.bleedContoursMm) ? contoursMm.bleedContoursMm : [];
+    const effDelta = Math.max(0.5, Number(bleedOffsetMm) || 0);
+    const out = contoursMm.map((poly, idx) => {
+      const bPoly = bleeds[idx];
+      if (Array.isArray(bPoly) && bPoly.length >= 3 && !bPoly.invalid) {
+        const cloned = bPoly.map(([x, y]) => [x, y]);
+        cloned.beziersMm = Array.isArray(bPoly.beziersMm) ? bPoly.beziersMm : buildLineBeziersFromPoly(cloned);
+        cloned.closed = true;
+        cloned.compIdx = poly.compIdx !== undefined ? poly.compIdx : idx;
+        cloned.provenance = poly.provenance;
+        cloned.sourceMeta = { ...(poly.sourceMeta || {}), promotedFromBleed: true };
+        return cloned;
+      }
+      return expandPolyOutwardMm(poly, effDelta);
+    });
+    out.bleedContoursMm = bleeds;
+    out.dielineMode = DIELINE_MODES.BLEED_EDGE;
+    out.dielineSuppressed = false;
+    out.provenance = contoursMm.provenance;
+    out.validation = contoursMm.validation;
+    return out;
+  }
+
+  // 'original' or 'png_alpha': preserve exact array & Bézier references
+  contoursMm.dielineMode = mode;
+  contoursMm.dielineSuppressed = false;
+  return contoursMm;
+}
+
+/**
+ * Filter contours by export/handoff scope:
+ *  - selectionScope === 'selected' with selectedIndices.length > 0 -> only selected stickers
+ *  - selectionScope === 'all' -> all stickers on page
+ */
+export function filterContoursByScope(contoursMm, { selectionScope = 'all', selectedIndices = [] } = {}) {
+  if (!Array.isArray(contoursMm) || contoursMm.length === 0) return contoursMm || [];
+  if (selectionScope !== 'selected' || !Array.isArray(selectedIndices) || selectedIndices.length === 0) {
+    return contoursMm;
+  }
+  const selSet = new Set(selectedIndices);
+  const oldBleeds = Array.isArray(contoursMm.bleedContoursMm) ? contoursMm.bleedContoursMm : [];
+  const filtered = [];
+  const filteredBleeds = [];
+
+  for (let i = 0; i < contoursMm.length; i++) {
+    const poly = contoursMm[i];
+    const cIdx = poly?.compIdx !== undefined ? poly.compIdx : i;
+    if (selSet.has(cIdx)) {
+      filtered.push(poly);
+      if (oldBleeds[i]) filteredBleeds.push(oldBleeds[i]);
+    }
+  }
+
+  filtered.bleedContoursMm = filteredBleeds;
+  filtered.provenance = contoursMm.provenance;
+  filtered.dielineMode = contoursMm.dielineMode;
+  filtered.dielineSuppressed = contoursMm.dielineSuppressed;
+  if (contoursMm.validation) {
+    filtered.validation = {
+      ...contoursMm.validation,
+      stickerCount: filtered.length,
+      closedCount: filtered.length,
+    };
+  }
+  return filtered;
+}
+
+const PT_TO_MM_HELPER = 25.4 / 72;
+
+/**
+ * Inspect a PDF page's MediaBox, CropBox, TrimBox, and BleedBox (in top-down mm
+ * relative to the rendered viewport CropBox/MediaBox).
+ * Used for Vietnamese prepress "PDF đã có biên (tràn lề 2–3 mm)" workflow:
+ * detects explicit TrimBox < CropBox/MediaBox so CUT follows TrimBox and
+ * existing bleed artwork is preserved without double-bleeding.
+ */
+export async function extractPdfTrimBleedBoxesMm(pdfBytes, pageNumber = 1) {
+  try {
+    const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+    const count = doc.getPageCount();
+    if (count === 0) return null;
+    const idx = Math.max(0, Math.min(count - 1, (Number(pageNumber) || 1) - 1));
+    const page = doc.getPage(idx);
+
+    const mb = page.getMediaBox();
+    const cb = page.getCropBox() || mb;
+    const hasTrimEntry = Boolean(page.node.get(PDFName.of('TrimBox')));
+    const hasBleedEntry = Boolean(page.node.get(PDFName.of('BleedBox')));
+    const tb = hasTrimEntry ? page.getTrimBox() : null;
+    const bb = hasBleedEntry ? page.getBleedBox() : null;
+
+    // Viewport origin is cb (CropBox, or MediaBox if no CropBox)
+    const vpX = cb.x;
+    const vpY = cb.y;
+    const vpW = cb.width;
+    const vpH = cb.height;
+
+    const toTopDownMm = (box) => ({
+      x: (box.x - vpX) * PT_TO_MM_HELPER,
+      y: (vpY + vpH - (box.y + box.height)) * PT_TO_MM_HELPER,
+      w: box.width * PT_TO_MM_HELPER,
+      h: box.height * PT_TO_MM_HELPER,
+    });
+
+    const viewportMm = { x: 0, y: 0, w: vpW * PT_TO_MM_HELPER, h: vpH * PT_TO_MM_HELPER };
+    if (!tb) {
+      return {
+        pageNumber: idx + 1,
+        hasExplicitTrimBox: false,
+        hasExplicitBleedBox: Boolean(bb),
+        hasExistingBleed: false,
+        viewportMm,
+        trimRectMm: viewportMm,
+        bleedRectMm: bb ? toTopDownMm(bb) : viewportMm,
+        existingBleedMm: { left: 0, right: 0, top: 0, bottom: 0, min: 0, max: 0 },
+      };
+    }
+
+    const trimRectMm = toTopDownMm(tb);
+    const bleedRectMm = bb ? toTopDownMm(bb) : viewportMm;
+
+    const insetLeft = Math.max(0, trimRectMm.x);
+    const insetTop = Math.max(0, trimRectMm.y);
+    const insetRight = Math.max(0, viewportMm.w - (trimRectMm.x + trimRectMm.w));
+    const insetBottom = Math.max(0, viewportMm.h - (trimRectMm.y + trimRectMm.h));
+
+    const bLeft = Math.max(0, trimRectMm.x - bleedRectMm.x);
+    const bTop = Math.max(0, trimRectMm.y - bleedRectMm.y);
+    const bRight = Math.max(0, bleedRectMm.x + bleedRectMm.w - (trimRectMm.x + trimRectMm.w));
+    const bBottom = Math.max(0, bleedRectMm.y + bleedRectMm.h - (trimRectMm.y + trimRectMm.h));
+
+    const sidesInsetCount = [insetLeft, insetRight, insetTop, insetBottom].filter((v) => v >= 0.3).length;
+    const hasExplicitTrimBox =
+      sidesInsetCount >= 2 && trimRectMm.w >= 5 && trimRectMm.h >= 5;
+
+    const effLeft = hasBleedEntry ? bLeft : insetLeft;
+    const effRight = hasBleedEntry ? bRight : insetRight;
+    const effTop = hasBleedEntry ? bTop : insetTop;
+    const effBottom = hasBleedEntry ? bBottom : insetBottom;
+    const minBleed = Math.min(effLeft, effRight, effTop, effBottom);
+    const maxBleed = Math.max(effLeft, effRight, effTop, effBottom);
+
+    return {
+      pageNumber: idx + 1,
+      hasExplicitTrimBox,
+      hasExplicitBleedBox: hasBleedEntry,
+      hasExistingBleed: hasExplicitTrimBox && minBleed >= 0.5,
+      viewportMm,
+      trimRectMm,
+      bleedRectMm,
+      existingBleedMm: {
+        left: +effLeft.toFixed(3),
+        right: +effRight.toFixed(3),
+        top: +effTop.toFixed(3),
+        bottom: +effBottom.toFixed(3),
+        min: +minBleed.toFixed(3),
+        max: +maxBleed.toFixed(3),
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Build a clean 4-corner closed vector contour from a PDF's explicit TrimBox
+ * and attach its BleedBox boundary so prepress PDFs with built-in bleed keep
+ * their original bleed artwork intact.
+ */
+export function buildContourFromTrimBoxMm(trimBleedInfo, { offsetMm = 0, extraBleedMm = 0 } = {}) {
+  if (!trimBleedInfo?.trimRectMm) return [];
+  const off = Number(offsetMm) || 0;
+  const tr = trimBleedInfo.trimRectMm;
+  const x0 = tr.x - off;
+  const y0 = tr.y - off;
+  const x1 = tr.x + tr.w + off;
+  const y1 = tr.y + tr.h + off;
 
             const br = trimBleedInfo.bleedRectMm;
             let bleedPoly;
@@ -2007,11 +1984,48 @@ export function sanitizeStickerTraceBuffer(src, { bgTolerance = 26, splitBarrier
               productionReady: true,
               stickerCount: 1,
               closedCount: 1,
+              bleedPathCount: 1,
+              selfIntersections: 0,
+              bleedSelfIntersections: 0,
+              collisions: [],
+              bleedCollisions: [],
+              cutIssues: [],
+              bleedIssues: [],
+              offsetToleranceIssues: [],
+              bleedDiagnostics: [],
               errors: [],
               warnings: [],
             };
             return contours;
           }
+
+  const cutPoly = makeRectPoly(x0, y0, x1, y1);
+  const contours = [cutPoly];
+
+  const br = trimBleedInfo.bleedRectMm;
+  let bleedPoly;
+  if (trimBleedInfo.hasExistingBleed && br) {
+    bleedPoly = makeRectPoly(br.x, br.y, br.x + br.w, br.y + br.h);
+  } else {
+    const bOff = Math.max(0, Number(extraBleedMm) || 0);
+    bleedPoly = makeRectPoly(x0 - bOff, y0 - bOff, x1 + bOff, y1 + bOff);
+  }
+  contours.bleedContoursMm = [bleedPoly];
+  contours.provenance = 'VECTOR_ORIGINAL';
+  contours.fromPdfTrimBox = true;
+  contours.hasExistingBleed = Boolean(trimBleedInfo.hasExistingBleed);
+  contours.validation = {
+    valid: true,
+    geometryValid: true,
+    offsetWithinTolerance: true,
+    productionReady: true,
+    stickerCount: 1,
+    closedCount: 1,
+    errors: [],
+    warnings: [],
+  };
+  return contours;
+}
 
 /**
  * Flatten a CUT/BLEED contour (sampling cubic Béziers if present) into a dense closed 2D point ring in mm.

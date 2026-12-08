@@ -537,6 +537,8 @@ test('UFI-06: Single-label Xén vuông góc (54x43mm PAGE_RECT_TRIM -> 1 clean r
   );
   assert.equal(rectContours.length, 1);
   assert.equal(rectContours.bleedContoursMm.length, 1);
+  assert.deepEqual(rectContours.validation.collisions, []);
+  assert.equal(rectContours.validation.selfIntersections, 0);
   const vRect = validateContoursGeometry(rectContours, rectContours.bleedContoursMm, 54, 43, { targetBleedMm: 1.5 });
   assert.equal(vRect.collisions.length, 0);
   assert.equal(vRect.errors.length, 0);
