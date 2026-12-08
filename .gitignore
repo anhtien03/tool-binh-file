@@ -20,5 +20,6 @@ tool-binh-file/bootstrap/cache/*
 .vscode/
 *.pdf
 .codegraph/
+research/
 /*.mjs
 /*.js

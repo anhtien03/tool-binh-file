@@ -110,7 +110,9 @@ export default function BleedAndContourStudio({
   const brushUndoStackRef = useRef([]);
   const brushStrokeRef = useRef({ active: false, lastX: 0, lastY: 0 });
   const isBrushToolActive =
-    manualEditTool === MANUAL_EDIT_TOOLS.ERASE_SHADOW || manualEditTool === MANUAL_EDIT_TOOLS.KEEP_REGION;
+    manualEditTool === MANUAL_EDIT_TOOLS.ERASE_SHADOW ||
+    manualEditTool === MANUAL_EDIT_TOOLS.KEEP_REGION ||
+    manualEditTool === MANUAL_EDIT_TOOLS.SPLIT_STICKER;
   const [cornerAngleDeg, setCornerAngleDeg] = useState(130); // Preserve sharp corners <= 130°
   const [smoothLevel, setSmoothLevel] = useState(1);
   const [simplifyMm, setSimplifyMm] = useState(0.18); // ~0.45px equivalent
@@ -1338,8 +1340,15 @@ export default function BleedAndContourStudio({
     const mx = normX * maskCanvas.width;
     const my = normY * maskCanvas.height;
     const pxPerMm = maskCanvas.width / Math.max(1, sizeMm.w);
-    const radiusPx = Math.max(2, brushRadiusMm * pxPerMm);
-    const color = manualEditTool === MANUAL_EDIT_TOOLS.ERASE_SHADOW ? '#ef4444' : '#22c55e';
+    const effectiveRadiusMm =
+      manualEditTool === MANUAL_EDIT_TOOLS.SPLIT_STICKER ? Math.min(brushRadiusMm, 2.0) : brushRadiusMm;
+    const radiusPx = Math.max(1.5, effectiveRadiusMm * pxPerMm);
+    const color =
+      manualEditTool === MANUAL_EDIT_TOOLS.ERASE_SHADOW
+        ? '#ef4444'
+        : manualEditTool === MANUAL_EDIT_TOOLS.SPLIT_STICKER
+          ? '#2563eb'
+          : '#22c55e';
 
     const mCtx = maskCanvas.getContext('2d', { willReadFrequently: true });
     mCtx.save();
@@ -1365,7 +1374,7 @@ export default function BleedAndContourStudio({
     if (pCtx) {
       const px = normX * prevCanvas.width;
       const py = normY * prevCanvas.height;
-      const prevRadius = Math.max(2, brushRadiusMm * (prevCanvas.width / Math.max(1, sizeMm.w)));
+      const prevRadius = Math.max(1.5, effectiveRadiusMm * (prevCanvas.width / Math.max(1, sizeMm.w)));
       pCtx.save();
       pCtx.globalAlpha = 0.35;
       pCtx.fillStyle = color;
@@ -2421,11 +2430,12 @@ export default function BleedAndContourStudio({
                 )}
               </div>
 
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-2 gap-1.5">
                 {[
                   { id: MANUAL_EDIT_TOOLS.ERASE_SHADOW, label: 'Xóa bóng' },
                   { id: MANUAL_EDIT_TOOLS.KEEP_REGION, label: 'Giữ lại' },
                   { id: MANUAL_EDIT_TOOLS.MERGE_STICKER, label: 'Gộp với tem' },
+                  { id: MANUAL_EDIT_TOOLS.SPLIT_STICKER, label: '✂️ Tách tem' },
                 ].map((tool) => {
                   const active = manualEditTool === tool.id;
                   return (
@@ -2434,7 +2444,9 @@ export default function BleedAndContourStudio({
                       type="button"
                       onClick={() => setManualEditTool(active ? MANUAL_EDIT_TOOLS.NONE : tool.id)}
                       className={`py-1.5 px-1.5 rounded-lg border text-[11px] font-bold transition-all cursor-pointer ${active
-                        ? 'bg-purple-50 border-purple-500 text-purple-700 shadow-2xs'
+                        ? tool.id === MANUAL_EDIT_TOOLS.SPLIT_STICKER
+                          ? 'bg-blue-50 border-blue-500 text-blue-700 shadow-2xs'
+                          : 'bg-purple-50 border-purple-500 text-purple-700 shadow-2xs'
                         : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
                         }`}
                     >
@@ -2450,9 +2462,13 @@ export default function BleedAndContourStudio({
                     <span className="font-semibold text-purple-800">
                       {manualEditTool === MANUAL_EDIT_TOOLS.ERASE_SHADOW
                         ? '🖌️ Quét đỏ lên vùng bóng cần loại bỏ'
-                        : '🖌️ Quét xanh lên vùng chi tiết cần giữ lại'}
+                        : manualEditTool === MANUAL_EDIT_TOOLS.SPLIT_STICKER
+                          ? '✂️ Kéo nét xanh dương cắt ngang chỗ 2 tem dính nhau'
+                          : '🖌️ Quét xanh lên vùng chi tiết cần giữ lại'}
                     </span>
-                    <span className="font-mono font-bold text-purple-700">{brushRadiusMm} mm</span>
+                    <span className="font-mono font-bold text-purple-700">
+                      {manualEditTool === MANUAL_EDIT_TOOLS.SPLIT_STICKER ? Math.min(brushRadiusMm, 2.0) : brushRadiusMm} mm
+                    </span>
                   </div>
                   <input
                     type="range"

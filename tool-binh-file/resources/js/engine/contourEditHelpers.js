@@ -33,6 +33,7 @@ export const MANUAL_EDIT_TOOLS = Object.freeze({
   ERASE_SHADOW: 'erase_shadow',
   KEEP_REGION: 'keep_region',
   MERGE_STICKER: 'merge_sticker',
+  SPLIT_STICKER: 'split_sticker',
 });
 
 /**
@@ -97,21 +98,97 @@ function writeRgbaBuffer(buf, createCanvasFn) {
   return { width: buf.width, height: buf.height, data: buf.data };
 }
 
+function computeChebyshevDist(mask, w, h) {
+  const n = w * h;
+  const dist = new Uint16Array(n);
+  for (let p = 0; p < n; p++) dist[p] = mask[p] ? 60000 : 0;
+  for (let x = 0; x < w; x++) {
+    if (dist[x]) dist[x] = 1;
+    if (dist[(h - 1) * w + x]) dist[(h - 1) * w + x] = 1;
+  }
+  for (let y = 0; y < h; y++) {
+    if (dist[y * w]) dist[y * w] = 1;
+    if (dist[y * w + w - 1]) dist[y * w + w - 1] = 1;
+  }
+  for (let y = 1; y < h - 1; y++) {
+    const row = y * w;
+    for (let x = 1; x < w - 1; x++) {
+      const p = row + x;
+      if (!dist[p]) continue;
+      const m = Math.min(dist[p - 1], dist[p - w], dist[p - w - 1], dist[p - w + 1]) + 1;
+      if (m < dist[p]) dist[p] = m;
+    }
+  }
+  for (let y = h - 2; y >= 1; y--) {
+    const row = y * w;
+    for (let x = w - 2; x >= 1; x--) {
+      const p = row + x;
+      if (!dist[p]) continue;
+      const m = Math.min(dist[p + 1], dist[p + w], dist[p + w - 1], dist[p + w + 1]) + 1;
+      if (m < dist[p]) dist[p] = m;
+    }
+  }
+  return dist;
+}
+
+function floodFillExteriorBg(mask, w, h) {
+  const n = w * h;
+  const ext = new Uint8Array(n);
+  const q = new Int32Array(n);
+  let head = 0;
+  let tail = 0;
+  const seed = (x, y) => {
+    const p = y * w + x;
+    if (!mask[p] && !ext[p]) {
+      ext[p] = 1;
+      q[tail++] = p;
+    }
+  };
+  for (let x = 0; x < w; x++) {
+    seed(x, 0);
+    seed(x, h - 1);
+  }
+  for (let y = 0; y < h; y++) {
+    seed(0, y);
+    seed(w - 1, y);
+  }
+  while (head < tail) {
+    const p = q[head++];
+    const x = p % w;
+    const y = (p - x) / w;
+    if (x > 0 && !mask[p - 1] && !ext[p - 1]) { ext[p - 1] = 1; q[tail++] = p - 1; }
+    if (x + 1 < w && !mask[p + 1] && !ext[p + 1]) { ext[p + 1] = 1; q[tail++] = p + 1; }
+    if (y > 0 && !mask[p - w] && !ext[p - w]) { ext[p - w] = 1; q[tail++] = p - w; }
+    if (y + 1 < h && !mask[p + w] && !ext[p + w]) { ext[p + w] = 1; q[tail++] = p + w; }
+  }
+  return ext;
+}
+
 /**
- * Clean broken thin printed gray die-line wires (1-3px neutral gray outlines on white backgrounds),
- * micro JPEG dust specks, and cleanly bridge detached satellite details (floating stars, hearts,
- * speech bubbles, sparks) to their parent sticker on the invisible tracing copy ONLY.
+ * Option 2 Sticker Separator & Trace Sanitizer (invisible tracing copy ONLY — original artwork untouched):
+ *  Stage 1 (Pre-Fill Hairline Wire Stripper): Strips 1-2px neutral printed cutline wires that float in white
+ *    margins BEFORE fillInteriorHoles(), cleanly ungluing closed touching sticker borders without eroding
+ *    pure black text or solid cartoon outlines (Safety Guard 1).
+ *  Stage 2 (Bottleneck / Neck-Bridge Watershed Splitter): Splits two large solid stickers touching through
+ *    a very narrow corner/shadow bridge while preserving natural single-sticker shapes like lollipops (Safety Guard 2).
+ *  Stage 3 (Post-Fill Trash Removal & Satellite Bridging): Erases leftover broken gray wire arcs/dust and
+ *    smoothly bridges close detached satellites (stars, hearts, speech bubbles) to their parent sticker (Safety Guard 3).
  *
- * Original renderedCanvas artwork is NEVER mutated.
- * Returns { width, height, data, stats: { trashRemoved, mainCount, satellitesMerged } }.
+ * Returns { width, height, data, stats: { preFillWiresStripped, bottlenecksSplit, trashRemoved, mainCount, satellitesMerged } }.
  */
 export function sanitizeStickerTraceBuffer(src, { bgTolerance = 26 } = {}) {
   if (!src || !src.data || src.width < 16 || src.height < 16) {
-    return { width: src?.width || 0, height: src?.height || 0, data: src?.data, stats: { trashRemoved: 0, mainCount: 0, satellitesMerged: 0 } };
+    return {
+      width: src?.width || 0,
+      height: src?.height || 0,
+      data: src?.data,
+      stats: { preFillWiresStripped: 0, bottlenecksSplit: 0, trashRemoved: 0, mainCount: 0, satellitesMerged: 0 },
+    };
   }
 
   const { width: w, height: h, data } = src;
   const n = w * h;
+  const resScale = Math.max(w, h) / 1000;
 
   // Detect whether image has meaningful transparency
   let transparentSamples = 0;
@@ -143,80 +220,343 @@ export function sanitizeStickerTraceBuffer(src, { bgTolerance = 26 } = {}) {
     bgB = top[2];
   }
   const bgLum = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
+  const canStripGrayWires = !useAlpha && bgLum >= 220;
 
-  // 1. Build foreground mask matching bleedContourEngine.js
+  // 1. Build raw foreground mask matching bleedContourEngine.js
   const fg = new Uint8Array(n);
   const tolSum = bgTolerance * 2;
+  let coloredPx = 0;
   for (let p = 0; p < n; p++) {
     const i = p * 4;
     if (data[i + 3] < 28) continue;
     if (useAlpha) {
       fg[p] = 1;
+      if (Math.max(data[i], data[i + 1], data[i + 2]) - Math.min(data[i], data[i + 1], data[i + 2]) >= 30) coloredPx++;
     } else {
-      const d = Math.abs(data[i] - bgR) + Math.abs(data[i + 1] - bgG) + Math.abs(data[i + 2] - bgB);
-      if (d > tolSum) fg[p] = 1;
+      const r = data[i], g = data[i + 1], b = data[i + 2];
+      const d = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB);
+      if (d > tolSum) {
+        fg[p] = 1;
+        if (Math.max(r, g, b) - Math.min(r, g, b) >= 30) coloredPx++;
+      }
+    }
+  }
+
+  // Stage 1: Pre-Fill Outer Hairline Die-Line Stripping (Safety Guard 1 protects monochrome thin text/logos)
+  let preFillWiresStripped = 0;
+  if (canStripGrayWires) {
+    const distRaw = computeChebyshevDist(fg, w, h);
+    const thickThresh = Math.max(4, Math.ceil(resScale * 4));
+    let thickCorePx = 0;
+    for (let p = 0; p < n; p++) {
+      if (distRaw[p] >= thickThresh) thickCorePx++;
+    }
+    const hasSolidStickerBodies = thickCorePx >= n * 0.015 || coloredPx >= n * 0.015;
+
+    if (hasSolidStickerBodies) {
+      const wireMaxD = Math.max(2, Math.min(4, Math.round(resScale * 1.9)));
+      const isThinNeutral = new Uint8Array(n);
+      for (let p = 0; p < n; p++) {
+        if (!fg[p] || distRaw[p] >= wireMaxD) continue;
+        const i = p * 4;
+        const r = data[i], g = data[i + 1], b = data[i + 2];
+        if (Math.max(r, g, b) - Math.min(r, g, b) < 35) {
+          isThinNeutral[p] = 1;
+        }
+      }
+
+      const extRaw = floodFillExteriorBg(fg, w, h);
+      const wireCandidate = new Uint8Array(n);
+      const checkRad = Math.max(2, Math.min(3, Math.ceil(resScale * 1.8)));
+      for (let y = 1; y < h - 1; y++) {
+        const row = y * w;
+        for (let x = 1; x < w - 1; x++) {
+          const p = row + x;
+          if (!isThinNeutral[p]) continue;
+          let nearSolidOrColor = false;
+          for (let dy = -checkRad; dy <= checkRad && !nearSolidOrColor; dy++) {
+            const ny = y + dy;
+            if (ny < 0 || ny >= h) continue;
+            const nrow = ny * w;
+            for (let dx = -checkRad; dx <= checkRad; dx++) {
+              const nx = x + dx;
+              if (nx < 0 || nx >= w) continue;
+              const np = nrow + nx;
+              if (!fg[np]) continue;
+              if (distRaw[np] >= wireMaxD + 1) {
+                nearSolidOrColor = true;
+                break;
+              }
+              const ni = np * 4;
+              if (Math.max(data[ni], data[ni + 1], data[ni + 2]) - Math.min(data[ni], data[ni + 1], data[ni + 2]) >= 38) {
+                nearSolidOrColor = true;
+                break;
+              }
+            }
+          }
+          if (!nearSolidOrColor) {
+            wireCandidate[p] = 1;
+          }
+        }
+      }
+
+      const wVis = new Uint8Array(n);
+      const wStack = [];
+      for (let y = 1; y < h - 1; y++) {
+        for (let x = 1; x < w - 1; x++) {
+          const p0 = y * w + x;
+          if (!wireCandidate[p0] || wVis[p0]) continue;
+          wVis[p0] = 1;
+          wStack.length = 0;
+          wStack.push(p0);
+          const wPixels = [];
+          let touchesExt = false;
+          while (wStack.length > 0) {
+            const p = wStack.pop();
+            wPixels.push(p);
+            const cx = p % w;
+            const cy = (p - cx) / w;
+            for (let dy = -1; dy <= 1; dy++) {
+              const ny = cy + dy;
+              if (ny < 0 || ny >= h) continue;
+              const nrow = ny * w;
+              for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                const nx = cx + dx;
+                if (nx < 0 || nx >= w) continue;
+                const np = nrow + nx;
+                if (extRaw[np]) touchesExt = true;
+                if (wireCandidate[np] && !wVis[np]) {
+                  wVis[np] = 1;
+                  wStack.push(np);
+                }
+              }
+            }
+          }
+          if (touchesExt && wPixels.length >= 12) {
+            preFillWiresStripped++;
+            const hRad = Math.max(1, Math.min(2, Math.ceil(resScale)));
+            for (let k = 0; k < wPixels.length; k++) {
+              const p = wPixels[k];
+              fg[p] = 0;
+              const i = p * 4;
+              data[i] = bgR;
+              data[i + 1] = bgG;
+              data[i + 2] = bgB;
+              data[i + 3] = 255;
+              const cx = p % w;
+              const cy = (p - cx) / w;
+              for (let dy = -hRad; dy <= hRad; dy++) {
+                const ny = cy + dy;
+                if (ny < 0 || ny >= h) continue;
+                const nrow = ny * w;
+                for (let dx = -hRad; dx <= hRad; dx++) {
+                  const nx = cx + dx;
+                  if (nx < 0 || nx >= w) continue;
+                  const np = nrow + nx;
+                  if (!isThinNeutral[np] && fg[np]) continue;
+                  const ni = np * 4;
+                  const nr = data[ni], ng = data[ni + 1], nb = data[ni + 2];
+                  if (Math.max(nr, ng, nb) - Math.min(nr, ng, nb) <= 28 && 0.299 * nr + 0.587 * ng + 0.114 * nb >= 145) {
+                    fg[np] = 0;
+                    data[ni] = bgR;
+                    data[ni + 1] = bgG;
+                    data[ni + 2] = bgB;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 
   // 2. Fill internal holes (4-connected exterior flood fill) so white faces/bellies stay solid
-  const ext = new Uint8Array(n);
-  const q = new Int32Array(n);
-  let head = 0;
-  let tail = 0;
-  const seed = (x, y) => {
-    const p = y * w + x;
-    if (!fg[p] && !ext[p]) {
-      ext[p] = 1;
-      q[tail++] = p;
-    }
-  };
-  for (let x = 0; x < w; x++) {
-    seed(x, 0);
-    seed(x, h - 1);
-  }
-  for (let y = 0; y < h; y++) {
-    seed(0, y);
-    seed(w - 1, y);
-  }
-  while (head < tail) {
-    const p = q[head++];
-    const x = p % w;
-    const y = (p - x) / w;
-    if (x > 0 && !fg[p - 1] && !ext[p - 1]) { ext[p - 1] = 1; q[tail++] = p - 1; }
-    if (x + 1 < w && !fg[p + 1] && !ext[p + 1]) { ext[p + 1] = 1; q[tail++] = p + 1; }
-    if (y > 0 && !fg[p - w] && !ext[p - w]) { ext[p - w] = 1; q[tail++] = p - w; }
-    if (y + 1 < h && !fg[p + w] && !ext[p + w]) { ext[p + w] = 1; q[tail++] = p + w; }
-  }
+  const ext = floodFillExteriorBg(fg, w, h);
   const filled = new Uint8Array(n);
   for (let p = 0; p < n; p++) filled[p] = ext[p] ? 0 : 1;
 
-  // 3. 2-pass Chebyshev distance to background (measures true stroke thickness of each component)
-  const dist = new Uint16Array(n);
-  for (let p = 0; p < n; p++) dist[p] = filled[p] ? 60000 : 0;
-  for (let x = 0; x < w; x++) {
-    if (dist[x]) dist[x] = 1;
-    if (dist[(h - 1) * w + x]) dist[(h - 1) * w + x] = 1;
-  }
-  for (let y = 0; y < h; y++) {
-    if (dist[y * w]) dist[y * w] = 1;
-    if (dist[y * w + w - 1]) dist[y * w + w - 1] = 1;
-  }
-  for (let y = 1; y < h - 1; y++) {
-    const row = y * w;
-    for (let x = 1; x < w - 1; x++) {
-      const p = row + x;
-      if (!dist[p]) continue;
-      const m = Math.min(dist[p - 1], dist[p - w], dist[p - w - 1], dist[p - w + 1]) + 1;
-      if (m < dist[p]) dist[p] = m;
+  // 3. 2-pass Chebyshev distance to background on filled blobs
+  let dist = computeChebyshevDist(filled, w, h);
+
+  // Stage 2: Bottleneck / Narrow-Bridge Watershed Splitter (Safety Guard 2 protects natural single shapes like lollipops)
+  let bottlenecksSplit = 0;
+  {
+    const vis2 = new Uint8Array(n);
+    const st2 = [];
+    const blobList = [];
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const p0 = y * w + x;
+        if (!filled[p0] || vis2[p0]) continue;
+        vis2[p0] = 1;
+        st2.length = 0;
+        st2.push(p0);
+        const pixels = [];
+        let maxT = 0;
+        while (st2.length > 0) {
+          const p = st2.pop();
+          pixels.push(p);
+          if (dist[p] > maxT) maxT = dist[p];
+          const cx = p % w;
+          const cy = (p - cx) / w;
+          for (let dy = -1; dy <= 1; dy++) {
+            const ny = cy + dy;
+            if (ny < 0 || ny >= h) continue;
+            const nrow = ny * w;
+            for (let dx = -1; dx <= 1; dx++) {
+              if (!dx && !dy) continue;
+              const nx = cx + dx;
+              if (nx < 0 || nx >= w) continue;
+              const np = nrow + nx;
+              if (filled[np] && !vis2[np]) {
+                vis2[np] = 1;
+                st2.push(np);
+              }
+            }
+          }
+        }
+        if (pixels.length >= 2000 && maxT >= Math.max(18, Math.round(18 * resScale))) {
+          blobList.push({ pixels, maxT });
+        }
+      }
     }
-  }
-  for (let y = h - 2; y >= 1; y--) {
-    const row = y * w;
-    for (let x = w - 2; x >= 1; x--) {
-      const p = row + x;
-      if (!dist[p]) continue;
-      const m = Math.min(dist[p + 1], dist[p + w], dist[p + w - 1], dist[p + w + 1]) + 1;
-      if (m < dist[p]) dist[p] = m;
+
+    for (const blob of blobList) {
+      const neckCutR = Math.max(4, Math.min(9, Math.round(blob.maxT * 0.09)));
+      const inBlob = new Uint8Array(n);
+      for (let k = 0; k < blob.pixels.length; k++) inBlob[blob.pixels[k]] = 1;
+
+      const coreVis = new Uint8Array(n);
+      const coreStack = [];
+      const bigCores = [];
+      for (let k = 0; k < blob.pixels.length; k++) {
+        const p0 = blob.pixels[k];
+        if (dist[p0] <= neckCutR || coreVis[p0]) continue;
+        coreVis[p0] = 1;
+        coreStack.length = 0;
+        coreStack.push(p0);
+        const cPixels = [];
+        let cMaxT = 0;
+        while (coreStack.length > 0) {
+          const p = coreStack.pop();
+          cPixels.push(p);
+          if (dist[p] > cMaxT) cMaxT = dist[p];
+          const cx = p % w;
+          const cy = (p - cx) / w;
+          for (let dy = -1; dy <= 1; dy++) {
+            const ny = cy + dy;
+            if (ny < 0 || ny >= h) continue;
+            const nrow = ny * w;
+            for (let dx = -1; dx <= 1; dx++) {
+              if (!dx && !dy) continue;
+              const nx = cx + dx;
+              if (nx < 0 || nx >= w) continue;
+              const np = nrow + nx;
+              if (inBlob[np] && dist[np] > neckCutR && !coreVis[np]) {
+                coreVis[np] = 1;
+                coreStack.push(np);
+              }
+            }
+          }
+        }
+        if (cPixels.length >= blob.pixels.length * 0.14 && cMaxT >= blob.maxT * 0.48) {
+          bigCores.push(cPixels);
+        }
+      }
+
+      if (bigCores.length >= 2) {
+        const label = new Int16Array(n);
+        const bfsQ = new Int32Array(blob.pixels.length + 16);
+        let qh = 0;
+        let qt = 0;
+        for (let ci = 0; ci < bigCores.length; ci++) {
+          const id = ci + 1;
+          const arr = bigCores[ci];
+          for (let k = 0; k < arr.length; k++) {
+            const p = arr[k];
+            label[p] = id;
+            bfsQ[qt++] = p;
+          }
+        }
+        while (qh < qt) {
+          const p = bfsQ[qh++];
+          const curLab = label[p];
+          const cx = p % w;
+          const cy = (p - cx) / w;
+          for (let dy = -1; dy <= 1; dy++) {
+            const ny = cy + dy;
+            if (ny < 0 || ny >= h) continue;
+            const nrow = ny * w;
+            for (let dx = -1; dx <= 1; dx++) {
+              if (!dx && !dy) continue;
+              const nx = cx + dx;
+              if (nx < 0 || nx >= w) continue;
+              const np = nrow + nx;
+              if (inBlob[np] && label[np] === 0) {
+                label[np] = curLab;
+                bfsQ[qt++] = np;
+              }
+            }
+          }
+        }
+
+        const seamCut = [];
+        for (let k = 0; k < blob.pixels.length; k++) {
+          const p = blob.pixels[k];
+          if (dist[p] > neckCutR + 2) continue;
+          const myLab = label[p];
+          if (myLab <= 0) continue;
+          const cx = p % w;
+          const cy = (p - cx) / w;
+          let touchesOther = false;
+          for (let dy = -1; dy <= 1 && !touchesOther; dy++) {
+            const ny = cy + dy;
+            if (ny < 0 || ny >= h) continue;
+            const nrow = ny * w;
+            for (let dx = -1; dx <= 1; dx++) {
+              const nx = cx + dx;
+              if (nx < 0 || nx >= w) continue;
+              const nl = label[nrow + nx];
+              if (nl > 0 && nl !== myLab) {
+                touchesOther = true;
+                break;
+              }
+            }
+          }
+          if (touchesOther) seamCut.push(p);
+        }
+
+        if (seamCut.length > 0 && seamCut.length <= Math.max(80, Math.round(blob.maxT * 3))) {
+          bottlenecksSplit += bigCores.length - 1;
+          for (let k = 0; k < seamCut.length; k++) {
+            const p = seamCut[k];
+            const cx = p % w;
+            const cy = (p - cx) / w;
+            for (let dy = -1; dy <= 1; dy++) {
+              const ny = cy + dy;
+              if (ny < 0 || ny >= h) continue;
+              const nrow = ny * w;
+              for (let dx = -1; dx <= 1; dx++) {
+                const nx = cx + dx;
+                if (nx < 0 || nx >= w) continue;
+                const np = nrow + nx;
+                filled[np] = 0;
+                fg[np] = 0;
+                const ni = np * 4;
+                data[ni] = bgR;
+                data[ni + 1] = bgG;
+                data[ni + 2] = bgB;
+                data[ni + 3] = useAlpha ? 0 : 255;
+              }
+            }
+          }
+        }
+      }
+    }
+    if (bottlenecksSplit > 0) {
+      dist = computeChebyshevDist(filled, w, h);
     }
   }
 
@@ -290,15 +630,14 @@ export function sanitizeStickerTraceBuffer(src, { bgTolerance = 26 } = {}) {
   }
 
   if (comps.length <= 1) {
-    return { width: w, height: h, data, stats: { trashRemoved: 0, mainCount: comps.length, satellitesMerged: 0 } };
+    return { width: w, height: h, data, stats: { preFillWiresStripped, bottlenecksSplit, trashRemoved: 0, mainCount: comps.length, satellitesMerged: 0 } };
   }
 
   comps.sort((a, b) => b.cnt - a.cnt);
   const largest = comps[0].cnt;
     const maxMainT = comps[0].maxT || 1;
-    const resScale = Math.max(w, h) / 1000;
     if (largest < Math.max(200, Math.round(180 * resScale * resScale))) {
-      return { width: w, height: h, data, stats: { trashRemoved: 0, mainCount: comps.length, satellitesMerged: 0 } };
+      return { width: w, height: h, data, stats: { preFillWiresStripped, bottlenecksSplit, trashRemoved: 0, mainCount: comps.length, satellitesMerged: 0 } };
     }
 
     // Resolution-invariant thresholds (identical behavior at 724x1024, 1054x1491, 2480x3508, etc.)
@@ -320,7 +659,6 @@ export function sanitizeStickerTraceBuffer(src, { bgTolerance = 26 } = {}) {
     // 5. Pass 1: Erase broken thin printed gray cutline arcs & micro specks (scale-invariant)
     const trash = [];
     const kept = [];
-    const canStripGrayWires = !useAlpha && bgLum >= 220;
     for (const c of comps) {
       const isMainBody = thickMains.includes(c);
       const isThinGrayWire =
@@ -511,7 +849,7 @@ export function sanitizeStickerTraceBuffer(src, { bgTolerance = 26 } = {}) {
               width: w,
               height: h,
               data,
-              stats: { trashRemoved: trash.length, mainCount: mains.length, satellitesMerged },
+              stats: { preFillWiresStripped, bottlenecksSplit, trashRemoved: trash.length, mainCount: mains.length, satellitesMerged },
             };
           }
 
@@ -630,10 +968,11 @@ export function sanitizeStickerTraceBuffer(src, { bgTolerance = 26 } = {}) {
               if (maskBuf && maskBuf.width === width && maskBuf.height === height) {
                 const mr = maskBuf.data[idx];
                 const mg = maskBuf.data[idx + 1];
+                const mb = maskBuf.data[idx + 2];
                 const ma = maskBuf.data[idx + 3];
                 if (ma > 32) {
-                  if (mr > 128 && mg < 80) {
-                    // Erase / Xóa bóng -> exclude from contour
+                  if ((mr > 128 && mg < 80) || (mb > 150 && mr < 80 && mg < 140)) {
+                    // Erase ("Xóa bóng" red) or Split Knife ("Tách tem" blue) -> exclude from contour
                     data[idx] = 255;
                     data[idx + 1] = 255;
                     data[idx + 2] = 255;
@@ -648,6 +987,31 @@ export function sanitizeStickerTraceBuffer(src, { bgTolerance = 26 } = {}) {
                 }
               }
             }
+
+            const reapplyManualSplitMask = (targetBuf) => {
+              if (!maskBuf || !targetBuf || !targetBuf.data) return;
+              const tw = targetBuf.width;
+              const th = targetBuf.height;
+              const sx = maskBuf.width / Math.max(1, tw);
+              const sy = maskBuf.height / Math.max(1, th);
+              for (let ty = 0; ty < th; ty++) {
+                const my = Math.min(maskBuf.height - 1, Math.round(ty * sy));
+                const mRow = my * maskBuf.width;
+                const tRow = ty * tw;
+                for (let tx = 0; tx < tw; tx++) {
+                  const mx = Math.min(maskBuf.width - 1, Math.round(tx * sx));
+                  const mi = (mRow + mx) * 4;
+                  const ma = maskBuf.data[mi + 3];
+                  if (ma > 32 && maskBuf.data[mi + 2] > 150 && maskBuf.data[mi] < 80 && maskBuf.data[mi + 1] < 140) {
+                    const ti = (tRow + tx) * 4;
+                    targetBuf.data[ti] = 255;
+                    targetBuf.data[ti + 1] = 255;
+                    targetBuf.data[ti + 2] = 255;
+                    targetBuf.data[ti + 3] = hasTransparency ? 0 : 255;
+                  }
+                }
+              }
+            };
 
             if (needsCleanOutlines) {
               // Normalize large browser canvases to <= 1280px (matching bleedContourEngine.js maxDim)
@@ -665,10 +1029,12 @@ export function sanitizeStickerTraceBuffer(src, { bgTolerance = 26 } = {}) {
                 const scaledBuf = readRgbaBuffer(scaled);
                 if (scaledBuf) {
                   sanitizeStickerTraceBuffer(scaledBuf);
+                  reapplyManualSplitMask(scaledBuf);
                   return writeRgbaBuffer(scaledBuf);
                 }
               }
               sanitizeStickerTraceBuffer(src);
+              reapplyManualSplitMask(src);
             }
 
             return writeRgbaBuffer(src);
