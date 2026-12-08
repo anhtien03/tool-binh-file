@@ -1965,39 +1965,25 @@ export function buildContourFromTrimBoxMm(trimBleedInfo, { offsetMm = 0, extraBl
   const x1 = tr.x + tr.w + off;
   const y1 = tr.y + tr.h + off;
 
-            const br = trimBleedInfo.bleedRectMm;
-            let bleedPoly;
-            if (trimBleedInfo.hasExistingBleed && br) {
-              bleedPoly = makeRectPoly(br.x, br.y, br.x + br.w, br.y + br.h);
-            } else {
-              const bOff = Math.max(0, Number(extraBleedMm) || 0);
-              bleedPoly = makeRectPoly(x0 - bOff, y0 - bOff, x1 + bOff, y1 + bOff);
-            }
-            contours.bleedContoursMm = [bleedPoly];
-            contours.provenance = 'VECTOR_ORIGINAL';
-            contours.fromPdfTrimBox = true;
-            contours.hasExistingBleed = Boolean(trimBleedInfo.hasExistingBleed);
-            contours.validation = {
-              valid: true,
-              geometryValid: true,
-              offsetWithinTolerance: true,
-              productionReady: true,
-              stickerCount: 1,
-              closedCount: 1,
-              bleedPathCount: 1,
-              selfIntersections: 0,
-              bleedSelfIntersections: 0,
-              collisions: [],
-              bleedCollisions: [],
-              cutIssues: [],
-              bleedIssues: [],
-              offsetToleranceIssues: [],
-              bleedDiagnostics: [],
-              errors: [],
-              warnings: [],
-            };
-            return contours;
-          }
+  const makeRectPoly = (ax, ay, bx, by) => {
+    const pts = [
+      [ax, ay],
+      [bx, ay],
+      [bx, by],
+      [ax, by],
+    ];
+    pts.beziersMm = [
+      { type: 'M', to: [ax, ay] },
+      { type: 'L', to: [bx, ay] },
+      { type: 'L', to: [bx, by] },
+      { type: 'L', to: [ax, by] },
+      { type: 'L', to: [ax, ay] },
+    ];
+    pts.closed = true;
+    pts.compIdx = 0;
+    pts.provenance = 'VECTOR_ORIGINAL';
+    return pts;
+  };
 
   const cutPoly = makeRectPoly(x0, y0, x1, y1);
   const contours = [cutPoly];
@@ -2021,10 +2007,47 @@ export function buildContourFromTrimBoxMm(trimBleedInfo, { offsetMm = 0, extraBl
     productionReady: true,
     stickerCount: 1,
     closedCount: 1,
+    bleedPathCount: 1,
+    selfIntersections: 0,
+    bleedSelfIntersections: 0,
+    collisions: [],
+    bleedCollisions: [],
+    cutIssues: [],
+    bleedIssues: [],
+    offsetToleranceIssues: [],
+    bleedDiagnostics: [],
     errors: [],
     warnings: [],
   };
   return contours;
+}
+
+const cutPoly = makeRectPoly(x0, y0, x1, y1);
+const contours = [cutPoly];
+
+const br = trimBleedInfo.bleedRectMm;
+let bleedPoly;
+if (trimBleedInfo.hasExistingBleed && br) {
+  bleedPoly = makeRectPoly(br.x, br.y, br.x + br.w, br.y + br.h);
+} else {
+  const bOff = Math.max(0, Number(extraBleedMm) || 0);
+  bleedPoly = makeRectPoly(x0 - bOff, y0 - bOff, x1 + bOff, y1 + bOff);
+}
+contours.bleedContoursMm = [bleedPoly];
+contours.provenance = 'VECTOR_ORIGINAL';
+contours.fromPdfTrimBox = true;
+contours.hasExistingBleed = Boolean(trimBleedInfo.hasExistingBleed);
+contours.validation = {
+  valid: true,
+  geometryValid: true,
+  offsetWithinTolerance: true,
+  productionReady: true,
+  stickerCount: 1,
+  closedCount: 1,
+  errors: [],
+  warnings: [],
+};
+return contours;
 }
 
 /**
