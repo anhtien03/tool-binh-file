@@ -182,7 +182,7 @@ function floodFillExteriorBg(mask, w, h) {
  *
  * Returns { width, height, data, stats: { preFillWiresStripped, bottlenecksSplit, trashRemoved, mainCount, satellitesMerged } }.
  */
-export function sanitizeStickerTraceBuffer(src, { bgTolerance = 26 } = {}) {
+export function sanitizeStickerTraceBuffer(src, { bgTolerance = 26, splitBarrier = null } = {}) {
   if (!src || !src.data || src.width < 16 || src.height < 16) {
     return {
       width: src?.width || 0,
@@ -803,7 +803,29 @@ export function sanitizeStickerTraceBuffer(src, { bgTolerance = 26 } = {}) {
                 }
               };
 
+              const segmentHitsSplitBarrier = (a, b) => {
+                if (!splitBarrier || splitBarrier.length !== n) return false;
+                const distAB = Math.hypot(b[0] - a[0], b[1] - a[1]);
+                const steps = Math.max(2, Math.ceil(distAB * 2));
+                for (let t = 0; t <= steps; t++) {
+                  const u = t / steps;
+                  const cx = Math.round(a[0] + (b[0] - a[0]) * u);
+                  const cy = Math.round(a[1] + (b[1] - a[1]) * u);
+                  for (let dy = -2; dy <= 2; dy++) {
+                    const ny = cy + dy;
+                    if (ny < 0 || ny >= h) continue;
+                    const row = ny * w;
+                    for (let dx = -2; dx <= 2; dx++) {
+                      const nx = cx + dx;
+                      if (nx >= 0 && nx < w && splitBarrier[row + nx]) return true;
+                    }
+                  }
+                }
+                return false;
+              };
+
               const paintCapsule = (a, b, rad) => {
+                if (segmentHitsSplitBarrier(a, b)) return;
                 const distAB = Math.hypot(b[0] - a[0], b[1] - a[1]);
                 const steps = Math.max(1, Math.ceil(distAB * 1.5));
                 for (let t = 0; t <= steps; t++) {
@@ -1123,6 +1145,31 @@ export function sanitizeStickerTraceBuffer(src, { bgTolerance = 26 } = {}) {
               }
             };
 
+            const buildSplitBarrierForBuf = (targetBuf) => {
+              if (!maskBuf || !targetBuf || !targetBuf.data) return null;
+              const tw = targetBuf.width;
+              const th = targetBuf.height;
+              const sx = maskBuf.width / Math.max(1, tw);
+              const sy = maskBuf.height / Math.max(1, th);
+              const barrier = new Uint8Array(tw * th);
+              let count = 0;
+              for (let ty = 0; ty < th; ty++) {
+                const my = Math.min(maskBuf.height - 1, Math.round(ty * sy));
+                const mRow = my * maskBuf.width;
+                const tRow = ty * tw;
+                for (let tx = 0; tx < tw; tx++) {
+                  const mx = Math.min(maskBuf.width - 1, Math.round(tx * sx));
+                  const mi = (mRow + mx) * 4;
+                  const ma = maskBuf.data[mi + 3];
+                  if (ma > 32 && maskBuf.data[mi + 2] > 150 && maskBuf.data[mi] < 80 && maskBuf.data[mi + 1] < 140) {
+                    barrier[tRow + tx] = 1;
+                    count++;
+                  }
+                }
+              }
+              return count > 0 ? barrier : null;
+            };
+
             if (needsCleanOutlines) {
               // Normalize large browser canvases to <= 1280px (matching bleedContourEngine.js maxDim)
               // so thin printed cutlines & satellite bridges behave identically at any DPI and stay ultra-fast.
@@ -1138,12 +1185,14 @@ export function sanitizeStickerTraceBuffer(src, { bgTolerance = 26 } = {}) {
                 sctx.drawImage(preCanvas, 0, 0, nw, nh);
                 const scaledBuf = readRgbaBuffer(scaled);
                 if (scaledBuf) {
-                  sanitizeStickerTraceBuffer(scaledBuf);
+                  const splitBarrier = buildSplitBarrierForBuf(scaledBuf);
+                  sanitizeStickerTraceBuffer(scaledBuf, { splitBarrier });
                   reapplyManualSplitMask(scaledBuf);
                   return writeRgbaBuffer(scaledBuf);
                 }
               }
-              sanitizeStickerTraceBuffer(src);
+              const splitBarrier = buildSplitBarrierForBuf(src);
+              sanitizeStickerTraceBuffer(src, { splitBarrier });
               reapplyManualSplitMask(src);
             }
 
@@ -1412,9 +1461,11 @@ export function sanitizeStickerTraceBuffer(src, { bgTolerance = 26 } = {}) {
 
           /**
            * Merge 2+ selected sticker contours into 1 combined outer contour ("Gộp với tem").
-           * `selectedIndices` matches either `poly.compIdx` or array index.
+           * `selectedIndices` matches `poly.compIdx`, array index, or any id inside `poly.mergedFrom`.
+           * Builds a smooth organic capsule-bridged contour (instead of a huge straight convex tent)
+           * and re-syncs its BLEED contour.
            */
-          export function mergeSelectedContours(contoursMm, selectedIndices = []) {
+          export function mergeSelectedContours(contoursMm, selectedIndices = [], options = {}) {
             if (!Array.isArray(contoursMm) || contoursMm.length < 2) return contoursMm;
             const selSet = new Set(Array.isArray(selectedIndices) ? selectedIndices : []);
             if (selSet.size < 2) return contoursMm;
@@ -1423,7 +1474,9 @@ export function sanitizeStickerTraceBuffer(src, { bgTolerance = 26 } = {}) {
             for (let i = 0; i < contoursMm.length; i++) {
               const poly = contoursMm[i];
               const cIdx = poly?.compIdx !== undefined ? poly.compIdx : i;
-              if (selSet.has(cIdx)) {
+              const hasSubMatch =
+                Array.isArray(poly?.mergedFrom) && poly.mergedFrom.some((subId) => selSet.has(subId));
+              if (selSet.has(cIdx) || hasSubMatch) {
                 matchedPositions.push(i);
               }
             }
@@ -1434,42 +1487,219 @@ export function sanitizeStickerTraceBuffer(src, { bgTolerance = 26 } = {}) {
             const firstPoly = contoursMm[firstPos];
             const allPts = [];
             const mergedCompIds = [];
+            const selectedRings = [];
+
             for (const pos of matchedPositions) {
               const poly = contoursMm[pos];
-              mergedCompIds.push(poly?.compIdx !== undefined ? poly.compIdx : pos);
-              for (const pt of poly) {
-                if (Array.isArray(pt) && pt.length >= 2) allPts.push([pt[0], pt[1]]);
+              if (Array.isArray(poly?.mergedFrom) && poly.mergedFrom.length > 0) {
+                for (const id of poly.mergedFrom) {
+                  if (!mergedCompIds.includes(id)) mergedCompIds.push(id);
+                }
+              } else {
+                const id = poly?.compIdx !== undefined ? poly.compIdx : pos;
+                if (!mergedCompIds.includes(id)) mergedCompIds.push(id);
+              }
+              const ring = flattenContourRingMm(poly);
+              if (ring.length >= 3) selectedRings.push(ring);
+              for (const pt of ring) {
+                allPts.push([pt[0], pt[1]]);
               }
             }
 
-            const hull = convexHullMm(allPts);
-            if (hull.length < 3) return contoursMm;
+            let mergedCut = null;
+            if (selectedRings.length >= 2) {
+              const ub = polyBoundsMm(allPts);
+              const padMm = 4.0;
+              const x0 = ub.minX - padMm;
+              const y0 = ub.minY - padMm;
+              const wMm = ub.w + padMm * 2;
+              const hMm = ub.h + padMm * 2;
+              if (wMm > 0.5 && hMm > 0.5) {
+                const scale = Math.min(8.5, Math.sqrt(380000 / Math.max(1, wMm * hMm)), 1400 / Math.max(1, wMm, hMm));
+                const gw = Math.max(16, Math.ceil(wMm * scale));
+                const gh = Math.max(16, Math.ceil(hMm * scale));
+                const mask = new Uint8Array(gw * gh);
+                for (const ring of selectedRings) {
+                  rasterizeRingOntoMask(ring, mask, gw, gh, x0, y0, scale);
+                }
 
-            hull.beziersMm = buildLineBeziersFromPoly(hull);
-            hull.closed = true;
-            hull.compIdx = firstPoly?.compIdx !== undefined ? firstPoly.compIdx : firstPos;
-            hull.provenance = firstPoly?.provenance;
-            hull.mergedFrom = mergedCompIds;
+                // Connect all selected rings via Minimum Spanning Tree of smooth rounded capsule bridges
+                const sampledRings = selectedRings.map((r) => {
+                  if (r.length <= 96) return r;
+                  const st = r.length / 96;
+                  const out = [];
+                  for (let k = 0; k < 96; k++) out.push(r[Math.floor(k * st)]);
+                  return out;
+                });
+                const ringBoxes = selectedRings.map((r) => polyBoundsMm(r));
+                const inTree = new Set([0]);
+                const paintMaskDisk = (px, py, radPx) => {
+                  const r2 = radPx * radPx;
+                  for (let dy = -radPx; dy <= radPx; dy++) {
+                    const ny = py + dy;
+                    if (ny < 0 || ny >= gh) continue;
+                    const row = ny * gw;
+                    for (let dx = -radPx; dx <= radPx; dx++) {
+                      if (dx * dx + dy * dy > r2) continue;
+                      const nx = px + dx;
+                      if (nx >= 0 && nx < gw) mask[row + nx] = 1;
+                    }
+                  }
+                };
+                const paintMaskCapsuleMm = (pA, pB, radMm) => {
+                  const ax = (pA[0] - x0) * scale;
+                  const ay = (pA[1] - y0) * scale;
+                  const bx = (pB[0] - x0) * scale;
+                  const by = (pB[1] - y0) * scale;
+                  const distPx = Math.hypot(bx - ax, by - ay);
+                  const steps = Math.max(1, Math.ceil(distPx * 1.5));
+                  const radPx = Math.max(2, Math.round(radMm * scale));
+                  for (let s = 0; s <= steps; s++) {
+                    const u = s / steps;
+                    paintMaskDisk(Math.round(ax + (bx - ax) * u), Math.round(ay + (by - ay) * u), radPx);
+                  }
+                };
 
-            // Also merge corresponding bleed contours if present
-            const oldBleeds = Array.isArray(contoursMm.bleedContoursMm) ? contoursMm.bleedContoursMm : null;
-            let mergedBleed = null;
-            if (oldBleeds && oldBleeds.length === contoursMm.length) {
-              const bleedPts = [];
-              for (const pos of matchedPositions) {
-                const bPoly = oldBleeds[pos];
-                if (Array.isArray(bPoly)) {
-                  for (const pt of bPoly) {
-                    if (Array.isArray(pt) && pt.length >= 2) bleedPts.push([pt[0], pt[1]]);
+                while (inTree.size < sampledRings.length) {
+                  let bestD = Infinity;
+                  let bestU = -1;
+                  let bestV = -1;
+                  let bestPair = null;
+                  for (const u of inTree) {
+                    const ru = sampledRings[u];
+                    for (let v = 0; v < sampledRings.length; v++) {
+                      if (inTree.has(v)) continue;
+                      const rv = sampledRings[v];
+                      for (let ia = 0; ia < ru.length; ia++) {
+                        const a = ru[ia];
+                        for (let ib = 0; ib < rv.length; ib++) {
+                          const b = rv[ib];
+                          const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+                          if (d < bestD) {
+                            bestD = d;
+                            bestU = u;
+                            bestV = v;
+                            bestPair = [a, b];
+                          }
+                        }
+                      }
+                    }
+                  }
+                  if (bestV < 0 || !bestPair) break;
+                  inTree.add(bestV);
+                  const minSpanMm = Math.min(
+                    ringBoxes[bestU].w,
+                    ringBoxes[bestU].h,
+                    ringBoxes[bestV].w,
+                    ringBoxes[bestV].h
+                  );
+                  const bridgeRadMm = Math.max(1.8, Math.min(4.8, minSpanMm * 0.22));
+                  paintMaskCapsuleMm(bestPair[0], bestPair[1], bridgeRadMm);
+
+                  // Add up to 3 nearby facing boundary pairs for a smooth die-cut waist
+                  const ru = sampledRings[bestU];
+                  const rv = sampledRings[bestV];
+                  const nearLim = bestD + Math.max(2.0, minSpanMm * 0.25);
+                  const nearPairs = [];
+                  for (let ia = 0; ia < ru.length; ia++) {
+                    const a = ru[ia];
+                    let md = Infinity;
+                    let bp = null;
+                    for (let ib = 0; ib < rv.length; ib++) {
+                      const b = rv[ib];
+                      const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+                      if (d < md) {
+                        md = d;
+                        bp = b;
+                      }
+                    }
+                    if (bp && md <= nearLim) nearPairs.push([a, bp]);
+                  }
+                  if (nearPairs.length >= 2) {
+                    const stride = Math.max(1, Math.floor(nearPairs.length / 3));
+                    for (let k = 0; k < nearPairs.length; k += stride) {
+                      paintMaskCapsuleMm(nearPairs[k][0], nearPairs[k][1], Math.max(1.4, bridgeRadMm * 0.85));
+                    }
                   }
                 }
+
+                // Gentle 1.4mm morphological close to round concave neck transitions
+                const closePx = Math.max(1.5, 1.4 * scale);
+                const outDist = computeEdtPixels(mask, gw, gh);
+                const dilated = new Uint8Array(gw * gh);
+                const invDil = new Uint8Array(gw * gh);
+                for (let p = 0; p < gw * gh; p++) {
+                  const on = outDist[p] <= closePx ? 1 : 0;
+                  dilated[p] = on;
+                  invDil[p] = on ? 0 : 1;
+                }
+                const inDist = computeEdtPixels(invDil, gw, gh);
+                const closedMask = new Uint8Array(gw * gh);
+                for (let p = 0; p < gw * gh; p++) {
+                  if (dilated[p] && inDist[p] > closePx - 0.35) closedMask[p] = 1;
+                }
+
+                const solid = keepLargestSolidComponent(closedMask, gw, gh);
+                const loopPx = solid ? traceSingleMaskLoopPx(solid, gw, gh) : null;
+                if (loopPx) {
+                  const rawPtsMm = loopPx.map(([px, py]) => [x0 + (px + 0.5) / scale, y0 + (py + 0.5) / scale]);
+                  const fitted = fitCornerPreservingBezier(rawPtsMm, {
+                    simplifyTolMm: Number(options.simplifyMm) || 0.16,
+                    cornerAngleDeg: Number(options.cornerAngleDeg) || 130,
+                    smoothPasses: 2,
+                  });
+                  mergedCut = [...fitted.ptsMm];
+                  Object.assign(mergedCut, fitted);
+                }
               }
-              if (bleedPts.length >= 3) {
-                const bHull = convexHullMm(bleedPts);
-                bHull.beziersMm = buildLineBeziersFromPoly(bHull);
-                bHull.closed = true;
-                bHull.compIdx = hull.compIdx;
-                mergedBleed = bHull;
+            }
+
+            if (!mergedCut) {
+              const hull = convexHullMm(allPts);
+              if (hull.length < 3) return contoursMm;
+              hull.beziersMm = buildLineBeziersFromPoly(hull);
+              mergedCut = hull;
+            }
+
+            mergedCut.closed = true;
+            mergedCut.compIdx = firstPoly?.compIdx !== undefined ? firstPoly.compIdx : firstPos;
+            mergedCut.provenance = firstPoly?.provenance;
+            mergedCut.mergedFrom = mergedCompIds;
+
+            // Also merge / recompute corresponding bleed contour
+            const oldBleeds = Array.isArray(contoursMm.bleedContoursMm) ? contoursMm.bleedContoursMm : null;
+            const effBleedMm = Number(options.bleedOffsetMm) || 0;
+            let mergedBleed = null;
+            if (oldBleeds && oldBleeds.length === contoursMm.length) {
+              if (effBleedMm > 0.05) {
+                try {
+                  mergedBleed = precisionBleedFromCut(mergedCut, effBleedMm, {});
+                } catch {
+                  mergedBleed = null;
+                }
+                if (!mergedBleed) {
+                  mergedBleed = buildPureJsPrecisionBleedFromCut(mergedCut, effBleedMm, {});
+                }
+              }
+              if (!mergedBleed) {
+                const bleedPts = [];
+                for (const pos of matchedPositions) {
+                  const bPoly = oldBleeds[pos];
+                  if (Array.isArray(bPoly)) {
+                    for (const pt of bPoly) {
+                      if (Array.isArray(pt) && pt.length >= 2) bleedPts.push([pt[0], pt[1]]);
+                    }
+                  }
+                }
+                if (bleedPts.length >= 3) {
+                  const bHull = convexHullMm(bleedPts);
+                  bHull.beziersMm = buildLineBeziersFromPoly(bHull);
+                  bHull.closed = true;
+                  bHull.compIdx = mergedCut.compIdx;
+                  mergedBleed = bHull;
+                }
+              } else {
+                mergedBleed.compIdx = mergedCut.compIdx;
               }
             }
 
@@ -1477,8 +1707,8 @@ export function sanitizeStickerTraceBuffer(src, { bgTolerance = 26 } = {}) {
             const newBleeds = [];
             for (let i = 0; i < contoursMm.length; i++) {
               if (i === firstPos) {
-                result.push(hull);
-                if (oldBleeds) newBleeds.push(mergedBleed || hull);
+                result.push(mergedCut);
+                if (oldBleeds) newBleeds.push(mergedBleed || mergedCut);
               } else if (!matchedSet.has(i)) {
                 result.push(contoursMm[i]);
                 if (oldBleeds && oldBleeds[i]) newBleeds.push(oldBleeds[i]);
@@ -1486,8 +1716,18 @@ export function sanitizeStickerTraceBuffer(src, { bgTolerance = 26 } = {}) {
             }
 
             if (oldBleeds) result.bleedContoursMm = newBleeds;
+            if (contoursMm.bleedReport !== undefined) result.bleedReport = contoursMm.bleedReport;
+            if (contoursMm.groupingReport !== undefined) result.groupingReport = contoursMm.groupingReport;
             if (contoursMm.provenance !== undefined) result.provenance = contoursMm.provenance;
-            if (contoursMm.validation !== undefined) {
+            if (Number(options.totalWidthMm) > 0 && Number(options.totalHeightMm) > 0) {
+              result.validation = validateContoursGeometry(
+                result,
+                oldBleeds ? newBleeds : [],
+                Number(options.totalWidthMm),
+                Number(options.totalHeightMm),
+                { targetBleedMm: effBleedMm > 0.05 ? effBleedMm : null }
+              );
+            } else if (contoursMm.validation !== undefined) {
               result.validation = {
                 ...contoursMm.validation,
                 stickerCount: result.length,
@@ -2337,5 +2577,229 @@ export function resolvePairwiseContourCollisionsMm(
     targetBleedMm: bleedOffsetMm > 0.05 ? bleedOffsetMm : null,
   });
 
+  return outContours;
+}
+
+/**
+ * Geometric Vector Knife Splitter ("✂️ Tách tem"):
+ * Cleanly severs any CUT contour crossed from side to side by one or more user knife polylines (`splitStrokesMm`),
+ * even when two close sub-items (< 3mm apart) were grouped together by `groupStickerComponents`.
+ * Original artwork pixels are untouched; each split piece receives a smooth closed Bézier CUT + re-synced BLEED.
+ */
+export function splitContoursByKnifeStrokesMm(
+  contoursMm,
+  splitStrokesMm = [],
+  {
+    totalWidthMm = 210,
+    totalHeightMm = 297,
+    bleedOffsetMm = 0,
+    minPieceAreaMm2 = 3.5,
+    simplifyMm = 0.14,
+    cornerAngleDeg = 130,
+    smoothLevel = 1,
+    detailMode = 'standard',
+  } = {}
+) {
+  if (!Array.isArray(contoursMm) || contoursMm.length === 0) return contoursMm;
+  if (!Array.isArray(splitStrokesMm) || splitStrokesMm.length === 0) return contoursMm;
+
+  const validStrokes = [];
+  for (const s of splitStrokesMm) {
+    const pts = Array.isArray(s?.pointsMm) ? s.pointsMm : Array.isArray(s) ? s : null;
+    if (!pts || pts.length < 2) continue;
+    const b = polyBoundsMm(pts);
+    const radiusMm = Math.max(0.28, Math.min(1.2, (Number(s?.radiusMm) || 0.8) * 0.45));
+    validStrokes.push({ pts, box: b, radiusMm });
+  }
+  if (validStrokes.length === 0) return contoursMm;
+
+  const oldBleeds = Array.isArray(contoursMm.bleedContoursMm) ? contoursMm.bleedContoursMm : [];
+  const hasBleeds = oldBleeds.length === contoursMm.length;
+  const fitOpts = {
+    simplifyTolMm: Math.max(0.08, Math.min(0.22, Number(simplifyMm) || 0.14)),
+    cornerAngleDeg: Number(cornerAngleDeg) || 130,
+    smoothPasses: Math.max(1, Math.min(3, Number(smoothLevel) || 1)),
+    detailMode,
+  };
+
+  let maxCompIdx = contoursMm.reduce(
+    (mx, p, idx) => Math.max(mx, Number.isFinite(p?.compIdx) ? p.compIdx : idx),
+    0
+  );
+  let didSplitAny = false;
+  const outContours = [];
+  const outBleeds = [];
+
+  for (let i = 0; i < contoursMm.length; i++) {
+    const poly = contoursMm[i];
+    const ring = flattenContourRingMm(poly);
+    if (ring.length < 3) {
+      outContours.push(poly);
+      if (hasBleeds) outBleeds.push(oldBleeds[i]);
+      continue;
+    }
+    const pb = polyBoundsMm(ring);
+    const hittingStrokes = validStrokes.filter(
+      (st) =>
+        !(
+          st.box.maxX + st.radiusMm < pb.minX ||
+          pb.maxX < st.box.minX - st.radiusMm ||
+          st.box.maxY + st.radiusMm < pb.minY ||
+          pb.maxY < st.box.minY - st.radiusMm
+        )
+    );
+    if (hittingStrokes.length === 0) {
+      outContours.push(poly);
+      if (hasBleeds) outBleeds.push(oldBleeds[i]);
+      continue;
+    }
+
+    const padMm = 2.0;
+    const x0 = pb.minX - padMm;
+    const y0 = pb.minY - padMm;
+    const wMm = pb.w + padMm * 2;
+    const hMm = pb.h + padMm * 2;
+    const scale = Math.min(9.5, Math.sqrt(420000 / Math.max(1, wMm * hMm)), 1500 / Math.max(1, wMm, hMm));
+    const gw = Math.max(16, Math.ceil(wMm * scale));
+    const gh = Math.max(16, Math.ceil(hMm * scale));
+    const totalPx = gw * gh;
+
+    const mask = new Uint8Array(totalPx);
+    rasterizeRingOntoMask(ring, mask, gw, gh, x0, y0, scale);
+
+    // Carve each intersecting knife polyline through the contour mask
+    for (const st of hittingStrokes) {
+      const radPx = Math.max(2, Math.round(st.radiusMm * scale));
+      const r2 = radPx * radPx;
+      for (let k = 0; k + 1 < st.pts.length; k++) {
+        const ax = (st.pts[k][0] - x0) * scale;
+        const ay = (st.pts[k][1] - y0) * scale;
+        const bx = (st.pts[k + 1][0] - x0) * scale;
+        const by = (st.pts[k + 1][1] - y0) * scale;
+        const segLen = Math.hypot(bx - ax, by - ay);
+        const steps = Math.max(1, Math.ceil(segLen * 1.8));
+        for (let sIdx = 0; sIdx <= steps; sIdx++) {
+          const u = sIdx / steps;
+          const cx = Math.round(ax + (bx - ax) * u);
+          const cy = Math.round(ay + (by - ay) * u);
+          for (let dy = -radPx; dy <= radPx; dy++) {
+            const ny = cy + dy;
+            if (ny < 0 || ny >= gh) continue;
+            const row = ny * gw;
+            for (let dx = -radPx; dx <= radPx; dx++) {
+              if (dx * dx + dy * dy <= r2) {
+                const nx = cx + dx;
+                if (nx >= 0 && nx < gw) mask[row + nx] = 0;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Extract all surviving connected pieces >= minPieceAreaMm2
+    const labels = new Int32Array(totalPx);
+    const q = new Int32Array(totalPx);
+    const minAreaPx = Math.max(12, Math.round(minPieceAreaMm2 * scale * scale));
+    const pieceLabels = [];
+    let curLabel = 0;
+
+    for (let p = 0; p < totalPx; p++) {
+      if (!mask[p] || labels[p]) continue;
+      curLabel++;
+      let head = 0;
+      let tail = 0;
+      labels[p] = curLabel;
+      q[tail++] = p;
+      let sumY = 0;
+      let sumX = 0;
+      while (head < tail) {
+        const cur = q[head++];
+        const cx = cur % gw;
+        const cy = (cur - cx) / gw;
+        sumX += cx;
+        sumY += cy;
+        if (cx > 0 && mask[cur - 1] && !labels[cur - 1]) { labels[cur - 1] = curLabel; q[tail++] = cur - 1; }
+        if (cx + 1 < gw && mask[cur + 1] && !labels[cur + 1]) { labels[cur + 1] = curLabel; q[tail++] = cur + 1; }
+        if (cy > 0 && mask[cur - gw] && !labels[cur - gw]) { labels[cur - gw] = curLabel; q[tail++] = cur - gw; }
+        if (cy + 1 < gh && mask[cur + gw] && !labels[cur + gw]) { labels[cur + gw] = curLabel; q[tail++] = cur + gw; }
+      }
+      if (tail >= minAreaPx) {
+        pieceLabels.push({ label: curLabel, areaPx: tail, cx: sumX / tail, cy: sumY / tail });
+      }
+    }
+
+    if (pieceLabels.length < 2) {
+      outContours.push(poly);
+      if (hasBleeds) outBleeds.push(oldBleeds[i]);
+      continue;
+    }
+
+    // Sort split pieces top-to-bottom, left-to-right
+    pieceLabels.sort((a, b) => (Math.abs(a.cy - b.cy) > 12 ? a.cy - b.cy : a.cx - b.cx));
+    const tracedPieces = [];
+    for (let pIdx = 0; pIdx < pieceLabels.length; pIdx++) {
+      const pl = pieceLabels[pIdx];
+      const subMask = new Uint8Array(totalPx);
+      for (let p = 0; p < totalPx; p++) {
+        if (labels[p] === pl.label) subMask[p] = 1;
+      }
+      const extBg = floodFillExteriorBg(subMask, gw, gh);
+      for (let p = 0; p < totalPx; p++) subMask[p] = extBg[p] ? 0 : 1;
+      const loopPx = traceSingleMaskLoopPx(subMask, gw, gh);
+      if (!loopPx) continue;
+      const rawPtsMm = loopPx.map(([px, py]) => [x0 + (px + 0.5) / scale, y0 + (py + 0.5) / scale]);
+      const fitted = fitCornerPreservingBezier(rawPtsMm, fitOpts);
+      const newCut = [...fitted.ptsMm];
+      Object.assign(newCut, fitted);
+      newCut.compIdx = pIdx === 0 && poly.compIdx !== undefined ? poly.compIdx : ++maxCompIdx;
+      newCut.provenance = poly.provenance;
+      newCut.splitPiece = true;
+      tracedPieces.push(newCut);
+    }
+
+    if (tracedPieces.length < 2) {
+      outContours.push(poly);
+      if (hasBleeds) outBleeds.push(oldBleeds[i]);
+      continue;
+    }
+
+    didSplitAny = true;
+    for (const cutPiece of tracedPieces) {
+      outContours.push(cutPiece);
+      if (hasBleeds) {
+        let bPiece = null;
+        if (bleedOffsetMm > 0.05) {
+          try {
+            bPiece = precisionBleedFromCut(cutPiece, bleedOffsetMm, fitOpts);
+          } catch {
+            bPiece = null;
+          }
+          if (!bPiece) {
+            bPiece = buildPureJsPrecisionBleedFromCut(cutPiece, bleedOffsetMm, fitOpts);
+          }
+        }
+        if (!bPiece) {
+          bPiece = expandPolyOutwardMm(cutPiece, Math.max(0.5, bleedOffsetMm));
+        }
+        bPiece.compIdx = cutPiece.compIdx;
+        outBleeds.push(bPiece);
+      }
+    }
+  }
+
+  if (!didSplitAny) return contoursMm;
+
+  if (hasBleeds) outContours.bleedContoursMm = outBleeds;
+  outContours.bleedReport = contoursMm.bleedReport;
+  outContours.groupingReport = contoursMm.groupingReport;
+  outContours.provenance = contoursMm.provenance;
+  outContours.validation = validateContoursGeometry(
+    outContours,
+    hasBleeds ? outBleeds : [],
+    totalWidthMm,
+    totalHeightMm,
+    { targetBleedMm: bleedOffsetMm > 0.05 ? bleedOffsetMm : null }
+  );
   return outContours;
 }

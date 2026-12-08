@@ -297,11 +297,13 @@ export default function PdfEditor() {
   const [sourceFiles, setSourceFiles] = useState([]);
   const [pdfPages, setPdfPages] = useState([]);
   const [gangItems, setGangItems] = useState([]);
+  const [lastBleedStudioFile, setLastBleedStudioFile] = useState(null);
   const sharedPrepressCacheRef = useRef({ lastFile: null, prepressToolsCache: null });
 
   useEffect(() => {
     if (sourceFiles[0]?.file) {
       sharedPrepressCacheRef.current.lastFile = sourceFiles[0].file;
+      setLastBleedStudioFile(sourceFiles[0].file);
     }
   }, [sourceFiles]);
 
@@ -3618,13 +3620,14 @@ export default function PdfEditor() {
 
         {activeStudio === 'bleed' && (
           <BleedAndContourStudio
-            initialFile={sourceFiles[0]?.file || sharedPrepressCacheRef.current.lastFile || null}
+            initialFile={lastBleedStudioFile || sourceFiles[0]?.file || sharedPrepressCacheRef.current.lastFile || null}
             settingsCollapsed={!showSettingsPanel}
             onToggleSettings={() => setShowSettingsPanel((v) => !v)}
             isFocusMode={isFocusMode}
             onToggleFocusMode={toggleFocusMode}
             onSharedFileChange={(newFile) => {
               if (!newFile) return;
+              setLastBleedStudioFile(newFile);
               const isPdfFile =
                 newFile.type === 'application/pdf' || newFile.name?.toLowerCase().endsWith('.pdf');
               resetFileDerivedWorkspaceState(isPdfFile ? newFile : null, { resetTrimOverrides: false });
@@ -3903,8 +3906,20 @@ export default function PdfEditor() {
                 </div>
 
                 {isV1StickerActive ? (
-                  <div className="px-2 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[10px] text-emerald-900 font-semibold">
-                    Đang bình {v1SelectedPages.length} trang chọn từ Studio V1 (nguồn: {Math.max(pdfPages.length, v1SelectedPages.length)} trang)
+                  <div className="flex flex-col gap-1.5 px-2 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[10px] text-emerald-900 font-semibold">
+                    <div>
+                      Đang bình {v1SelectedPages.length} trang chọn từ Studio V1 (nguồn: {Math.max(pdfPages.length, v1SelectedPages.length)} trang)
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveStudio('bleed');
+                        setShowSettingsPanel(true);
+                      }}
+                      className="w-full py-1 px-2 rounded bg-white hover:bg-emerald-100 border border-emerald-300 text-[#064E3B] text-[10.5px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                    >
+                      <span>← Quay lại Bù xén &amp; Tách tem</span>
+                    </button>
                   </div>
                 ) : (
                   <>
@@ -5990,6 +6005,18 @@ export default function PdfEditor() {
                   </div>
 
                   {/* 1-Click Xuất Cặp File Chuẩn Xưởng */}
+                  {isV1StickerActive && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveStudio('bleed');
+                        setShowSettingsPanel(true);
+                      }}
+                      className="w-full py-1.5 px-2.5 rounded-lg bg-white hover:bg-[#E6F4EF] border border-[#087F5B]/40 text-[#064E3B] text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <span>← Quay lại chỉnh Bù xén / Tách / Gộp tem</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     data-testid="export-sop-pair-btn"

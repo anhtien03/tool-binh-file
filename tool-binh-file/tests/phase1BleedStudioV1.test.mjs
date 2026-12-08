@@ -686,3 +686,68 @@ test('P1-10: resolvePairwiseContourCollisionsMm parts colliding CUT contours alo
   assert.ok(maxX0 < 49.98 && minX1 > 50.02 && minX1 - maxX0 >= 0.2, `Expected midline gap around 50mm, got ${maxX0} vs ${minX1}`);
   assert.ok(Math.abs(minX0 - 10) < 0.35 && Math.abs(maxX1 - 90) < 0.35);
 });
+
+test('P1-11: splitContoursByKnifeStrokesMm & organic chained mergeSelectedContours produce valid collision-free contours', async () => {
+  const {
+    splitContoursByKnifeStrokesMm,
+    mergeSelectedContours,
+    resolvePairwiseContourCollisionsMm,
+  } = await import('../resources/js/engine/contourEditHelpers.js');
+
+  const makeBox = (x0, y0, x1, y1, compIdx) => {
+    const pts = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    pts.beziersMm = [
+      { type: 'M', to: [x0, y0] },
+      { type: 'L', to: [x1, y0] },
+      { type: 'L', to: [x1, y1] },
+      { type: 'L', to: [x0, y1] },
+      { type: 'L', to: [x0, y0] },
+    ];
+    pts.closed = true;
+    pts.compIdx = compIdx;
+    return pts;
+  };
+
+  // 1. Knife Split: slice 1 wide combined sticker [10..70, 20..50] down the vertical midline x=40
+  const combined = [makeBox(10, 20, 70, 50, 0)];
+  combined.bleedContoursMm = [makeBox(9, 19, 71, 51, 0)];
+  const splitRes = splitContoursByKnifeStrokesMm(
+    combined,
+    [{ radiusMm: 1.2, pointsMm: [[40, 15], [40, 55]] }],
+    { totalWidthMm: 210, totalHeightMm: 297, bleedOffsetMm: 1.0 }
+  );
+  assert.equal(splitRes.length, 2, 'Expected 1 sticker split cleanly into 2');
+  assert.equal(splitRes.bleedContoursMm.length, 2);
+  assert.equal(splitRes.validation.collisions.length, 0);
+  assert.equal(splitRes.validation.errors.length, 0);
+  assert.notEqual(splitRes[0].compIdx, splitRes[1].compIdx, 'Each split piece must receive a distinct compIdx');
+
+  // 2. Chained Organic Merge: merge splitRes[0] + splitRes[1], then merge with a 3rd nearby sticker
+  const third = makeBox(75, 22, 95, 48, 9);
+  const thirdBleed = makeBox(74, 21, 96, 49, 9);
+  const threeList = [splitRes[0], splitRes[1], third];
+  threeList.bleedContoursMm = [splitRes.bleedContoursMm[0], splitRes.bleedContoursMm[1], thirdBleed];
+
+  const m1 = mergeSelectedContours(threeList, [splitRes[0].compIdx, splitRes[1].compIdx], {
+    totalWidthMm: 210,
+    totalHeightMm: 297,
+    bleedOffsetMm: 1.0,
+  });
+  assert.equal(m1.length, 2);
+  assert.equal(m1.validation.errors.length, 0);
+
+  const m2 = mergeSelectedContours(m1, [splitRes[0].compIdx, 9], {
+    totalWidthMm: 210,
+    totalHeightMm: 297,
+    bleedOffsetMm: 1.0,
+  });
+  const finalValid = resolvePairwiseContourCollisionsMm(m2, {
+    totalWidthMm: 210,
+    totalHeightMm: 297,
+    bleedOffsetMm: 1.0,
+  });
+  assert.equal(finalValid.length, 1);
+  assert.equal(finalValid.bleedContoursMm.length, 1);
+  assert.equal(finalValid.validation.errors.length, 0);
+  assert.equal(finalValid.validation.valid, true);
+});
