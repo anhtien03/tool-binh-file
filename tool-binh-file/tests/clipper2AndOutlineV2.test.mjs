@@ -761,5 +761,46 @@ test('C2-07: Flagship PNG Alpha Pro engine (sub-pixel Marching Squares + Taubin 
     assert.ok(proOut[4].beziersMm.length <= 30, `Expected smooth Rilakkuma circle <= 30 Bezier cmds, got ${proOut[4].beziersMm.length}`);
     assert.ok(proOut[5].beziersMm.length <= 24, `Expected smooth rounded square <= 24 Bezier cmds, got ${proOut[5].beziersMm.length}`);
     assert.ok(proOut[5].holesMm[0].beziersMm.length <= 20, `Expected smooth oval hole <= 20 Bezier cmds, got ${proOut[5].holesMm[0].beziersMm.length}`);
+
+    // Anti-white-misfire check at offset=+0.25mm: navy & maroon sock cards must still detect true colored rim (NOT #ffffff!)
+    const proMock = makeMockCanvas(rw, rh, realRgba);
+    const proOff = extractSmoothPngAlphaContours(proMock, 76.6, 86.7, {
+      offsetMm: 0.25,
+      bleedOffsetMm: 1.75,
+      clampNeighborBleeds: false,
+    });
+    const sock6Rim = analyzeStickerRimColors(proMock, proOff[6], 76.6, 86.7, '#ffffff');
+    const sock8Rim = analyzeStickerRimColors(proMock, proOff[8], 76.6, 86.7, '#ffffff');
+    assert.equal(sock6Rim.isWhiteBorder, false, 'Navy sock card at offset=+0.25mm must NOT falsely trigger white bleed');
+    assert.equal(sock8Rim.isWhiteBorder, false, 'Maroon sock card at offset=+0.25mm must NOT falsely trigger white bleed');
   }
+
+  // 4. Anti-Zebra check: transparent PNG sticker with 1px black outer hairline wrapping a white sticker border
+  //    MUST classify as isWhiteBorder=true (#ffffff bleed) instead of radiating black-and-white zebra stripes!
+  const zw = 160, zh = 160;
+  const zRgba = new Uint8ClampedArray(zw * zh * 4);
+  for (let y = 0; y < zh; y++) {
+    for (let x = 0; x < zw; x++) {
+      const d = Math.hypot(x - 80, y - 80);
+      if (d <= 60) {
+        const i = (y * zw + x) * 4;
+        if (d >= 58.5) {
+          // 1.5px black printed outline right at the PNG alpha boundary
+          zRgba[i] = 18; zRgba[i + 1] = 18; zRgba[i + 2] = 18; zRgba[i + 3] = 255;
+        } else if (d >= 46) {
+          // Clean white sticker border inside the 1px black outline
+          zRgba[i] = 255; zRgba[i + 1] = 255; zRgba[i + 2] = 255; zRgba[i + 3] = 255;
+        } else {
+          // Colored artwork core inside
+          zRgba[i] = 230; zRgba[i + 1] = 120; zRgba[i + 2] = 30; zRgba[i + 3] = 255;
+        }
+      }
+    }
+  }
+  const zSurf = makeMockCanvas(zw, zh, zRgba);
+  const zOut = extractSmoothPngAlphaContours(zSurf, 40, 40, { offsetMm: 0, bleedOffsetMm: 1.5 });
+  assert.equal(zOut.length, 1);
+  const zRim = analyzeStickerRimColors(zSurf, zOut[0], 40, 40, '#ffffff');
+  assert.equal(zRim.isWhiteBorder, true, '1px black-outlined white-border PNG must classify as pure white bleed (0 zebra stripes)');
+  assert.equal(zRim.medianColor, '#ffffff');
 });

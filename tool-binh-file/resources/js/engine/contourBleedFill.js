@@ -274,13 +274,26 @@ export function analyzeStickerRimColors(sourceCanvas, cutPolyMm, totalWmm, total
   // - For RASTER_DERIVED contours: probe strictly near CUT (1px .. ~0.35mm inside CUT) so intentional white die-cut borders stay white.
   const onePxMm = 1 / Math.max(1, Math.min(pxPerMmX, pxPerMmY));
   const isVectorDie = cutPolyMm?.provenance === 'VECTOR_ORIGINAL' || cutPolyMm?.provenance === 'VECTOR_TRANSFORMED';
+
+  // Smart depth probing:
+  // - Skip thin 1-2px dark/gray hairlines or transparent offset gaps at the very edge when detecting
+  //   whether a sticker actually has a white interior border (e.g. PNG with 1px black outline wrapping a white sticker margin!)
+  //   OR genuine edge-to-edge color artwork (e.g. 9-sticker sock cards / penguins even at offset=+0.25mm).
   const nearRimDepths = isVectorDie
     ? [Math.max(0.36, onePxMm * 2.2), Math.max(0.62, onePxMm * 3.6), Math.max(0.95, onePxMm * 5.2), Math.max(1.35, onePxMm * 7.5)]
-    : [Math.max(0.04, onePxMm * 0.9), Math.max(0.12, onePxMm * 2.0), Math.max(0.24, onePxMm * 3.2)];
+    : [
+        Math.max(0.05, onePxMm * 1.0),
+        Math.max(0.14, onePxMm * 2.2),
+        Math.max(0.28, onePxMm * 3.8),
+        Math.max(0.48, onePxMm * 6.0),
+        Math.max(0.75, onePxMm * 9.0),
+      ];
 
   const rawRgb = new Array(m).fill(null);
   let whiteCount = 0;
   let coloredCount = 0;
+  let deepWhiteMoatHits = 0;
+  let deepValidHits = 0;
   const rs = [], gs = [], bs = [];
 
   for (let i = 0; i < m; i++) {
@@ -288,10 +301,14 @@ export function analyzeStickerRimColors(sourceCanvas, cutPolyMm, totalWmm, total
     const inx = nx[i];
     const iny = ny[i];
 
-    // Check the very first valid interior sample (closest to CUT edge)
+    // 1. Find the first opaque pixel along the inward normal (tolerating offset>0 transparent gap)
+    //    AND check 2..5px deeper behind any 1-2px dark outer hairline to detect white-bordered stickers!
     let picked = null;
-    let firstWasOpaqueWhite = false;
-    let firstWasTransparent = false;
+    let firstOpaqueIdx = -1;
+    let firstOpaqueRgb = null;
+    let sawDarkHairlineAtEdge = false;
+    let sawWhiteBehindEdge = false;
+
     for (let di = 0; di < nearRimDepths.length; di++) {
       const dMm = nearRimDepths[di];
       const sx = Math.round((px + inx * dMm) * pxPerMmX) - bx0;
@@ -299,37 +316,68 @@ export function analyzeStickerRimColors(sourceCanvas, cutPolyMm, totalWmm, total
       if (sx < 0 || sy < 0 || sx >= bw || sy >= bh) continue;
       const idx = (sy * bw + sx) * 4;
       const r = data[idx], g = data[idx + 1], b = data[idx + 2], a = data[idx + 3];
+      if (a < 180) continue;
 
-      if (di === 0) {
-        if (a < 40) {
-          firstWasTransparent = true;
-        } else if (a >= 190 && r >= 238 && g >= 238 && b >= 238) {
-          firstWasOpaqueWhite = true;
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const sat = Math.max(r, g, b) - Math.min(r, g, b);
+      const isWhitePx = r >= 234 && g >= 234 && b >= 234 && sat <= 18;
+      const isDarkHairlinePx = lum < 175 && sat <= 32;
+
+      if (firstOpaqueIdx < 0) {
+        firstOpaqueIdx = di;
+        firstOpaqueRgb = [r, g, b];
+        if (isWhitePx) {
+          sawWhiteBehindEdge = true;
+          break;
         }
-      }
-      if (a >= 190 && !(r >= 238 && g >= 238 && b >= 238)) {
-        // Keep intentional opaque white sticker borders white, while tolerating 1-2px alpha trace jitter on transparent PNGs
-        if (!firstWasOpaqueWhite || di <= 1) {
-          picked = [r, g, b];
+        if (isDarkHairlinePx) {
+          sawDarkHairlineAtEdge = true;
+          continue; // keep probing 1-2 steps deeper to see if white sticker border lies behind this 1px black line!
         }
+        picked = [r, g, b];
         break;
+      } else if (sawDarkHairlineAtEdge) {
+        if (isWhitePx) {
+          sawWhiteBehindEdge = true;
+          break;
+        }
+        // Still dark or real colored artwork behind the dark edge -> not a white moat
+        if (!isDarkHairlinePx) {
+          picked = [r, g, b];
+          break;
+        }
       }
     }
 
-    if (picked) {
+    if (firstOpaqueIdx >= 0) {
+      deepValidHits++;
+      if (sawWhiteBehindEdge) deepWhiteMoatHits++;
+    }
+
+    if (!picked && firstOpaqueRgb && !sawWhiteBehindEdge) {
+      picked = firstOpaqueRgb;
+    }
+
+    if (sawWhiteBehindEdge) {
+      rawRgb[i] = [255, 255, 255];
+      whiteCount++;
+    } else if (picked) {
       rawRgb[i] = picked;
       coloredCount++;
       rs.push(picked[0]);
       gs.push(picked[1]);
       bs.push(picked[2]);
-    } else if (firstWasOpaqueWhite || firstWasTransparent) {
-      rawRgb[i] = [255, 255, 255];
-      whiteCount++;
     }
   }
 
   const totalValid = whiteCount + coloredCount;
-  if (totalValid === 0 || whiteCount / totalValid >= 0.88) {
+  // Detect white-bordered stickers (including 1px black-outlined white-border stickers!) cleanly:
+  // >= 72% white rim behind any 1-2px outer hairline -> crisp pure #ffffff bleed (ZERO zebra stripes!)
+  if (
+    totalValid === 0 ||
+    whiteCount / totalValid >= 0.72 ||
+    (deepValidHits > 0 && deepWhiteMoatHits / deepValidHits >= 0.72)
+  ) {
     return { isWhiteBorder: true, medianColor: '#ffffff', ringPoints, ringColors: [] };
   }
 
@@ -566,8 +614,10 @@ export function computeNearestSeedBleedRgba(srcRgba, seedMask, bw, bh) {
 
 /**
  * Build a local per-pixel Nearest-Edge Extended RGBA canvas for a single sticker's ROI.
- * Erodes the artwork mask by `erodePasses` pixels inward from the contour/alpha edge so
- * anti-alias fringes and vector die-line strokes are NEVER stretched into the bleed zone.
+ *  - Uses UNCLAMPED ROI bounds so stickers sitting flush against the image border (x<0, y<0, x>W, y>H)
+ *    still extend their exact true edge colors all the way across the bleed margin!
+ *  - Erodes inward by 1-2px (or ~0.35mm on vector die-lines) AND applies an Anti-Zebra rim filter
+ *    so 1px anti-alias fringes or isolated dark hairline specks NEVER project barcode/zebra stripes outward!
  */
 function buildPerPixelBleedPatchCanvas(rawCanvas, cutPolyMm, clipPolyMm, sizeMm, { isVectorDie = false } = {}) {
   if (!rawCanvas || !cutPolyMm || !clipPolyMm || typeof document === 'undefined') return null;
@@ -592,18 +642,38 @@ function buildPerPixelBleedPatchCanvas(rawCanvas, cutPolyMm, clipPolyMm, sizeMm,
   }
   if (!Number.isFinite(minX) || !Number.isFinite(maxX)) return null;
 
+  // UNCLAMPED local ROI so bleed extending beyond canvas edges (x<0, y<0, x>=w, y>=h) gets exact per-pixel color!
   const padPx = 4;
-  const bx0 = Math.max(0, Math.floor(minX * pxPerMmX) - padPx);
-  const by0 = Math.max(0, Math.floor(minY * pxPerMmY) - padPx);
-  const bx1 = Math.min(w - 1, Math.ceil(maxX * pxPerMmX) + padPx);
-  const by1 = Math.min(h - 1, Math.ceil(maxY * pxPerMmY) + padPx);
+  const bx0 = Math.floor(minX * pxPerMmX) - padPx;
+  const by0 = Math.floor(minY * pxPerMmY) - padPx;
+  const bx1 = Math.ceil(maxX * pxPerMmX) + padPx;
+  const by1 = Math.ceil(maxY * pxPerMmY) + padPx;
   const bw = bx1 - bx0 + 1;
   const bh = by1 - by0 + 1;
   if (bw < 4 || bh < 4 || bw * bh > 6_500_000) return null;
 
   const srcCtx = rawCanvas.getContext('2d', { willReadFrequently: true });
   if (!srcCtx) return null;
-  const srcData = srcCtx.getImageData(bx0, by0, bw, bh).data;
+
+  // Copy intersecting sub-rectangle from rawCanvas into unclamped srcData (out-of-bounds pixels stay alpha=0)
+  const ix0 = Math.max(0, bx0);
+  const iy0 = Math.max(0, by0);
+  const ix1 = Math.min(w - 1, bx1);
+  const iy1 = Math.min(h - 1, by1);
+  const iw = ix1 - ix0 + 1;
+  const ih = iy1 - iy0 + 1;
+  if (iw < 2 || ih < 2) return null;
+
+  const total = bw * bh;
+  const srcData = new Uint8ClampedArray(total * 4);
+  const rawRect = srcCtx.getImageData(ix0, iy0, iw, ih).data;
+  const offX = ix0 - bx0;
+  const offY = iy0 - by0;
+  for (let y = 0; y < ih; y++) {
+    const srcStart = y * iw * 4;
+    const dstStart = ((y + offY) * bw + offX) * 4;
+    srcData.set(rawRect.subarray(srcStart, srcStart + iw * 4), dstStart);
+  }
 
   const outerLocal = flattenPolyToLocalPx(cutPolyMm, bx0, by0, pxPerMmX, pxPerMmY);
   const holesLocal = Array.isArray(cutPolyMm.holesMm)
@@ -611,29 +681,35 @@ function buildPerPixelBleedPatchCanvas(rawCanvas, cutPolyMm, clipPolyMm, sizeMm,
     : [];
   const insideMask = rasterizeContourMaskLocal(outerLocal, holesLocal, bw, bh);
 
-  // Determine whether the source image uses alpha transparency
-  const total = bw * bh;
+  // Determine whether the source image inside rawCanvas uses alpha transparency
   let hasAlphaPixels = false;
-  for (let p = 0; p < total; p += Math.max(1, Math.floor(total / 2000))) {
-    if (srcData[p * 4 + 3] < 200) {
+  const rawTotal = iw * ih;
+  const aStride = Math.max(1, Math.floor(rawTotal / 2000));
+  for (let p = 0; p < rawTotal; p += aStride) {
+    if (rawRect[p * 4 + 3] < 200) {
       hasAlphaPixels = true;
       break;
     }
   }
 
-  // Build foreground seed mask strictly inside CUT (minus holes) and on opaque artwork pixels
+  // Build foreground seed mask strictly inside CUT (minus holes) AND inside actual image bounds & opaque artwork
   const fgMask = new Uint8Array(total);
   let fgCount = 0;
-  for (let p = 0; p < total; p++) {
-    if (!insideMask[p]) continue;
-    const a = srcData[p * 4 + 3];
-    if (hasAlphaPixels && a < 215) continue;
-    fgMask[p] = 1;
-    fgCount++;
+  for (let y = offY; y < offY + ih; y++) {
+    const row = y * bw;
+    for (let x = offX; x < offX + iw; x++) {
+      const p = row + x;
+      if (!insideMask[p]) continue;
+      const a = srcData[p * 4 + 3];
+      if (hasAlphaPixels && a < 225) continue;
+      fgMask[p] = 1;
+      fgCount++;
+    }
   }
   if (fgCount < 9) return null;
 
   // Erode inward by 1-2px (or ~0.35mm on vector die-lines) so anti-alias halo / die stroke is excluded from seeds
+  // Note: NEVER erode across the image border (x=offX, x=offX+iw-1, y=offY, y=offY+ih-1) when artwork sits flush at canvas edge!
   const erodePasses = isVectorDie
     ? Math.max(2, Math.min(5, Math.round(0.35 * pxPerMm)))
     : pxPerMm >= 9
@@ -643,11 +719,20 @@ function buildPerPixelBleedPatchCanvas(rawCanvas, cutPolyMm, clipPolyMm, sizeMm,
   for (let pass = 0; pass < erodePasses; pass++) {
     const next = new Uint8Array(total);
     let kept = 0;
-    for (let y = 1; y < bh - 1; y++) {
+    for (let y = offY; y < offY + ih; y++) {
       const row = y * bw;
-      for (let x = 1; x < bw - 1; x++) {
+      const atTopEdge = y === offY && iy0 === 0;
+      const atBotEdge = y === offY + ih - 1 && iy1 === h - 1;
+      for (let x = offX; x < offX + iw; x++) {
         const p = row + x;
-        if (curSeed[p] && curSeed[p - 1] && curSeed[p + 1] && curSeed[p - bw] && curSeed[p + bw]) {
+        if (!curSeed[p]) continue;
+        const atLeftEdge = x === offX && ix0 === 0;
+        const atRightEdge = x === offX + iw - 1 && ix1 === w - 1;
+        const okL = atLeftEdge || (x > 0 && curSeed[p - 1]);
+        const okR = atRightEdge || (x + 1 < bw && curSeed[p + 1]);
+        const okU = atTopEdge || (y > 0 && curSeed[p - bw]);
+        const okD = atBotEdge || (y + 1 < bh && curSeed[p + bw]);
+        if (okL && okR && okU && okD) {
           next[p] = 1;
           kept++;
         }
@@ -657,7 +742,58 @@ function buildPerPixelBleedPatchCanvas(rawCanvas, cutPolyMm, clipPolyMm, sizeMm,
     curSeed = next;
   }
 
-  const extendedRgba = computeNearestSeedBleedRgba(srcData, curSeed, bw, bh);
+  // Anti-Zebra Seed Rim Denoiser:
+  // Clean 1px isolated dark/mixed rim outliers on the outer boundary of `curSeed` using a 3x3 interior-seed median
+  // (only on pixels that sit on the exposed rim of curSeed — preserves crisp real multi-color edges > 2px wide
+  // while preventing 1px leftover dark/anti-alias specks from projecting long barcode stripes into bleed!)
+  const denoisedSrc = new Uint8ClampedArray(srcData);
+  const rBuf = new Uint8Array(9);
+  const gBuf = new Uint8Array(9);
+  const bBuf = new Uint8Array(9);
+  for (let y = offY + 1; y < offY + ih - 1; y++) {
+    const row = y * bw;
+    for (let x = offX + 1; x < offX + iw - 1; x++) {
+      const p = row + x;
+      if (!curSeed[p]) continue;
+      // Only touch pixels on the outer exposed rim of curSeed
+      if (curSeed[p - 1] && curSeed[p + 1] && curSeed[p - bw] && curSeed[p + bw]) continue;
+      let cnt = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const nr = (y + dy) * bw;
+        for (let dx = -1; dx <= 1; dx++) {
+          const np = nr + x + dx;
+          if (!curSeed[np]) continue;
+          const ni = np * 4;
+          rBuf[cnt] = srcData[ni];
+          gBuf[cnt] = srcData[ni + 1];
+          bBuf[cnt] = srcData[ni + 2];
+          cnt++;
+        }
+      }
+      if (cnt >= 3) {
+        // Insertion sort small array (cnt <= 9) for exact channel median
+        for (let a = 1; a < cnt; a++) {
+          const kr = rBuf[a], kg = gBuf[a], kb = bBuf[a];
+          let b = a - 1;
+          while (b >= 0 && rBuf[b] > kr) { rBuf[b + 1] = rBuf[b]; b--; }
+          rBuf[b + 1] = kr;
+          b = a - 1;
+          while (b >= 0 && gBuf[b] > kg) { gBuf[b + 1] = gBuf[b]; b--; }
+          gBuf[b + 1] = kg;
+          b = a - 1;
+          while (b >= 0 && bBuf[b] > kb) { bBuf[b + 1] = bBuf[b]; b--; }
+          bBuf[b + 1] = kb;
+        }
+        const mid = cnt >> 1;
+        const di = p * 4;
+        denoisedSrc[di] = rBuf[mid];
+        denoisedSrc[di + 1] = gBuf[mid];
+        denoisedSrc[di + 2] = bBuf[mid];
+      }
+    }
+  }
+
+  const extendedRgba = computeNearestSeedBleedRgba(denoisedSrc, curSeed, bw, bh);
   const patchCanvas = document.createElement('canvas');
   patchCanvas.width = bw;
   patchCanvas.height = bh;

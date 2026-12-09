@@ -1218,6 +1218,7 @@ useEffect(() => {
           detailMode,
           smoothLevel,
           perStickerOverrides,
+          clampNeighborBleeds: inputMode !== 'multi',
         });
         if (runSeq !== traceSeqRef.current) return;
         alphaTraced.provenance = CONTOUR_PROVENANCE.RASTER_DERIVED;
@@ -1517,7 +1518,8 @@ useEffect(() => {
         traced,
         sizeMm.w,
         sizeMm.h,
-        showBleedContour ? bleedOffsetMm : 0
+        showBleedContour ? bleedOffsetMm : 0,
+        { clampNeighborBleeds: inputMode !== 'multi' }
       );
       traced.provenance = CONTOUR_PROVENANCE.RASTER_DERIVED;
       const finalTraced = applyPostContourEdits(traced, { preserveOriginalVector: false });

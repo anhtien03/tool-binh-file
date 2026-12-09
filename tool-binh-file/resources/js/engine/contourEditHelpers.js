@@ -2943,7 +2943,8 @@ export function upgradeRasterBleedsWithClipper2(
   tracedContours,
   totalWidthMm = 210,
   totalHeightMm = 297,
-  bleedOffsetMm = 0
+  bleedOffsetMm = 0,
+  { clampNeighborBleeds = true } = {}
 ) {
   if (!Array.isArray(tracedContours)) return tracedContours;
   const bMm = Number(bleedOffsetMm) || 0;
@@ -2988,7 +2989,7 @@ export function upgradeRasterBleedsWithClipper2(
   }
 
   const clampedBleeds =
-    tracedContours.length >= 2
+    clampNeighborBleeds && tracedContours.length >= 2
       ? clipper2ClampBleedsAgainstNeighborCutsMm(tracedContours, rawBleeds, {
           minClearanceMm: 0.15,
           maxBezierErrorMm: 0.005,
