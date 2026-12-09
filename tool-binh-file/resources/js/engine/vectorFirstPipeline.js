@@ -26,6 +26,12 @@ import {
   offsetPolygonAndFitBezierMm,
   validateContoursGeometry,
 } from './bleedContourEngine.js';
+import {
+  clipper2OffsetContourMm,
+  clipper2GenerateBleedFromCutMm,
+  clipper2UnionContoursMm,
+  clipper2ClampBleedsAgainstNeighborCutsMm,
+} from './clipper2GeometryEngine.js';
 import { tessellateAndVerifyContourMm } from './productionBleedSafetyH22.js';
 import { translateContourToLocalOrigin } from './cutlineV1Adapter.js';
 import {
@@ -133,11 +139,30 @@ export function convertVectorContourToStudioPoly(
 
 /**
  * Generate a Precision BLEED contour from a polygon+Bézier CUT contour WITHOUT mutating CUT.
- * Calls LOCKED `precisionBleedFromCut` (Tier 1) and falls back to `offsetPolygonAndFitBezierMm` (Tier 2).
+ * Uses exact 64-bit Clipper2 + Schneider Cubic Bézier (`<= 0.0035 mm`, 0 self-intersections,
+ * ZERO raster pixel-budget cap!) as Tier 1, falling back to locked `precisionBleedFromCut` if needed.
  */
 function deriveSingleBleedFromCut(cutPoly, bleedOffsetMm, pageW, pageH) {
   if (!(bleedOffsetMm > 0.05)) return null;
-  // Pass polygon array (with .beziersMm attached) — matches exact bleedContourEngine.js contract
+  // Tier 1: Exact 64-bit Clipper2 + Schneider Bézier (immune to large-banner quantization & 16M pixel cap)
+  try {
+    const c2 = clipper2GenerateBleedFromCutMm(cutPoly, bleedOffsetMm, {
+      joinType: 'round',
+      arcToleranceMm: 0.004,
+      maxBezierErrorMm: 0.0035,
+    });
+    if (c2 && c2.length >= 3) {
+      const v0 = validateContoursGeometry([cutPoly], [c2], pageW, pageH, { targetBleedMm: bleedOffsetMm });
+      if (v0.geometryValid && (v0.bleedSelfIntersections || 0) === 0) {
+        c2.fallbackTier = 1;
+        c2.fallbackMethod = 'clipper2-precision';
+        return c2;
+      }
+    }
+  } catch {
+    // Fall through to legacy Tier 1/2
+  }
+  // Tier 1b: Locked precisionBleedFromCut
   try {
     const cand1 = precisionBleedFromCut(cutPoly, bleedOffsetMm, {});
     if (cand1 && cand1.length >= 3) {
@@ -166,23 +191,40 @@ function deriveSingleBleedFromCut(cutPoly, bleedOffsetMm, pageW, pageH) {
 
 /**
  * Apply controlled vector offset (Point B) directly on a vector CUT contour without rasterizing.
- * Returns { ok: true, poly } or { ok: false, reason }.
+ * Uses exact 64-bit Clipper2 + Schneider Bézier for both positive & negative offsets (0 self-intersections).
+ * Rejects excessive negative collapse (< 25% of original area) to preserve Point B fail-safe gating.
  */
 function applyControlledVectorOffset(basePoly, offsetMm, pageW, pageH) {
   try {
+    const origArea = Math.abs(signedPolyArea(basePoly));
     let offsetPoly = null;
-    if (offsetMm > 0) {
+    try {
+      offsetPoly = clipper2OffsetContourMm(basePoly, offsetMm, {
+        joinType: 'round',
+        arcToleranceMm: 0.004,
+        maxBezierErrorMm: 0.0035,
+      });
+    } catch {
+      offsetPoly = null;
+    }
+    if (!offsetPoly && offsetMm > 0) {
       try {
         offsetPoly = precisionBleedFromCut(basePoly, offsetMm, {});
       } catch {
         offsetPoly = offsetPolygonAndFitBezierMm(basePoly, offsetMm, {});
       }
-    } else {
+    } else if (!offsetPoly) {
       offsetPoly = offsetPolygonAndFitBezierMm(basePoly, offsetMm, {});
     }
 
     if (!offsetPoly || !Array.isArray(offsetPoly) || offsetPoly.length < 3) {
       return { ok: false, reason: 'VECTOR_OFFSET_EMPTY_RESULT' };
+    }
+    if (offsetMm < 0 && origArea > 1e-3) {
+      const newArea = Math.abs(signedPolyArea(offsetPoly));
+      if (newArea / origArea < 0.25) {
+        return { ok: false, reason: 'VECTOR_OFFSET_EXCESSIVE_SHRINK' };
+      }
     }
     const v = validateContoursGeometry([offsetPoly], [], pageW, pageH, {});
     if (!v.geometryValid || v.selfIntersections > 0) {
@@ -200,13 +242,66 @@ function applyControlledVectorOffset(basePoly, offsetMm, pageW, pageH) {
         ...(basePoly.sourceMeta || {}),
         originalBezierSegmentCount: basePoly.sourceMeta?.bezierSegmentCount ?? null,
         appliedOffsetMm: offsetMm,
-        transformMethod: 'CONTROLLED_VECTOR_OFFSET',
+        transformMethod: 'CLIPPER2_CONTROLLED_VECTOR_OFFSET',
       },
     });
     return { ok: true, poly: offsetPoly };
   } catch (err) {
     return { ok: false, reason: err?.message || 'VECTOR_OFFSET_EXCEPTION' };
   }
+}
+
+/**
+ * Explicit user-confirmed Clipper2 Boolean Union for `AMBIGUOUS_OVERLAPPING_ROOTS` vector PDFs.
+ * Keeps Point A fail-safe intact by running ONLY when the user clicks to confirm Union!
+ */
+export function unionOverlappingVectorRootsWithClipper2(
+  vectorImportResult,
+  { offsetMm = 0, bleedOffsetMm = 1.5, pageWidthMm = null, pageHeightMm = null } = {}
+) {
+  const rawRoots = vectorImportResult?.overlappingRootsMm;
+  if (!Array.isArray(rawRoots) || rawRoots.length === 0) return null;
+  const pageW = pageWidthMm || vectorImportResult.pageWidthMm || 330;
+  const pageH = pageHeightMm || vectorImportResult.pageHeightMm || 390;
+
+  let cutPolys = clipper2UnionContoursMm(rawRoots, { maxBezierErrorMm: 0.004 });
+  const effOffset = Number(offsetMm) || 0;
+  if (Math.abs(effOffset) >= 0.01) {
+    cutPolys = cutPolys
+      .map((p) => clipper2OffsetContourMm(p, effOffset, { joinType: 'round', maxBezierErrorMm: 0.004 }))
+      .filter(Boolean);
+  }
+  cutPolys.forEach((p, idx) => {
+    p.compIdx = idx;
+    p.provenance = CONTOUR_PROVENANCE.VECTOR_TRANSFORMED;
+    p.closed = true;
+  });
+
+  const effBleed = Math.max(0, Number(bleedOffsetMm) || 0);
+  let bleedContoursMm = effBleed > 0.05 ? cutPolys.map((p) => deriveSingleBleedFromCut(p, effBleed, pageW, pageH)) : [];
+  if (cutPolys.length > 1 && bleedContoursMm.length > 1) {
+    bleedContoursMm = clipper2ClampBleedsAgainstNeighborCutsMm(cutPolys, bleedContoursMm, {
+      minClearanceMm: 0.12,
+      maxBezierErrorMm: 0.004,
+    });
+  }
+  const validation = validateContoursGeometry(cutPolys, bleedContoursMm.filter(Boolean), pageW, pageH, {
+    targetBleedMm: effBleed > 0.05 ? effBleed : null,
+  });
+  const contoursMm = [...cutPolys];
+  contoursMm.bleedContoursMm = bleedContoursMm;
+  contoursMm.validation = validation;
+  contoursMm.provenance = CONTOUR_PROVENANCE.VECTOR_TRANSFORMED;
+  return {
+    mode: 'VECTOR_TRANSFORMED',
+    provenance: CONTOUR_PROVENANCE.VECTOR_TRANSFORMED,
+    contoursMm,
+    requiresUserConfirmation: false,
+    warnings: ['Đã gộp các path vector chồng lấn bằng Clipper2 Boolean Union theo xác nhận người dùng.'],
+    reasons: [],
+    selectionMode: 'CLIPPER2_UNION_CONFIRMED',
+    confidence: 0.95,
+  };
 }
 
 /**

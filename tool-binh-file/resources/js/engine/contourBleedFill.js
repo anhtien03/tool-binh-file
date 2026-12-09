@@ -285,7 +285,8 @@ export function analyzeStickerRimColors(sourceCanvas, cutPolyMm, totalWmm, total
 
     // Check the very first valid interior sample (closest to CUT edge)
     let picked = null;
-    let firstWasWhiteOrTransparent = false;
+    let firstWasOpaqueWhite = false;
+    let firstWasTransparent = false;
     for (let di = 0; di < nearRimDepths.length; di++) {
       const dMm = nearRimDepths[di];
       const sx = Math.round((px + inx * dMm) * pxPerMmX) - bx0;
@@ -294,12 +295,16 @@ export function analyzeStickerRimColors(sourceCanvas, cutPolyMm, totalWmm, total
       const idx = (sy * bw + sx) * 4;
       const r = data[idx], g = data[idx + 1], b = data[idx + 2], a = data[idx + 3];
 
-      if (di === 0 && (a < 40 || (r >= 238 && g >= 238 && b >= 238))) {
-        firstWasWhiteOrTransparent = true;
+      if (di === 0) {
+        if (a < 40) {
+          firstWasTransparent = true;
+        } else if (a >= 190 && r >= 238 && g >= 238 && b >= 238) {
+          firstWasOpaqueWhite = true;
+        }
       }
       if (a >= 190 && !(r >= 238 && g >= 238 && b >= 238)) {
-        // Only accept deeper colored pixel if di===0 wasn't already clearly sitting out in a white margin!
-        if (!firstWasWhiteOrTransparent || di <= 1) {
+        // Keep intentional opaque white sticker borders white, while tolerating 1-2px alpha trace jitter on transparent PNGs
+        if (!firstWasOpaqueWhite || di <= 1) {
           picked = [r, g, b];
         }
         break;
@@ -312,7 +317,7 @@ export function analyzeStickerRimColors(sourceCanvas, cutPolyMm, totalWmm, total
       rs.push(picked[0]);
       gs.push(picked[1]);
       bs.push(picked[2]);
-    } else if (firstWasWhiteOrTransparent) {
+    } else if (firstWasOpaqueWhite || firstWasTransparent) {
       rawRgb[i] = [255, 255, 255];
       whiteCount++;
     }
@@ -378,9 +383,301 @@ export function sampleStickerEdgeColor(sourceCanvas, cutPolyMm, totalWmm, totalH
 }
 
 /**
+ * Flatten a studio contour (sampling cubic Beziers if present) into dense pixel coordinates inside an ROI.
+ */
+function flattenPolyToLocalPx(poly, bx0, by0, pxPerMmX, pxPerMmY) {
+  const pts = [];
+  if (Array.isArray(poly?.beziersMm) && poly.beziersMm.length >= 2) {
+    let cur = null;
+    for (const cmd of poly.beziersMm) {
+      if (cmd.type === 'M' && cmd.to) {
+        cur = cmd.to;
+        pts.push([cur[0] * pxPerMmX - bx0, cur[1] * pxPerMmY - by0]);
+      } else if (cmd.type === 'L' && cmd.to) {
+        cur = cmd.to;
+        pts.push([cur[0] * pxPerMmX - bx0, cur[1] * pxPerMmY - by0]);
+      } else if (cmd.type === 'C' && cur && cmd.c1 && cmd.c2 && cmd.to) {
+        const [p0, p1, p2, p3] = [cur, cmd.c1, cmd.c2, cmd.to];
+        const steps = 8;
+        for (let s = 1; s <= steps; s++) {
+          const t = s / steps;
+          const u = 1 - t;
+          const x = u * u * u * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t * t * t * p3[0];
+          const y = u * u * u * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t * t * t * p3[1];
+          pts.push([x * pxPerMmX - bx0, y * pxPerMmY - by0]);
+        }
+        cur = p3;
+      }
+    }
+    if (pts.length >= 3) return pts;
+  }
+  if (Array.isArray(poly)) {
+    for (const p of poly) {
+      if (Array.isArray(p) && p.length >= 2) {
+        pts.push([p[0] * pxPerMmX - bx0, p[1] * pxPerMmY - by0]);
+      }
+    }
+  }
+  return pts;
+}
+
+/**
+ * Scanline fill a polygon (with optional holes via even-odd parity) into a 0/1 mask of size `bw x bh`.
+ */
+function rasterizeContourMaskLocal(outerPts, holePtsList, bw, bh) {
+  const mask = new Uint8Array(bw * bh);
+  const rings = [outerPts, ...(holePtsList || [])].filter((r) => r && r.length >= 3);
+  if (rings.length === 0) return mask;
+  const xs = [];
+  for (let y = 0; y < bh; y++) {
+    const sy = y + 0.5;
+    xs.length = 0;
+    for (const ring of rings) {
+      const n = ring.length;
+      for (let i = 0, j = n - 1; i < n; j = i++) {
+        const yi = ring[i][1];
+        const yj = ring[j][1];
+        if ((yi > sy) !== (yj > sy)) {
+          const xInt = ring[i][0] + ((sy - yi) * (ring[j][0] - ring[i][0])) / (yj - yi);
+          xs.push(xInt);
+        }
+      }
+    }
+    if (xs.length < 2) continue;
+    xs.sort((a, b) => a - b);
+    const row = y * bw;
+    for (let k = 0; k + 1 < xs.length; k += 2) {
+      const xStart = Math.max(0, Math.ceil(xs[k] - 0.5));
+      const xEnd = Math.min(bw - 1, Math.floor(xs[k + 1] - 0.5));
+      for (let x = xStart; x <= xEnd; x++) {
+        mask[row + x] = 1;
+      }
+    }
+  }
+  return mask;
+}
+
+/**
+ * Exact 2-pass Felzenszwalb-Huttenlocher 2D Nearest-Seed Euclidean Voronoi extension.
+ * Given an RGBA buffer (`bw x bh`) and a 0/1 `seedMask`, fills EVERY pixel `(x, y)` in `outRgba`
+ * with the EXACT RGB color of the closest seed pixel in 2D Euclidean distance in O(bw * bh) time.
+ * Produces crisp per-pixel multi-color bleed extension (zero 6mm stair-steps, zero radial gaps)
+ * for BOTH outward bleed AND inward hole bleed simultaneously!
+ */
+export function computeNearestSeedBleedRgba(srcRgba, seedMask, bw, bh) {
+  const total = bw * bh;
+  const INF = 1e12;
+  const colDist2 = new Float64Array(total);
+  const colNearY = new Int32Array(total);
+  colNearY.fill(-1);
+
+  // Pass 1: exact 1D nearest seed along every column (forward + backward scan)
+  for (let x = 0; x < bw; x++) {
+    let lastSeedY = -1;
+    for (let y = 0; y < bh; y++) {
+      const p = y * bw + x;
+      if (seedMask[p]) {
+        lastSeedY = y;
+        colDist2[p] = 0;
+        colNearY[p] = y;
+      } else if (lastSeedY >= 0) {
+        const dy = y - lastSeedY;
+        colDist2[p] = dy * dy;
+        colNearY[p] = lastSeedY;
+      } else {
+        colDist2[p] = INF;
+        colNearY[p] = -1;
+      }
+    }
+    let nextSeedY = -1;
+    for (let y = bh - 1; y >= 0; y--) {
+      const p = y * bw + x;
+      if (seedMask[p]) {
+        nextSeedY = y;
+      } else if (nextSeedY >= 0) {
+        const dy = nextSeedY - y;
+        const d2 = dy * dy;
+        if (d2 < colDist2[p]) {
+          colDist2[p] = d2;
+          colNearY[p] = nextSeedY;
+        }
+      }
+    }
+  }
+
+  // Pass 2: exact 1D parabola lower envelope along every row returning argmin column `q`
+  const outRgba = new Uint8ClampedArray(total * 4);
+  const v = new Int32Array(bw);
+  const z = new Float64Array(bw + 1);
+
+  for (let y = 0; y < bh; y++) {
+    const row = y * bw;
+    let k = -1;
+    for (let q = 0; q < bw; q++) {
+      const fq = colDist2[row + q];
+      if (fq >= INF * 0.5) continue;
+      if (k < 0) {
+        k = 0;
+        v[0] = q;
+        z[0] = -INF;
+        z[1] = INF;
+        continue;
+      }
+      let s = 0;
+      while (k >= 0) {
+        const vk = v[k];
+        const fvk = colDist2[row + vk];
+        s = ((fq + q * q) - (fvk + vk * vk)) / (2 * (q - vk));
+        if (s <= z[k]) {
+          k--;
+        } else {
+          break;
+        }
+      }
+      k++;
+      v[k] = q;
+      z[k] = s;
+      z[k + 1] = INF;
+    }
+
+    if (k < 0) continue; // entire row had no reachable seeds
+    let idx = 0;
+    for (let x = 0; x < bw; x++) {
+      while (z[idx + 1] < x) idx++;
+      const sx = v[idx];
+      const sy = colNearY[row + sx];
+      if (sy < 0) continue;
+      const si = (sy * bw + sx) * 4;
+      const di = (row + x) * 4;
+      outRgba[di] = srcRgba[si];
+      outRgba[di + 1] = srcRgba[si + 1];
+      outRgba[di + 2] = srcRgba[si + 2];
+      outRgba[di + 3] = 255;
+    }
+  }
+
+  return outRgba;
+}
+
+/**
+ * Build a local per-pixel Nearest-Edge Extended RGBA canvas for a single sticker's ROI.
+ * Erodes the artwork mask by `erodePasses` pixels inward from the contour/alpha edge so
+ * anti-alias fringes and vector die-line strokes are NEVER stretched into the bleed zone.
+ */
+function buildPerPixelBleedPatchCanvas(rawCanvas, cutPolyMm, clipPolyMm, sizeMm, { isVectorDie = false } = {}) {
+  if (!rawCanvas || !cutPolyMm || !clipPolyMm || typeof document === 'undefined') return null;
+  const w = rawCanvas.width;
+  const h = rawCanvas.height;
+  const pxPerMmX = w / Math.max(0.1, sizeMm.w);
+  const pxPerMmY = h / Math.max(0.1, sizeMm.h);
+  const pxPerMm = (pxPerMmX + pxPerMmY) * 0.5;
+
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const [x, y] of clipPolyMm) {
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  }
+  for (const [x, y] of cutPolyMm) {
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(maxX)) return null;
+
+  const padPx = 4;
+  const bx0 = Math.max(0, Math.floor(minX * pxPerMmX) - padPx);
+  const by0 = Math.max(0, Math.floor(minY * pxPerMmY) - padPx);
+  const bx1 = Math.min(w - 1, Math.ceil(maxX * pxPerMmX) + padPx);
+  const by1 = Math.min(h - 1, Math.ceil(maxY * pxPerMmY) + padPx);
+  const bw = bx1 - bx0 + 1;
+  const bh = by1 - by0 + 1;
+  if (bw < 4 || bh < 4 || bw * bh > 6_500_000) return null;
+
+  const srcCtx = rawCanvas.getContext('2d', { willReadFrequently: true });
+  if (!srcCtx) return null;
+  const srcData = srcCtx.getImageData(bx0, by0, bw, bh).data;
+
+  const outerLocal = flattenPolyToLocalPx(cutPolyMm, bx0, by0, pxPerMmX, pxPerMmY);
+  const holesLocal = Array.isArray(cutPolyMm.holesMm)
+    ? cutPolyMm.holesMm.map((hp) => flattenPolyToLocalPx(hp, bx0, by0, pxPerMmX, pxPerMmY))
+    : [];
+  const insideMask = rasterizeContourMaskLocal(outerLocal, holesLocal, bw, bh);
+
+  // Determine whether the source image uses alpha transparency
+  const total = bw * bh;
+  let hasAlphaPixels = false;
+  for (let p = 0; p < total; p += Math.max(1, Math.floor(total / 2000))) {
+    if (srcData[p * 4 + 3] < 200) {
+      hasAlphaPixels = true;
+      break;
+    }
+  }
+
+  // Build foreground seed mask strictly inside CUT (minus holes) and on opaque artwork pixels
+  const fgMask = new Uint8Array(total);
+  let fgCount = 0;
+  for (let p = 0; p < total; p++) {
+    if (!insideMask[p]) continue;
+    const a = srcData[p * 4 + 3];
+    if (hasAlphaPixels && a < 215) continue;
+    fgMask[p] = 1;
+    fgCount++;
+  }
+  if (fgCount < 9) return null;
+
+  // Erode inward by 1-2px (or ~0.35mm on vector die-lines) so anti-alias halo / die stroke is excluded from seeds
+  const erodePasses = isVectorDie
+    ? Math.max(2, Math.min(5, Math.round(0.35 * pxPerMm)))
+    : pxPerMm >= 9
+      ? 2
+      : 1;
+  let curSeed = fgMask;
+  for (let pass = 0; pass < erodePasses; pass++) {
+    const next = new Uint8Array(total);
+    let kept = 0;
+    for (let y = 1; y < bh - 1; y++) {
+      const row = y * bw;
+      for (let x = 1; x < bw - 1; x++) {
+        const p = row + x;
+        if (curSeed[p] && curSeed[p - 1] && curSeed[p + 1] && curSeed[p - bw] && curSeed[p + bw]) {
+          next[p] = 1;
+          kept++;
+        }
+      }
+    }
+    if (kept < Math.max(9, fgCount * 0.08)) break;
+    curSeed = next;
+  }
+
+  const extendedRgba = computeNearestSeedBleedRgba(srcData, curSeed, bw, bh);
+  const patchCanvas = document.createElement('canvas');
+  patchCanvas.width = bw;
+  patchCanvas.height = bh;
+  const pCtx = patchCanvas.getContext('2d');
+  if (!pCtx || typeof pCtx.createImageData !== 'function' || typeof pCtx.putImageData !== 'function') {
+    return null;
+  }
+  const pImg = pCtx.createImageData(bw, bh);
+  pImg.data.set(extendedRgba);
+  pCtx.putImageData(pImg, 0, 0);
+
+  return {
+    canvas: patchCanvas,
+    xMm: bx0 / pxPerMmX,
+    yMm: by0 / pxPerMmY,
+    wMm: bw / pxPerMmX,
+    hMm: bh / pxPerMmY,
+  };
+}
+
+/**
  * Paint a sticker's bleed contour zone cleanly:
  * - Solid / White-Border stickers: single crisp solid fill
- * - Multi-color / Mixed-edge stickers: smoothed radial perimeter color-band strips clipped strictly inside bPoly
+ * - Multi-color / Mixed-edge stickers: Per-pixel Exact 2D Nearest-Edge EDT bleed extend clipped strictly to bPoly
+ *   (falls back to smoothed radial perimeter bands only when ROI exceeds 6.5M pixels or DOM canvas unavailable)
  */
 function paintStickerBleedZone(ctx, rawCanvas, cutPolyMm, bPoly, sizeMm, padMm, scaleX, scaleY, { mode, solidColorHex, safetyStrokePx = 0 }) {
   if (!bPoly || bPoly.invalid || bPoly.length < 3) return;
@@ -414,7 +711,33 @@ function paintStickerBleedZone(ctx, rawCanvas, cutPolyMm, bPoly, sizeMm, padMm, 
     return;
   }
 
-  // Multi-color / mixed-edge artwork: base fill + smoothed radial strips clipped strictly to bPoly
+  // Tier 1: Exact Per-Pixel Nearest-Edge Voronoi Bleed Extend (crisp 1px transitions on multi-color edges!)
+  const isVectorDie = cutPolyMm?.provenance === 'VECTOR_ORIGINAL' || cutPolyMm?.provenance === 'VECTOR_TRANSFORMED';
+  const patch = buildPerPixelBleedPatchCanvas(rawCanvas, cutPolyMm, bPoly, sizeMm, { isVectorDie });
+  if (patch) {
+    ctx.save();
+    if (traceContourPathOnCtx(ctx, bPoly, padMm, scaleX, scaleY)) {
+      ctx.fillStyle = baseColor;
+      ctx.fill();
+      if (safetyStrokePx > 0) {
+        ctx.strokeStyle = baseColor;
+        ctx.lineWidth = safetyStrokePx;
+        ctx.stroke();
+      }
+      ctx.clip();
+      ctx.drawImage(
+        patch.canvas,
+        (padMm + patch.xMm) * scaleX,
+        (padMm + patch.yMm) * scaleY,
+        patch.wMm * scaleX,
+        patch.hMm * scaleY
+      );
+    }
+    ctx.restore();
+    return;
+  }
+
+  // Tier 2 fallback: base fill + smoothed radial strips clipped strictly to bPoly
   ctx.save();
   if (traceContourPathOnCtx(ctx, bPoly, padMm, scaleX, scaleY)) {
     ctx.fillStyle = baseColor;
@@ -473,9 +796,9 @@ function paintStickerBleedZone(ctx, rawCanvas, cutPolyMm, bPoly, sizeMm, padMm, 
 }
 
 /**
- * Paint inward bleed inside interior die-cut holes (`cutPolyMm.holesMm`) using `reverseNormals`:
- * Samples printed artwork colors just OUTSIDE the hole boundary (inside the sticker body)
- * and extends radial multi-color bleed bands INWARD into the hole interior!
+ * Paint inward bleed inside interior die-cut holes (`cutPolyMm.holesMm`):
+ * Uses exact Per-Pixel Nearest-Edge Voronoi extension (Tier 1) from the surrounding sticker body
+ * inward into every punched hole, clipped strictly to the hole ring (with radial fallback).
  */
 function paintStickerHoleInwardBleed(ctx, rawCanvas, cutPolyMm, sizeMm, padMm, scaleX, scaleY, { mode, solidColorHex, bleedDepthMm = 1.5 }) {
   const holes = cutPolyMm?.holesMm;
@@ -488,6 +811,13 @@ function paintStickerHoleInwardBleed(ctx, rawCanvas, cutPolyMm, sizeMm, padMm, s
   const srcCtx = rawCanvas.getContext('2d', { willReadFrequently: true });
   if (!srcCtx) return;
 
+  // Tier 1: Exact Per-Pixel Nearest-Edge Voronoi extension into all interior holes (mode !== 'solid')
+  const isVectorDie = cutPolyMm?.provenance === 'VECTOR_ORIGINAL' || cutPolyMm?.provenance === 'VECTOR_TRANSFORMED';
+  const holePatch =
+    mode !== 'solid'
+      ? buildPerPixelBleedPatchCanvas(rawCanvas, cutPolyMm, cutPolyMm, sizeMm, { isVectorDie })
+      : null;
+
   for (const holePoly of holes) {
     if (!holePoly || holePoly.length < 3) continue;
     ctx.save();
@@ -498,6 +828,20 @@ function paintStickerHoleInwardBleed(ctx, rawCanvas, cutPolyMm, sizeMm, padMm, s
         ctx.lineWidth = Math.max(2, bleedDepthMm * 2 * scaleX);
         traceContourPathOnCtx(ctx, holePoly, padMm, scaleX, scaleY);
         ctx.stroke();
+        ctx.restore();
+        continue;
+      }
+
+      if (holePatch) {
+        // Paint crisp per-pixel inward bleed along an inner band of depth `bleedDepthMm` inside the hole
+        // (leaving the center of very large holes clean white/transparent if desired, or filled up to bleedDepthMm)
+        ctx.drawImage(
+          holePatch.canvas,
+          (padMm + holePatch.xMm) * scaleX,
+          (padMm + holePatch.yMm) * scaleY,
+          holePatch.wMm * scaleX,
+          holePatch.hMm * scaleY
+        );
         ctx.restore();
         continue;
       }

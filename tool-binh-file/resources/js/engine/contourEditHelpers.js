@@ -19,9 +19,17 @@ import {
   offsetPolygonAndFitBezierMm,
   validateContoursGeometry,
 } from './bleedContourEngine.js';
+import {
+  clipper2OffsetContourMm,
+  clipper2UnionContoursMm,
+  clipper2GenerateBleedFromCutMm,
+  clipper2ClampBleedsAgainstNeighborCutsMm,
+  clipper2ContoursOverlapMm,
+} from './clipper2GeometryEngine.js';
 
 export const DIELINE_MODES = Object.freeze({
   ORIGINAL: 'original',
+  PRINTED_OUTLINE: 'printed_outline',
   PNG_ALPHA: 'png_alpha',
   BLEED_EDGE: 'bleed_edge',
   NONE: 'none',
@@ -29,6 +37,7 @@ export const DIELINE_MODES = Object.freeze({
 
 export const DIELINE_MODE_OPTIONS = Object.freeze([
   { id: DIELINE_MODES.ORIGINAL, label: 'Theo hình gốc' },
+  { id: DIELINE_MODES.PRINTED_OUTLINE, label: 'Theo viền đen/màu' },
   { id: DIELINE_MODES.PNG_ALPHA, label: 'Theo biên trong suốt PNG' },
   { id: DIELINE_MODES.BLEED_EDGE, label: 'Theo mép tràn lề' },
   { id: DIELINE_MODES.NONE, label: 'Không vẽ đường cắt' },
@@ -1507,7 +1516,66 @@ export function mergeSelectedContours(contoursMm, selectedIndices = [], options 
   }
 
   let mergedCut = null;
-  if (selectedRings.length >= 2) {
+
+  // Tier 1: Exact 64-bit Clipper2 Boolean Union when selected contours overlap or touch
+  // (0.000 mm bloat, zero self-intersections, Schneider cubic Bézier preservation).
+  // Disjoint stickers (> 0.35 mm gap) continue to the smooth organic capsule-bridge path below.
+  const selectedPolys = matchedPositions.map((pos) => contoursMm[pos]).filter(Boolean);
+  if (selectedPolys.length >= 2) {
+    try {
+      const m = selectedPolys.length;
+      const adj = Array.from({ length: m }, () => []);
+      for (let a = 0; a < m; a++) {
+        for (let b = a + 1; b < m; b++) {
+          const ov = clipper2ContoursOverlapMm(selectedPolys[a], selectedPolys[b]);
+          if (ov.overlaps) {
+            adj[a].push(b);
+            adj[b].push(a);
+          } else {
+            // Also treat contours within <= 0.35 mm of each other as touching
+            const ra = selectedRings[a];
+            const rb = selectedRings[b];
+            if (ra && rb) {
+              let minD = Infinity;
+              const sa = Math.max(1, Math.floor(ra.length / 64));
+              const sb = Math.max(1, Math.floor(rb.length / 64));
+              for (let ia = 0; ia < ra.length && minD > 0.35; ia += sa) {
+                for (let ib = 0; ib < rb.length && minD > 0.35; ib += sb) {
+                  const d = Math.hypot(ra[ia][0] - rb[ib][0], ra[ia][1] - rb[ib][1]);
+                  if (d < minD) minD = d;
+                }
+              }
+              if (minD <= 0.35) {
+                adj[a].push(b);
+                adj[b].push(a);
+              }
+            }
+          }
+        }
+      }
+      const vis = new Set([0]);
+      const q = [0];
+      while (q.length > 0) {
+        const u = q.shift();
+        for (const v of adj[u]) {
+          if (!vis.has(v)) {
+            vis.add(v);
+            q.push(v);
+          }
+        }
+      }
+      if (vis.size === m) {
+        const unionRes = clipper2UnionContoursMm(selectedPolys, { fitErrorMm: 0.015 });
+        if (Array.isArray(unionRes) && unionRes.length === 1 && unionRes[0].length >= 3) {
+          mergedCut = unionRes[0];
+        }
+      }
+    } catch {
+      mergedCut = null;
+    }
+  }
+
+  if (!mergedCut && selectedRings.length >= 2) {
     const ub = polyBoundsMm(allPts);
     const padMm = 4.0;
     const x0 = ub.minX - padMm;
@@ -1673,9 +1741,16 @@ export function mergeSelectedContours(contoursMm, selectedIndices = [], options 
   if (oldBleeds && oldBleeds.length === contoursMm.length) {
     if (effBleedMm > 0.05) {
       try {
-        mergedBleed = precisionBleedFromCut(mergedCut, effBleedMm, {});
+        mergedBleed = clipper2GenerateBleedFromCutMm(mergedCut, effBleedMm, { fitErrorMm: 0.012 });
       } catch {
         mergedBleed = null;
+      }
+      if (!mergedBleed) {
+        try {
+          mergedBleed = precisionBleedFromCut(mergedCut, effBleedMm, {});
+        } catch {
+          mergedBleed = null;
+        }
       }
       if (!mergedBleed) {
         mergedBleed = buildPureJsPrecisionBleedFromCut(mergedCut, effBleedMm, {});
@@ -2571,9 +2646,16 @@ export function resolvePairwiseContourCollisionsMm(
       const cutPoly = outContours[k];
       let newBleed = null;
       try {
-        newBleed = precisionBleedFromCut(cutPoly, bleedOffsetMm, fitOpts);
+        newBleed = clipper2GenerateBleedFromCutMm(cutPoly, bleedOffsetMm, { fitErrorMm: 0.012 });
       } catch {
         newBleed = null;
+      }
+      if (!newBleed) {
+        try {
+          newBleed = precisionBleedFromCut(cutPoly, bleedOffsetMm, fitOpts);
+        } catch {
+          newBleed = null;
+        }
       }
       if (!newBleed) {
         newBleed = buildPureJsPrecisionBleedFromCut(cutPoly, bleedOffsetMm, fitOpts);
@@ -2810,9 +2892,16 @@ export function splitContoursByKnifeStrokesMm(
         let bPiece = null;
         if (bleedOffsetMm > 0.05) {
           try {
-            bPiece = precisionBleedFromCut(cutPiece, bleedOffsetMm, fitOpts);
+            bPiece = clipper2GenerateBleedFromCutMm(cutPiece, bleedOffsetMm, { fitErrorMm: 0.012 });
           } catch {
             bPiece = null;
+          }
+          if (!bPiece) {
+            try {
+              bPiece = precisionBleedFromCut(cutPiece, bleedOffsetMm, fitOpts);
+            } catch {
+              bPiece = null;
+            }
           }
           if (!bPiece) {
             bPiece = buildPureJsPrecisionBleedFromCut(cutPiece, bleedOffsetMm, fitOpts);
@@ -2841,4 +2930,404 @@ export function splitContoursByKnifeStrokesMm(
     { targetBleedMm: bleedOffsetMm > 0.05 ? bleedOffsetMm : null }
   );
   return outContours;
+}
+
+/**
+ * Upgrade any array of CUT contours (e.g. from raster tracing with bleedOffsetMm: 0)
+ * by generating exact 64-bit Clipper2 BLEED contours + exact neighbor-CUT bleed clamping.
+ * Eliminates the legacy 16M-pixel bitmap budget cap on 50+ sticker sheets and large banners,
+ * and guarantees 0 bleed self-intersections with <= 0.005 mm radial accuracy.
+ */
+export function upgradeRasterBleedsWithClipper2(
+  tracedContours,
+  totalWidthMm = 210,
+  totalHeightMm = 297,
+  bleedOffsetMm = 0
+) {
+  if (!Array.isArray(tracedContours)) return tracedContours;
+  const bMm = Number(bleedOffsetMm) || 0;
+  if (tracedContours.length === 0 || bMm <= 0.05) {
+    tracedContours.bleedContoursMm = [];
+    tracedContours.bleedReport = [];
+    tracedContours.validation = validateContoursGeometry(
+      tracedContours,
+      [],
+      totalWidthMm,
+      totalHeightMm,
+      { targetBleedMm: null }
+    );
+    return tracedContours;
+  }
+
+  const rawBleeds = [];
+  const bleedReport = [];
+  for (let i = 0; i < tracedContours.length; i++) {
+    const cut = tracedContours[i];
+    let bleed = null;
+    try {
+      bleed = clipper2GenerateBleedFromCutMm(cut, bMm, { maxBezierErrorMm: 0.005 });
+    } catch {
+      bleed = null;
+    }
+    if (!bleed) {
+      bleed = buildPureJsPrecisionBleedFromCut(cut, bMm, {}) || expandPolyOutwardMm(cut, bMm);
+    }
+    if (bleed) {
+      bleed.compIdx = cut.compIdx !== undefined ? cut.compIdx : i;
+    }
+    rawBleeds.push(bleed);
+    bleedReport.push({
+      stickerIndex: i,
+      compIdx: cut.compIdx !== undefined ? cut.compIdx : i,
+      targetBleedMm: bMm,
+      engine: String(bleed?.fallbackMethod || '').startsWith('clipper2') ? 'clipper2' : 'fallback',
+      clampedToNeighbor: false,
+      invalid: !bleed || bleed.length < 3,
+    });
+  }
+
+  const clampedBleeds =
+    tracedContours.length >= 2
+      ? clipper2ClampBleedsAgainstNeighborCutsMm(tracedContours, rawBleeds, {
+          minClearanceMm: 0.15,
+          maxBezierErrorMm: 0.005,
+        })
+      : rawBleeds;
+
+  for (let i = 0; i < clampedBleeds.length; i++) {
+    if (clampedBleeds[i]?.sourceMeta?.clampedToNeighbor && bleedReport[i]) {
+      bleedReport[i].clampedToNeighbor = true;
+    }
+  }
+
+  tracedContours.bleedContoursMm = clampedBleeds;
+  tracedContours.bleedReport = bleedReport;
+  tracedContours.validation = validateContoursGeometry(
+    tracedContours,
+    clampedBleeds,
+    totalWidthMm,
+    totalHeightMm,
+    { targetBleedMm: bMm }
+  );
+  return tracedContours;
+}
+
+/**
+ * Read embedded physical DPI from a PNG file's `pHYs` chunk (unitSpecifier === 1 -> pixels per meter).
+ * Returns `{ dpiX, dpiY }` if present and sane (50..2400 DPI), otherwise `null`.
+ */
+export function readPngPhysicalDpi(bytes) {
+  if (!bytes || bytes.length < 33) return null;
+  // PNG signature: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47 ||
+    bytes[4] !== 0x0d || bytes[5] !== 0x0a || bytes[6] !== 0x1a || bytes[7] !== 0x0a
+  ) {
+    return null;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let pos = 8;
+  while (pos + 12 <= bytes.length) {
+    const len = view.getUint32(pos, false);
+    const t0 = bytes[pos + 4];
+    const t1 = bytes[pos + 5];
+    const t2 = bytes[pos + 6];
+    const t3 = bytes[pos + 7];
+    // 'pHYs' = 0x70 0x48 0x59 0x73
+    if (t0 === 0x70 && t1 === 0x48 && t2 === 0x59 && t3 === 0x73 && len === 9 && pos + 8 + 9 <= bytes.length) {
+      const ppuX = view.getUint32(pos + 8, false);
+      const ppuY = view.getUint32(pos + 12, false);
+      const unit = bytes[pos + 16];
+      if (unit === 1 && ppuX > 0 && ppuY > 0) {
+        const dpiX = Math.round(ppuX * 0.0254);
+        const dpiY = Math.round(ppuY * 0.0254);
+        if (dpiX >= 50 && dpiX <= 2400 && dpiY >= 50 && dpiY <= 2400) {
+          return { dpiX, dpiY };
+        }
+      }
+      return null;
+    }
+    // Stop at IDAT or IEND
+    if ((t0 === 0x49 && t1 === 0x44 && t2 === 0x41 && t3 === 0x54) || (t0 === 0x49 && t1 === 0x45 && t2 === 0x4e && t3 === 0x44)) {
+      break;
+    }
+    pos += 12 + len;
+  }
+  return null;
+}
+
+/**
+ * Check whether an uploaded raster canvas has a transparent background (e.g. cut-ready PNG with alpha=0 corners).
+ */
+export function detectTransparentArtworkCanvas(surface) {
+  const buf = readRgbaBuffer(surface);
+  if (!buf || buf.width < 4 || buf.height < 4) return false;
+  const { width: w, height: h, data } = buf;
+  const corners = [
+    0,
+    (w - 1) * 4,
+    (h - 1) * w * 4,
+    (h * w - 1) * 4,
+  ];
+  const cornersTransparent = corners.every((idx) => data[idx + 3] < 30);
+  if (!cornersTransparent) return false;
+  // Also ensure there are actual opaque artwork pixels so empty canvases don't trigger falsely
+  const stride = Math.max(1, Math.floor((w * h) / 4000));
+  let opaqueHits = 0;
+  for (let p = 0; p < w * h; p += stride) {
+    if (data[p * 4 + 3] >= 200) {
+      opaqueHits++;
+      if (opaqueHits >= 8) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Extract enclosed interior transparent holes (alpha < 64 completely surrounded by opaque artwork,
+ * e.g. oval punch-out holes, letter-O cavities, hang-holes) from a transparent PNG/canvas
+ * and attach them as smooth Schneider-Bézier CCW `holesMm` onto their owning CUT contours.
+ *
+ * Strictly ignores opaque white interior artwork (alpha >= 128) so white bellies, letters,
+ * or paper flaps on stickers are NEVER misclassified as cut-out holes.
+ */
+export function attachRasterInteriorHolesMm(
+  sourceCanvas,
+  contoursMm,
+  totalWidthMm,
+  totalHeightMm,
+  {
+    offsetMm = 0,
+    minHoleAreaMm2 = 5.0,
+    alphaHoleThreshold = 64,
+    alphaOpaqueThreshold = 128,
+  } = {}
+) {
+  if (!sourceCanvas || !Array.isArray(contoursMm) || contoursMm.length === 0) return contoursMm;
+  if (!(totalWidthMm > 0) || !(totalHeightMm > 0)) return contoursMm;
+  const buf = readRgbaBuffer(sourceCanvas);
+  if (!buf || buf.width < 8 || buf.height < 8) return contoursMm;
+
+  const { width: w, height: h, data } = buf;
+  const totalPx = w * h;
+  const pxPerMmX = w / totalWidthMm;
+  const pxPerMmY = h / totalHeightMm;
+  const mm2PerPx = 1 / (pxPerMmX * pxPerMmY);
+
+  // Build opaque mask and check if any transparent pixels exist at all
+  const opaque = new Uint8Array(totalPx);
+  let transparentCount = 0;
+  for (let p = 0; p < totalPx; p++) {
+    const a = data[p * 4 + 3];
+    if (a >= alphaOpaqueThreshold) {
+      opaque[p] = 1;
+    } else if (a < alphaHoleThreshold) {
+      transparentCount++;
+    }
+  }
+  if (transparentCount < 16) return contoursMm;
+
+  // 4-connected exterior flood fill over non-opaque pixels from all 4 canvas edges
+  const extBg = floodFillExteriorBg(opaque, w, h);
+
+  // Strictly enclosed transparent cavities (alpha < alphaHoleThreshold AND unreachable from exterior)
+  const holeMask = new Uint8Array(totalPx);
+  let holePxTotal = 0;
+  for (let p = 0; p < totalPx; p++) {
+    if (!extBg[p] && data[p * 4 + 3] < alphaHoleThreshold) {
+      holeMask[p] = 1;
+      holePxTotal++;
+    }
+  }
+  if (holePxTotal < 16 || holePxTotal * mm2PerPx < minHoleAreaMm2) return contoursMm;
+
+  // Connected-component labeling of interior hole cavities
+  const labels = new Int32Array(totalPx);
+  const queue = new Int32Array(totalPx);
+  const components = [];
+  let nextLabel = 0;
+
+  for (let p = 0; p < totalPx; p++) {
+    if (!holeMask[p] || labels[p]) continue;
+    nextLabel++;
+    let head = 0;
+    let tail = 0;
+    labels[p] = nextLabel;
+    queue[tail++] = p;
+    let minX = w, maxX = 0, minY = h, maxY = 0;
+    let sumX = 0, sumY = 0, cnt = 0;
+    while (head < tail) {
+      const cur = queue[head++];
+      const cx = cur % w;
+      const cy = (cur - cx) / w;
+      if (cx < minX) minX = cx;
+      if (cx > maxX) maxX = cx;
+      if (cy < minY) minY = cy;
+      if (cy > maxY) maxY = cy;
+      sumX += cx;
+      sumY += cy;
+      cnt++;
+
+      if (cx > 0 && holeMask[cur - 1] && !labels[cur - 1]) {
+        labels[cur - 1] = nextLabel;
+        queue[tail++] = cur - 1;
+      }
+      if (cx + 1 < w && holeMask[cur + 1] && !labels[cur + 1]) {
+        labels[cur + 1] = nextLabel;
+        queue[tail++] = cur + 1;
+      }
+      if (cy > 0 && holeMask[cur - w] && !labels[cur - w]) {
+        labels[cur - w] = nextLabel;
+        queue[tail++] = cur - w;
+      }
+      if (cy + 1 < h && holeMask[cur + w] && !labels[cur + w]) {
+        labels[cur + w] = nextLabel;
+        queue[tail++] = cur + w;
+      }
+    }
+    const areaMm2 = cnt * mm2PerPx;
+    if (areaMm2 >= minHoleAreaMm2 && cnt >= 24) {
+      components.push({
+        label: nextLabel,
+        minX,
+        maxX,
+        minY,
+        maxY,
+        cxMm: (sumX / cnt + 0.5) / pxPerMmX,
+        cyMm: (sumY / cnt + 0.5) / pxPerMmY,
+        areaMm2,
+      });
+    }
+  }
+  if (components.length === 0) return contoursMm;
+
+  // Precompute outer rings + areas for ownership matching
+  const outerRings = contoursMm.map((c) => flattenContourRingMm(c));
+  const outerAreas = outerRings.map((r) => {
+    let a = 0;
+    for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+      a += r[j][0] * r[i][1] - r[i][0] * r[j][1];
+    }
+    return Math.abs(a) * 0.5;
+  });
+
+  const effOff = Number(offsetMm) || 0;
+  for (const comp of components) {
+    // Match smallest enclosing outer contour
+    let ownerIdx = -1;
+    let ownerArea = Infinity;
+    for (let i = 0; i < outerRings.length; i++) {
+      if (outerRings[i].length < 3 || outerAreas[i] <= comp.areaMm2 * 1.25) continue;
+      if (pointInPolygonMm(outerRings[i], comp.cxMm, comp.cyMm) && outerAreas[i] < ownerArea) {
+        ownerArea = outerAreas[i];
+        ownerIdx = i;
+      }
+    }
+    if (ownerIdx < 0) continue;
+
+    // Extract padded local binary mask for crisp loop tracing
+    const pad = 3;
+    const lx0 = Math.max(0, comp.minX - pad);
+    const ly0 = Math.max(0, comp.minY - pad);
+    const lx1 = Math.min(w - 1, comp.maxX + pad);
+    const ly1 = Math.min(h - 1, comp.maxY + pad);
+    const lw = lx1 - lx0 + 1;
+    const lh = ly1 - ly0 + 1;
+    const localMask = new Uint8Array(lw * lh);
+    for (let y = ly0; y <= ly1; y++) {
+      const srcRow = y * w;
+      const dstRow = (y - ly0) * lw;
+      for (let x = lx0; x <= lx1; x++) {
+        if (labels[srcRow + x] === comp.label) {
+          localMask[dstRow + (x - lx0)] = 1;
+        }
+      }
+    }
+
+    // Fill any tiny islands inside the hole mask so the hole loop is clean & simple
+    const locExt = floodFillExteriorBg(localMask, lw, lh);
+    for (let p = 0; p < lw * lh; p++) localMask[p] = locExt[p] ? 0 : 1;
+
+    const loopPx = traceSingleMaskLoopPx(localMask, lw, lh);
+    if (!loopPx || loopPx.length < 4) continue;
+
+    // Gentle 2-pass Chaikin/Laplacian sub-pixel smoothing to eliminate 1px staircase before Clipper2 + Schneider Bezier
+    let ptsMm = loopPx.map(([px, py]) => [(lx0 + px + 0.5) / pxPerMmX, (ly0 + py + 0.5) / pxPerMmY]);
+    for (let pass = 0; pass < 2; pass++) {
+      const m = ptsMm.length;
+      const next = new Array(m);
+      for (let k = 0; k < m; k++) {
+        const pPrev = ptsMm[(k - 1 + m) % m];
+        const pCurr = ptsMm[k];
+        const pNext = ptsMm[(k + 1) % m];
+        next[k] = [
+          pPrev[0] * 0.25 + pCurr[0] * 0.5 + pNext[0] * 0.25,
+          pPrev[1] * 0.25 + pCurr[1] * 0.5 + pNext[1] * 0.25,
+        ];
+      }
+      ptsMm = next;
+    }
+
+    // Expanding outer cut by +offsetMm shrinks interior hole by -offsetMm (matching Illustrator Offset Path)
+    const built = clipper2OffsetContourMm(ptsMm, -effOff, {
+      joinType: 'round',
+      maxBezierErrorMm: 0.015,
+      cornerAngleDeg: 35,
+      offsetHoles: false,
+    });
+    if (!built || built.length < 3) continue;
+
+    // Enforce CCW winding for interior hole (opposite CW outer contour)
+    let hArea2 = 0;
+    for (let i = 0, j = built.length - 1; i < built.length; j = i++) {
+      hArea2 += built[j][0] * built[i][1] - built[i][0] * built[j][1];
+    }
+    let holeOut = built;
+    if (hArea2 > 0) {
+      // Reverse both polygon & Bezier commands so CCW winding is preserved consistently
+      const revPts = [...built].reverse();
+      const revBeziers = [];
+      if (Array.isArray(built.beziersMm) && built.beziersMm.length >= 2) {
+        const segs = [];
+        let cur = null;
+        for (const cmd of built.beziersMm) {
+          if (cmd.type === 'M' && cmd.to) {
+            cur = cmd.to;
+          } else if (cmd.type === 'L' && cur && cmd.to) {
+            segs.push({ type: 'L', from: cur, to: cmd.to });
+            cur = cmd.to;
+          } else if (cmd.type === 'C' && cur && cmd.c1 && cmd.c2 && cmd.to) {
+            segs.push({ type: 'C', from: cur, c1: cmd.c1, c2: cmd.c2, to: cmd.to });
+            cur = cmd.to;
+          }
+        }
+        if (segs.length > 0) {
+          revBeziers.push({ type: 'M', to: segs[segs.length - 1].to });
+          for (let s = segs.length - 1; s >= 0; s--) {
+            const sg = segs[s];
+            if (sg.type === 'L') {
+              revBeziers.push({ type: 'L', to: sg.from });
+            } else {
+              revBeziers.push({ type: 'C', c1: sg.c2, c2: sg.c1, to: sg.from });
+            }
+          }
+        }
+      }
+      holeOut = revPts;
+      holeOut.beziersMm = revBeziers.length >= 2 ? revBeziers : buildLineBeziersFromPoly(revPts);
+    }
+
+    holeOut.closed = true;
+    holeOut.isHole = true;
+    holeOut.winding = 'CCW';
+    holeOut.compIdx = contoursMm[ownerIdx].compIdx ?? ownerIdx;
+    holeOut.provenance = contoursMm[ownerIdx].provenance;
+
+    if (!Array.isArray(contoursMm[ownerIdx].holesMm)) {
+      contoursMm[ownerIdx].holesMm = [];
+    }
+    contoursMm[ownerIdx].holesMm.push(holeOut);
+  }
+
+  return contoursMm;
 }

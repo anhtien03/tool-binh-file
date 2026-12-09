@@ -26,8 +26,13 @@ import {
 import {
   runVectorFirstPdfImport,
   resolveVectorFirstContours,
+  unionOverlappingVectorRootsWithClipper2,
   CONTOUR_PROVENANCE,
 } from '../engine/vectorFirstPipeline.js';
+import {
+  extractPrintedOutlineContoursFromCanvas,
+  erasePrintedOutlineAlongContoursOnCanvas,
+} from '../engine/outlineContourExtractor.js';
 import {
   PAGE_STAGE,
   PAGE_STAGE_META,
@@ -52,6 +57,10 @@ import {
   resolvePairwiseContourCollisionsMm,
   hitTestStickerAtMm,
   splitContoursByKnifeStrokesMm,
+  upgradeRasterBleedsWithClipper2,
+  attachRasterInteriorHolesMm,
+  readPngPhysicalDpi,
+  detectTransparentArtworkCanvas,
 } from '../engine/contourEditHelpers.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.mjs';
@@ -100,6 +109,9 @@ export default function BleedAndContourStudio({
   }, [renderedCanvas]);
   const [showAdvancedTrace, setShowAdvancedTrace] = useState(false);
   const [dielineMode, setDielineMode] = useState(DIELINE_MODES.ORIGINAL);
+  const [stripPrintedOutlineOnPrint, setStripPrintedOutlineOnPrint] = useState(true);
+  const [includeOutlineSatellites, setIncludeOutlineSatellites] = useState(false);
+  const [confirmedClipper2Union, setConfirmedClipper2Union] = useState(false);
   const [shadowRemovalMode, setShadowRemovalMode] = useState('keep');
   const [antiAliasPct, setAntiAliasPct] = useState(50);
   const [fidelityPct, setFidelityPct] = useState(50);
@@ -130,6 +142,40 @@ export default function BleedAndContourStudio({
   const [cleanPrintedOutlines, setCleanPrintedOutlines] = useState(true); // Auto-remove broken 1px gray outlines & merge close satellites
   const [ignoreCornerMarks, setIgnoreCornerMarks] = useState(true);
   const [contoursMm, setContoursMm] = useState([]);
+
+  // Non-destructive print artwork canvas: when Printed-Outline mode is active and outline stripping
+  // is enabled, erase the 1px printed die-line along the traced CUT loop BEFORE bleed fill & export
+  // so bleed fills with pure clean edge color (e.g. #ffffff) instead of dark gray outline artifacts.
+  const printArtworkCanvas = useMemo(() => {
+    if (!renderedCanvas) return null;
+    if (
+      subMode === 'contour' &&
+      dielineMode === DIELINE_MODES.PRINTED_OUTLINE &&
+      stripPrintedOutlineOnPrint &&
+      Array.isArray(contoursMm) &&
+      contoursMm.length > 0
+    ) {
+      try {
+        return erasePrintedOutlineAlongContoursOnCanvas(renderedCanvas, contoursMm, sizeMm.w, sizeMm.h, {
+          erasureBandMm: 0.45,
+          fillRgb: [255, 255, 255],
+        });
+      } catch {
+        return renderedCanvas;
+      }
+    }
+    return renderedCanvas;
+  }, [renderedCanvas, subMode, dielineMode, stripPrintedOutlineOnPrint, contoursMm, sizeMm.w, sizeMm.h]);
+
+  const effectiveTransparentArtworkCanvas = useMemo(() => {
+    if (!printArtworkCanvas) return null;
+    if (printArtworkCanvas === renderedCanvas) return transparentArtworkCanvas;
+    try {
+      return buildPaperTransparentCanvas(printArtworkCanvas);
+    } catch {
+      return printArtworkCanvas;
+    }
+  }, [printArtworkCanvas, renderedCanvas, transparentArtworkCanvas]);
   const [imagePlacementsMm, setImagePlacementsMm] = useState([]);
   const [vectorImportResult, setVectorImportResult] = useState(null);
   const [pdfTrimBleedInfo, setPdfTrimBleedInfo] = useState(null);
@@ -217,6 +263,7 @@ export default function BleedAndContourStudio({
       setVectorImportResult(cached.vecRes);
       setPdfTrimBleedInfo(cached.trimBleedInfo || null);
       setForceRasterFallback(false);
+      setConfirmedClipper2Union(false);
       if (cached.vecRes?.status === 'OK') {
         setOffsetMm(0);
         setShapeMode('auto');
@@ -511,13 +558,111 @@ export default function BleedAndContourStudio({
           continue;
         }
 
-        const resolved = resolveVectorFirstContours(cachedPg.vecRes, {
+        let resolved = resolveVectorFirstContours(cachedPg.vecRes, {
           offsetMm,
           bleedOffsetMm: applyBleedFill ? effBleedMm : 0,
           shapeMode,
           pageWidthMm: cachedPg.vecRes?.pageWidthMm || cachedPg.wMm,
           pageHeightMm: cachedPg.vecRes?.pageHeightMm || cachedPg.hMm,
         });
+
+        // Full multi-page fallback chain: Vector -> TrimBox -> Printed-Outline / Raster + Clipper2 Bleed
+        if (!resolved.contoursMm || resolved.contoursMm.length === 0) {
+          let fallbackContours = null;
+          let fallbackProvenance = CONTOUR_PROVENANCE.RASTER_DERIVED;
+
+          // Tier 2: Explicit PDF TrimBox / single-label rectangular trim
+          let pgTrimInfo = cachedPg.trimBleedInfo;
+          if (!pgTrimInfo) {
+            try {
+              pgTrimInfo = await extractPdfTrimBleedBoxesMm(bytes, pNum);
+              cachedPg.trimBleedInfo = pgTrimInfo;
+            } catch {
+              pgTrimInfo = null;
+            }
+          }
+          if (
+            inputMode === 'single' &&
+            (pgTrimInfo?.hasExplicitTrimBox || shapeMode === 'rect')
+          ) {
+            const effTrim = pgTrimInfo?.hasExplicitTrimBox
+              ? pgTrimInfo
+              : {
+                  hasExplicitTrimBox: true,
+                  hasExistingBleed: false,
+                  existingBleedMm: { top: 0, right: 0, bottom: 0, left: 0, min: 0 },
+                  pageWidthMm: cachedPg.wMm,
+                  pageHeightMm: cachedPg.hMm,
+                  trimRectMm: { x: 0, y: 0, w: cachedPg.wMm, h: cachedPg.hMm },
+                };
+            fallbackContours = buildContourFromTrimBoxMm(effTrim, {
+              offsetMm,
+              extraBleedMm: applyBleedFill ? effBleedMm : 0,
+            });
+            fallbackProvenance = CONTOUR_PROVENANCE.VECTOR_ORIGINAL;
+          }
+
+          // Tier 3: Printed-Outline or Raster trace + exact Clipper2 Bleed
+          if ((!fallbackContours || fallbackContours.length === 0) && cachedPg.canvas) {
+            if (dielineMode === DIELINE_MODES.PRINTED_OUTLINE) {
+              fallbackContours = extractPrintedOutlineContoursFromCanvas(
+                cachedPg.canvas,
+                cachedPg.wMm,
+                cachedPg.hMm,
+                {
+                  offsetMm,
+                  bleedOffsetMm: applyBleedFill ? effBleedMm : 0,
+                  includeExternalSatellites: includeOutlineSatellites,
+                  minAreaMm2,
+                }
+              );
+              fallbackContours.provenance = CONTOUR_PROVENANCE.RASTER_DERIVED;
+            } else {
+              const pgTraceCanvas = preprocessCanvasForTracing(cachedPg.canvas, {
+                shadowRemovalMode,
+                forcePngAlpha: dielineMode === DIELINE_MODES.PNG_ALPHA,
+                whiteThreshold: whiteBgThreshold,
+                cleanPrintedOutlines,
+              });
+              const tracedPg = extractStickerContoursFromImage(
+                pgTraceCanvas,
+                cachedPg.wMm,
+                cachedPg.hMm,
+                {
+                  offsetMm,
+                  bleedOffsetMm: 0,
+                  smoothLevel,
+                  simplifyMm,
+                  cornerAngleDeg,
+                  minAreaMm2,
+                  mergeGapMm,
+                  shapeMode,
+                  detailMode,
+                  ignoreCornerMarks,
+                }
+              );
+              attachRasterInteriorHolesMm(cachedPg.canvas, tracedPg, cachedPg.wMm, cachedPg.hMm, {
+                offsetMm,
+              });
+              upgradeRasterBleedsWithClipper2(
+                tracedPg,
+                cachedPg.wMm,
+                cachedPg.hMm,
+                applyBleedFill ? effBleedMm : 0
+              );
+              tracedPg.provenance = CONTOUR_PROVENANCE.RASTER_DERIVED;
+              fallbackContours = tracedPg;
+            }
+          }
+
+          if (fallbackContours && fallbackContours.length > 0) {
+            resolved = {
+              mode: 'FALLBACK_RESOLVED',
+              provenance: fallbackProvenance,
+              contoursMm: fallbackContours,
+            };
+          }
+        }
 
         if (!resolved.contoursMm || resolved.contoursMm.length === 0) {
           updatePageStateRecord(pNum, {
@@ -528,7 +673,7 @@ export default function BleedAndContourStudio({
             hasBleed: false,
             contourCount: 0,
             bleedSignature: null,
-            errorMessage: 'Không tìm thấy đường bế vector hợp lệ',
+            errorMessage: 'Không tìm thấy đường bế vector hoặc raster hợp lệ',
           });
           continue;
         }
@@ -542,15 +687,25 @@ export default function BleedAndContourStudio({
           errorMessage: null,
         });
 
+        const basePgCanvas =
+          dielineMode === DIELINE_MODES.PRINTED_OUTLINE && stripPrintedOutlineOnPrint
+            ? erasePrintedOutlineAlongContoursOnCanvas(
+                cachedPg.canvas,
+                resolved.contoursMm,
+                cachedPg.wMm,
+                cachedPg.hMm,
+                { erasureBandMm: 0.45, fillRgb: [255, 255, 255] }
+              )
+            : cachedPg.canvas;
         const cleanPgCanvas = applyBleedFill
           ? buildBleedFilledExportCanvas(
-            cachedPg.canvas,
-            buildPaperTransparentCanvas(cachedPg.canvas),
+            basePgCanvas,
+            buildPaperTransparentCanvas(basePgCanvas),
             { w: cachedPg.wMm, h: cachedPg.hMm },
             resolved.contoursMm,
             { mode: contourBleedFillMode, solidColorHex: contourBleedColorHex }
           )
-          : cachedPg.canvas;
+          : basePgCanvas;
         const pgBlob = await new Promise((resolve) => cleanPgCanvas.toBlob(resolve, 'image/png'));
         if (!pgBlob) {
           updatePageStateRecord(pNum, {
@@ -648,6 +803,7 @@ export default function BleedAndContourStudio({
         setHandoffWarning('');
         setVectorImportResult(null);
         setForceRasterFallback(false);
+      setConfirmedClipper2Union(false);
         setOffsetMm(cachedBleed.savedStudioState?.offsetMm ?? 0.5);
         setImagePlacementsMm([]);
         setTotalPdfPages(1);
@@ -704,6 +860,7 @@ export default function BleedAndContourStudio({
         setHandoffWarning('');
         setVectorImportResult(null);
         setForceRasterFallback(false);
+      setConfirmedClipper2Union(false);
         setOffsetMm(0.5);
         setImagePlacementsMm([]);
         setTotalPdfPages(1);
@@ -715,22 +872,40 @@ export default function BleedAndContourStudio({
           img.onload = res;
           img.onerror = res;
         });
-        // Default 300 DPI assumption for PNG/JPG -> mm (editable by user)
-        const wMm = Math.round(((img.width / 300) * 25.4) * 10) / 10;
-        const hMm = Math.round(((img.height / 300) * 25.4) * 10) / 10;
+        // Prefer embedded PNG pHYs physical DPI when present; otherwise fall back to 300 DPI (editable by user)
+        let dpiX = TARGET_PRINT_DPI;
+        let dpiY = TARGET_PRINT_DPI;
+        if (file.type === 'image/png' || lowerName.endsWith('.png')) {
+          try {
+            const imgBytes = await getCachedFileBytes(file);
+            const phys = readPngPhysicalDpi(imgBytes);
+            if (phys) {
+              dpiX = phys.dpiX;
+              dpiY = phys.dpiY;
+            }
+          } catch {
+            // fallback to 300 DPI
+          }
+        }
+        const wMm = Math.round(((img.width / dpiX) * 25.4) * 10) / 10;
+        const hMm = Math.round(((img.height / dpiY) * 25.4) * 10) / 10;
         const resolvedSize = { w: Math.max(10, wMm), h: Math.max(10, hMm) };
         setSizeMm(resolvedSize);
-        setActualDpi(TARGET_PRINT_DPI);
+        setActualDpi(dpiX);
         const c = document.createElement('canvas');
         c.width = img.width;
         c.height = img.height;
         c.getContext('2d', { willReadFrequently: true }).drawImage(img, 0, 0);
+        // Cut-ready transparent PNGs (alpha=0 corners) default to offset=0mm so CUT hugs the exact artwork edge
+        // without pushing +0.5mm into transparent space or mis-sampling white bleed!
+        const isTransparentPng = detectTransparentArtworkCanvas(c);
+        setOffsetMm(isTransparentPng ? 0 : 0.5);
         setRenderedCanvas(c);
         setCachedBleedStudioDoc(file, {
           sourceType: 'image',
           canvas: c,
           sizeMm: resolvedSize,
-          actualDpi: TARGET_PRINT_DPI,
+          actualDpi: dpiX,
         });
         URL.revokeObjectURL(url);
       }
@@ -1002,10 +1177,45 @@ useEffect(() => {
         return;
       }
 
+      // Printed-Outline Mode ("Theo viền đen/màu"): dedicated 1px hairline outline tracker + watershed + Clipper2
+      if (dielineMode === DIELINE_MODES.PRINTED_OUTLINE) {
+        const outlined = extractPrintedOutlineContoursFromCanvas(
+          renderedCanvas,
+          sizeMm.w,
+          sizeMm.h,
+          {
+            offsetMm,
+            bleedOffsetMm: showBleedContour ? bleedOffsetMm : 0,
+            includeExternalSatellites: includeOutlineSatellites,
+            minAreaMm2,
+          }
+        );
+        if (runSeq !== traceSeqRef.current) return;
+        outlined.provenance = CONTOUR_PROVENANCE.RASTER_DERIVED;
+        const finalOutlined = applyPostContourEdits(outlined, { preserveOriginalVector: false });
+        setContoursMm(finalOutlined);
+        setContourProvenance({
+          provenance: CONTOUR_PROVENANCE.RASTER_DERIVED,
+          badgeLabel: 'VIỀN CÓ SẴN — CLIPPER2',
+          badgeTone: 'emerald',
+          selectionMode: 'PRINTED_OUTLINE_CLIPPER2',
+          fallbackReason: null,
+          warnings: [],
+          requiresUserConfirmation: false,
+          canClipper2Union: false,
+        });
+        if (finalOutlined?.validation?.errors?.length > 0) {
+          setError(`Cảnh báo hình học: ${finalOutlined.validation.errors[0]}`);
+        } else {
+          setError('');
+        }
+        return;
+      }
+
       // Vector First Pipeline for PDFs (Points A, B, C, E)
       let vectorSkippedInnerOrnament = false;
       if (sourceType === 'pdf' && vectorImportResult && !forceRasterFallback) {
-        const resolved = resolveVectorFirstContours(vectorImportResult, {
+        let resolved = resolveVectorFirstContours(vectorImportResult, {
           offsetMm,
           bleedOffsetMm: showBleedContour ? bleedOffsetMm : 0,
           shapeMode,
@@ -1013,6 +1223,18 @@ useEffect(() => {
           pageHeightMm: sizeMm.h,
           perStickerOverrides,
         });
+        if (
+          resolved.mode === 'REJECTED' &&
+          vectorImportResult?.source === 'AMBIGUOUS_OVERLAPPING_ROOTS' &&
+          confirmedClipper2Union
+        ) {
+          resolved = unionOverlappingVectorRootsWithClipper2(vectorImportResult, {
+            offsetMm,
+            bleedOffsetMm: showBleedContour ? bleedOffsetMm : 0,
+            pageWidthMm: sizeMm.w,
+            pageHeightMm: sizeMm.h,
+          });
+        }
         if (runSeq !== traceSeqRef.current) return;
 
         // Guard against PDFs without an explicit CutContour layer where inner vector ornaments
@@ -1023,6 +1245,7 @@ useEffect(() => {
           (resolved.mode === 'VECTOR_ORIGINAL' || resolved.mode === 'VECTOR_TRANSFORMED') &&
           vectorImportResult?.selectionMode !== 'EXPLICIT_CUT_LAYER' &&
           vectorImportResult?.selectionMode !== 'SMART_VECTOR_SET_PLANNER' &&
+          resolved.selectionMode !== 'CLIPPER2_UNION_CONFIRMED' &&
           Array.isArray(resolved.contoursMm) &&
           resolved.contoursMm.length > 0 &&
           renderedCanvas
@@ -1104,14 +1327,17 @@ useEffect(() => {
           setContourProvenance({
             provenance: resolved.provenance,
             badgeLabel:
-              resolved.mode === 'VECTOR_ORIGINAL'
-                ? 'PDF VECTOR — ORIGINAL'
-                : `PDF VECTOR — TRANSFORMED (${offsetMm > 0 ? '+' : ''}${offsetMm}mm)`,
+              resolved.selectionMode === 'CLIPPER2_UNION_CONFIRMED'
+                ? 'PDF VECTOR — CLIPPER2 UNION'
+                : resolved.mode === 'VECTOR_ORIGINAL'
+                  ? 'PDF VECTOR — ORIGINAL'
+                  : `PDF VECTOR — TRANSFORMED (${offsetMm > 0 ? '+' : ''}${offsetMm}mm)`,
             badgeTone: resolved.mode === 'VECTOR_ORIGINAL' ? 'emerald' : 'sky',
             selectionMode: resolved.selectionMode,
             fallbackReason: null,
             warnings: resolved.warnings || [],
             requiresUserConfirmation: false,
+            canClipper2Union: false,
           });
           if (finalVecContours?.validation?.errors?.length > 0) {
             setError(`Cảnh báo hình học: ${finalVecContours.validation.errors[0]}`);
@@ -1170,6 +1396,9 @@ useEffect(() => {
 
         if (resolved.mode === 'REJECTED' || resolved.mode === 'CONFIRM_RASTER_FOR_TRANSFORM') {
           // Points A & B: Do NOT silently drop vector, guess CUT, or leave stale exportable contours
+          const canClipper2Union =
+            resolved.mode === 'REJECTED' &&
+            vectorImportResult?.source === 'AMBIGUOUS_OVERLAPPING_ROOTS';
           setContoursMm([]);
           setContourProvenance({
             provenance: resolved.provenance,
@@ -1183,6 +1412,7 @@ useEffect(() => {
             warnings: resolved.warnings || [],
             requiresUserConfirmation: true,
             confirmationKind: resolved.mode,
+            canClipper2Union,
           });
           setError(resolved.warnings?.[0] || 'Cần xác nhận nguồn đường bế.');
           return;
@@ -1199,7 +1429,7 @@ useEffect(() => {
       });
       const traced = extractStickerContoursFromImage(traceInputCanvas, sizeMm.w, sizeMm.h, {
         offsetMm,
-        bleedOffsetMm: showBleedContour ? bleedOffsetMm : 0,
+        bleedOffsetMm: 0,
         smoothLevel,
         simplifyMm,
         cornerAngleDeg,
@@ -1212,6 +1442,15 @@ useEffect(() => {
         perStickerOverrides,
       });
       if (runSeq !== traceSeqRef.current) return;
+      attachRasterInteriorHolesMm(renderedCanvas, traced, sizeMm.w, sizeMm.h, {
+        offsetMm,
+      });
+      upgradeRasterBleedsWithClipper2(
+        traced,
+        sizeMm.w,
+        sizeMm.h,
+        showBleedContour ? bleedOffsetMm : 0
+      );
       traced.provenance = CONTOUR_PROVENANCE.RASTER_DERIVED;
       const finalTraced = applyPostContourEdits(traced, { preserveOriginalVector: false });
       setContoursMm(finalTraced);
@@ -1278,6 +1517,8 @@ useEffect(() => {
   contourBleedFillMode,
   shadowRemovalMode,
   dielineMode,
+  includeOutlineSatellites,
+  confirmedClipper2Union,
   manualMaskRevision,
   whiteBgThreshold,
   contourBleedColorHex,
@@ -1395,8 +1636,8 @@ useEffect(() => {
     // Contour mode: draw Bleed Color Fill underneath artwork + Cyan BleedContour + Magenta CutContour
     const effectiveFillMode = showBleedContour && bleedOffsetMm > 0 ? contourBleedFillMode : 'off';
     drawContourBleedFillPreview(ctx, {
-      rawCanvas: renderedCanvas,
-      transparentCanvas: transparentArtworkCanvas,
+      rawCanvas: printArtworkCanvas || renderedCanvas,
+      transparentCanvas: effectiveTransparentArtworkCanvas || transparentArtworkCanvas,
       sizeMm,
       contoursMm,
       padMm,
@@ -1504,7 +1745,7 @@ useEffect(() => {
       }
     }
   }
-}, [renderedCanvas, transparentArtworkCanvas, subMode, sizeMm, offsetMm, bleedOffsetMm, showBleedContour, contourBleedFillMode, contourBleedColorHex, contoursMm, bleedAllMm, bleedEdges, fillMode, solidColorHex, zoom, selectedStickerIdx, manualEditTool, selectedStickerIndices]);
+}, [renderedCanvas, printArtworkCanvas, transparentArtworkCanvas, effectiveTransparentArtworkCanvas, subMode, sizeMm, offsetMm, bleedOffsetMm, showBleedContour, contourBleedFillMode, contourBleedColorHex, contoursMm, bleedAllMm, bleedEdges, fillMode, solidColorHex, zoom, selectedStickerIdx, manualEditTool, selectedStickerIndices]);
 
 // Direct Mouse Wheel Zoom (up to 1000%)
 useEffect(() => {
@@ -1813,15 +2054,18 @@ const handleExportPdf = async () => {
     let bytes;
     if (subMode === 'contour') {
       const padExport = Math.max(5, Math.max(0, offsetMm) + (showBleedContour ? Math.max(0, bleedOffsetMm) : 0) + 3);
+      const baseExportCanvas = printArtworkCanvas || renderedCanvas;
+      const baseExportTransparent = effectiveTransparentArtworkCanvas || transparentArtworkCanvas;
       const applyBleedFill = showBleedContour && bleedOffsetMm > 0 && contourBleedFillMode !== 'off';
       const exportCanvas = applyBleedFill
-        ? buildBleedFilledExportCanvas(renderedCanvas, transparentArtworkCanvas, sizeMm, contoursMm, {
+        ? buildBleedFilledExportCanvas(baseExportCanvas, baseExportTransparent, sizeMm, contoursMm, {
           mode: contourBleedFillMode,
           solidColorHex: contourBleedColorHex,
         })
-        : renderedCanvas;
+        : baseExportCanvas;
+      const forceRasterSource = applyBleedFill || baseExportCanvas !== renderedCanvas;
       bytes = await exportContourTracedPdf(exportCanvas, sizeMm.w, sizeMm.h, contoursMm, padExport, {
-        sourceType: applyBleedFill ? 'image' : sourceType,
+        sourceType: forceRasterSource ? 'image' : sourceType,
         sourceFile,
         activePdfPage,
         includeBleedContour: showBleedContour && bleedOffsetMm > 0,
@@ -1868,17 +2112,20 @@ const handleSplitExport = async (sendToImpose = false, preferredLayout = 'nestin
     let outName;
     const base = (sourceFile?.name || 'stickers').replace(/\.(pdf|png|jpg|jpeg|webp)$/i, '');
 
+    const baseExportCanvas = printArtworkCanvas || renderedCanvas;
+    const baseExportTransparent = effectiveTransparentArtworkCanvas || transparentArtworkCanvas;
     const applyBleedFill = showBleedContour && bleedOffsetMm > 0 && contourBleedFillMode !== 'off';
     const exportCanvas = applyBleedFill
-      ? buildBleedFilledExportCanvas(renderedCanvas, transparentArtworkCanvas, sizeMm, contoursMm, {
+      ? buildBleedFilledExportCanvas(baseExportCanvas, baseExportTransparent, sizeMm, contoursMm, {
         mode: contourBleedFillMode,
         solidColorHex: contourBleedColorHex,
       })
-      : renderedCanvas;
+      : baseExportCanvas;
+    const forceRasterSource = applyBleedFill || baseExportCanvas !== renderedCanvas;
 
     if (inputMode === 'single' || contoursMm.length === 1) {
       bytes = await exportContourTracedPdf(exportCanvas, sizeMm.w, sizeMm.h, contoursMm, padMm + Math.max(1, offsetMm), {
-        sourceType: applyBleedFill ? 'image' : sourceType,
+        sourceType: forceRasterSource ? 'image' : sourceType,
         sourceFile,
         activePdfPage,
         includeBleedContour: showBleedContour && bleedOffsetMm > 0,
@@ -2183,10 +2430,12 @@ return (
             onClick={() => {
               if (handleUndoLastEdit()) return;
               const isValidVecPdf = sourceType === 'pdf' && vectorImportResult?.status === 'OK';
-              setOffsetMm(isValidVecPdf ? 0 : 0.5);
+              const isTransImg = sourceType === 'image' && renderedCanvas && detectTransparentArtworkCanvas(renderedCanvas);
+              setOffsetMm(isValidVecPdf || isTransImg ? 0 : 0.5);
               setShapeMode('auto');
               setPerStickerOverrides({});
               setForceRasterFallback(false);
+      setConfirmedClipper2Union(false);
               setBleedOffsetMm(1.5);
               setCornerAngleDeg(130);
               setSmoothLevel(1);
@@ -2442,6 +2691,18 @@ return (
             </div>
             {contourProvenance.requiresUserConfirmation && (
               <div className="flex flex-wrap gap-1.5 pt-1">
+                {contourProvenance.canClipper2Union && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmedClipper2Union(true);
+                      setForceRasterFallback(false);
+                    }}
+                    className="px-2 py-1 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-[10px] font-bold cursor-pointer"
+                  >
+                    Gộp vector chồng nhau (Clipper2 Union)
+                  </button>
+                )}
                 {contourProvenance.confirmationKind === 'CONFIRM_RASTER_FOR_TRANSFORM' && (
                   <button
                     type="button"
@@ -2450,6 +2711,7 @@ return (
                       setShapeMode('auto');
                       setPerStickerOverrides({});
                       setForceRasterFallback(false);
+      setConfirmedClipper2Union(false);
                     }}
                     className="px-2 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[10px] font-bold cursor-pointer"
                   >
@@ -2476,6 +2738,7 @@ return (
                   setShapeMode('auto');
                   setPerStickerOverrides({});
                   setForceRasterFallback(false);
+      setConfirmedClipper2Union(false);
                 }}
                 className="self-start px-2 py-1 rounded-lg bg-white border border-emerald-400 text-emerald-800 text-[10px] font-bold cursor-pointer"
               >
@@ -2506,7 +2769,7 @@ return (
               </span>
             </div>
 
-            {/* 4-Mode Dieline Selector */}
+            {/* 5-Mode Dieline Selector */}
             <div className="flex flex-col gap-1.5">
               <label className="text-[10.5px] font-semibold text-[#64748B]">Chế độ đường cắt (Dieline)</label>
               <div className="grid grid-cols-2 gap-1.5">
@@ -2515,7 +2778,7 @@ return (
                     key={opt.id}
                     type="button"
                     onClick={() => setDielineMode(opt.id)}
-                    className={`px-2 py-1.5 rounded-md border text-[10.5px] font-semibold text-left transition-all cursor-pointer ${dielineMode === opt.id
+                    className={`px-2 py-1.5 rounded-md border text-[10.5px] font-semibold text-left transition-all cursor-pointer ${opt.id === DIELINE_MODES.NONE ? 'col-span-2' : ''} ${dielineMode === opt.id
                       ? 'bg-[#DDF5EC] border-[#087F5B] text-[#064E3B]'
                       : 'bg-white border-[#E2E8F0] text-[#475569] hover:bg-[#F8FAFC]'
                       }`}
@@ -2524,6 +2787,28 @@ return (
                   </button>
                 ))}
               </div>
+              {dielineMode === DIELINE_MODES.PRINTED_OUTLINE && (
+                <div className="mt-1 p-2 rounded-lg bg-[#F0FDF9] border border-[#99F6E4] flex flex-col gap-1.5 text-[10.5px] text-[#064E3B]">
+                  <label className="flex items-center gap-1.5 cursor-pointer select-none font-medium">
+                    <input
+                      type="checkbox"
+                      checked={stripPrintedOutlineOnPrint}
+                      onChange={(e) => setStripPrintedOutlineOnPrint(e.target.checked)}
+                      className="accent-[#087F5B] w-3.5 h-3.5 cursor-pointer"
+                    />
+                    <span>Tự tẩy nét viền đen/màu khi xuất file IN</span>
+                  </label>
+                  <label className="flex items-center gap-1.5 cursor-pointer select-none font-medium">
+                    <input
+                      type="checkbox"
+                      checked={includeOutlineSatellites}
+                      onChange={(e) => setIncludeOutlineSatellites(e.target.checked)}
+                      className="accent-[#087F5B] w-3.5 h-3.5 cursor-pointer"
+                    />
+                    <span>Gộp chi tiết rời ngoài viền (sao, tim)</span>
+                  </label>
+                </div>
+              )}
             </div>
 
             {/* Compact 1-row Shape + Detail Mode */}
@@ -3677,8 +3962,8 @@ return (
                             }
 
                             const paddedHandoff = buildPaddedHandoffCanvasAndContours(
-                              renderedCanvas,
-                              transparentArtworkCanvas,
+                              printArtworkCanvas || renderedCanvas,
+                              effectiveTransparentArtworkCanvas || transparentArtworkCanvas,
                               sizeMm,
                               contoursMm,
                               {

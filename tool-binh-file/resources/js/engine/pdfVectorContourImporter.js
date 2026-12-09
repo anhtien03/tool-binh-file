@@ -23,6 +23,7 @@ import {
   PDFRawStream,
   decodePDFRawStream,
 } from 'pdf-lib';
+import { clipper2ContoursOverlapMm } from './clipper2GeometryEngine.js';
 import { MM_TO_PT } from './impositionEngine.js';
 import { tessellateAndVerifyContourMm } from './productionBleedSafetyH22.js';
 
@@ -242,9 +243,29 @@ function pointInPoly(pt, poly) {
 }
 
 function isPureMagentaStroke(color) {
-  if (!color || color.space !== 'DeviceCMYK') return false;
-  const [c, m, y, k] = color.values;
-  return c <= 0.02 && m >= 0.95 && y <= 0.02 && k <= 0.02;
+  if (!color) return false;
+  if (color.space === 'DeviceCMYK') {
+    const [c, m, y, k] = color.values;
+    return c <= 0.02 && m >= 0.95 && y <= 0.02 && k <= 0.02;
+  }
+  if (color.space === 'DeviceRGB') {
+    const [r, g, b] = color.values;
+    return r >= 0.85 && g <= 0.15 && b >= 0.70;
+  }
+  return false;
+}
+
+function isPureRedCutlineHairline(color, lineWidthPt = 1) {
+  if (!color || Number(lineWidthPt) > 1.2) return false;
+  if (color.space === 'DeviceCMYK') {
+    const [c, m, y, k] = color.values;
+    return c <= 0.03 && m >= 0.92 && y >= 0.92 && k <= 0.03;
+  }
+  if (color.space === 'DeviceRGB') {
+    const [r, g, b] = color.values;
+    return r >= 0.88 && g <= 0.12 && b <= 0.12;
+  }
+  return false;
 }
 
 function isCutLayerName(name) {
@@ -282,9 +303,26 @@ export async function extractPdfVectorContours(
   }
 
   const page = pages[pageNumber - 1];
-  const mb = page.getMediaBox();
-  const pageWidthMm = r4(mb.width * PT_TO_MM);
-  const pageHeightMm = r4(mb.height * PT_TO_MM);
+  const rawMb = page.getMediaBox();
+  let visibleBox = rawMb;
+  try {
+    const cb = page.getCropBox();
+    if (cb && cb.width > 1 && cb.height > 1) {
+      const ix0 = Math.max(rawMb.x, cb.x);
+      const iy0 = Math.max(rawMb.y, cb.y);
+      const ix1 = Math.min(rawMb.x + rawMb.width, cb.x + cb.width);
+      const iy1 = Math.min(rawMb.y + rawMb.height, cb.y + cb.height);
+      if (ix1 - ix0 > 1 && iy1 - iy0 > 1) {
+        visibleBox = { x: ix0, y: iy0, width: ix1 - ix0, height: iy1 - iy0 };
+      }
+    }
+  } catch {
+    // keep rawMb
+  }
+  const pageRot = (((page.getRotation?.()?.angle || 0) % 360) + 360) % 360;
+  const swapWH = pageRot === 90 || pageRot === 270;
+  const pageWidthMm = r4((swapWH ? visibleBox.height : visibleBox.width) * PT_TO_MM);
+  const pageHeightMm = r4((swapWH ? visibleBox.width : visibleBox.height) * PT_TO_MM);
   const pageAreaMm2 = pageWidthMm * pageHeightMm;
 
   const ocgMap = resolvePageOcgMap(doc, page);
@@ -317,7 +355,14 @@ export async function extractPdfVectorContours(
 
   const toSheetMm = (xPt, yPt) => {
     const [gx, gy] = applyCtm(state.ctm, xPt, yPt);
-    return [(gx - mb.x) * PT_TO_MM, (mb.height - (gy - mb.y)) * PT_TO_MM];
+    const ux = (gx - visibleBox.x) * PT_TO_MM;
+    const uy = (visibleBox.height - (gy - visibleBox.y)) * PT_TO_MM;
+    const rawWmm = visibleBox.width * PT_TO_MM;
+    const rawHmm = visibleBox.height * PT_TO_MM;
+    if (pageRot === 90) return [rawHmm - uy, ux];
+    if (pageRot === 180) return [rawWmm - ux, rawHmm - uy];
+    if (pageRot === 270) return [uy, rawWmm - ux];
+    return [ux, uy];
   };
 
   const rawPaths = [];
@@ -669,13 +714,21 @@ export async function extractPdfVectorContours(
     if (l === 'b' || l === 'b*') { emitPaintedPath('fillStroke', true); continue; }
   }
 
-  // Verify geometry & filter valid closed candidate contours (excluding page-sized rects & tiny glyphs)
+  // Verify geometry & filter valid closed candidate contours (excluding page-sized rects & tiny glyphs,
+  // while PRESERVING explicit hairline cutline strokes even when a single-label cutline equals 100% of MediaBox!)
   const rawVerified = [];
   for (const rp of rawPaths) {
     const tess = tessellateAndVerifyContourMm({ beziersMm: rp.beziersMm, closed: true }, { flatnessMm });
     if (!tess.valid) continue;
     if (tess.areaMm2 < minAreaMm2) continue;
-    if (tess.areaMm2 >= pageAreaMm2 * maxPageCoverageRatio) continue;
+    const isExplicitHairlineStroke =
+      rp.paintOp === 'stroke' &&
+      (isCutLayerName(rp.ocgName) ||
+        isCutLayerName(rp.strokeSpotName) ||
+        isPureMagentaStroke(rp.strokeColor) ||
+        isPureRedCutlineHairline(rp.strokeColor, rp.lineWidthPt));
+    if (!isExplicitHairlineStroke && tess.areaMm2 >= pageAreaMm2 * maxPageCoverageRatio) continue;
+    if (isExplicitHairlineStroke && tess.areaMm2 > pageAreaMm2 * 1.05) continue;
     const sArea = signedPolyAreaMm2(tess.poly);
     let visBounds = {
       minX: tess.bounds.minX,
@@ -792,14 +845,21 @@ export async function extractPdfVectorContours(
     };
   }
 
-  // Priority 1: Explicit Cut Layer (e.g. `khuon` / `Khuon Be` / `CutContour`), Spot Separation (`tumo_cut`), or pure Magenta strokes
-  const explicitCutCandidates = preferExplicitCutLayer
+  // Priority 1: Explicit Cut Layer (e.g. `khuon` / `Khuon Be` / `CutContour`), Spot Separation (`tumo_cut`),
+  // pure Magenta strokes, OR hairline Red cutline strokes (`0 1 1 0 K` / RGB Red, <= 1.2pt) when no higher-priority cut layer exists
+  const primaryExplicitCutCandidates = preferExplicitCutLayer
     ? verified.filter(
         (v) =>
           (v.paintOp === 'stroke' || v.paintOp === 'fillStroke') &&
           (isCutLayerName(v.ocgName) || isCutLayerName(v.strokeSpotName) || isPureMagentaStroke(v.strokeColor))
       )
     : [];
+  const redHairlineCutCandidates =
+    preferExplicitCutLayer && primaryExplicitCutCandidates.length === 0
+      ? verified.filter((v) => v.paintOp === 'stroke' && isPureRedCutlineHairline(v.strokeColor, v.lineWidthPt))
+      : [];
+  const explicitCutCandidates =
+    primaryExplicitCutCandidates.length > 0 ? primaryExplicitCutCandidates : redHairlineCutCandidates;
 
   // Check if explicitCutCandidates cover the entire page or ONLY a subset of items on a mixed-convention sheet (like `测试文件.ai`!)
   const hasDedicatedCutOcgLayer = explicitCutCandidates.some((c) => isCutLayerName(c.ocgName));
@@ -948,6 +1008,7 @@ export async function extractPdfVectorContours(
         });
       }
 
+      const ambiguousIslandRoots = [];
       let islandAmbiguousOverlap = 0;
       const resolvedDies = [];
 
@@ -1023,6 +1084,7 @@ export async function extractPdfVectorContours(
           resolvedDies.push(islRoots[0]);
         } else if (islRoots.length > 1) {
           islandAmbiguousOverlap++;
+          for (const r of islRoots) ambiguousIslandRoots.push(r);
         }
       }
 
@@ -1037,8 +1099,16 @@ export async function extractPdfVectorContours(
           pageWidthMm,
           pageHeightMm,
           contours: [],
+          overlappingRootsMm: ambiguousIslandRoots.map((c, idx) => ({
+            compIdx: idx,
+            ptsMm: c.ptsMm,
+            beziersMm: c.beziersMm,
+            boundsMm: c.boundsMm,
+            areaMm2: c.areaMm2,
+            closed: true,
+          })),
           warnings: [
-            'Phát hiện các path vector chồng lấn nhau không có đường bế hoặc ClipGroup rõ ràng — yêu cầu xác nhận hoặc chuyển sang Raster Fallback',
+            'Phát hiện các path vector chồng lấn nhau không có đường bế hoặc ClipGroup rõ ràng — yêu cầu xác nhận gộp Clipper2 Union hoặc chuyển sang Raster Fallback',
           ],
           reasons: ['AMBIGUOUS_OVERLAPPING_ROOTS'],
           diagnostics: { filledCount: filledPaths.length, islandCount: islands.length },
@@ -1118,7 +1188,7 @@ export async function extractPdfVectorContours(
           for (let k = 0; k < B.poly.length; k += stepB) {
             if (pointInPoly(B.poly[k], A.poly)) insideCount++;
           }
-          if (insideCount > 0) {
+          if (insideCount > 0 || clipper2ContoursOverlapMm(A.poly, B.poly).overlaps) {
             overlappingPairs++;
             break;
           }
@@ -1137,8 +1207,20 @@ export async function extractPdfVectorContours(
           pageWidthMm,
           pageHeightMm,
           contours: [],
+          overlappingRootsMm: deduped.map((d) => ({
+            beziersMm: d.beziersMm,
+            poly: d.poly,
+            boundsMm: {
+              minX: r4(d.bounds.minX),
+              minY: r4(d.bounds.minY),
+              maxX: r4(d.bounds.maxX),
+              maxY: r4(d.bounds.maxY),
+              w: d.wMm,
+              h: d.hMm,
+            },
+          })),
           warnings: [
-            `Phát hiện các path vector chồng lấn nhau (${deduped.length} vùng ngoài cùng) không có layer CutContour rõ ràng — yêu cầu xác nhận hoặc chuyển sang Raster Fallback`,
+            `Phát hiện các path vector chồng lấn nhau (${deduped.length} vùng ngoài cùng) không có layer CutContour rõ ràng — yêu cầu xác nhận gộp Clipper2 Union hoặc chuyển sang Raster Fallback`,
           ],
           reasons: ['AMBIGUOUS_OVERLAPPING_ROOTS'],
           diagnostics: { filledCount: filledPaths.length, rootCount: deduped.length, overlappingPairs },

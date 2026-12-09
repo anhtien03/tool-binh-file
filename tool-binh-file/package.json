@@ -16,6 +16,7 @@
     },
     "dependencies": {
         "@pdf-lib/fontkit": "^1.1.1",
+        "clipper2-js": "^1.2.4",
         "pdf-lib": "^1.17.1",
         "pdfjs-dist": "^6.0.227",
         "qrcode": "^1.5.4",
