@@ -37,7 +37,6 @@ export const DIELINE_MODES = Object.freeze({
 
 export const DIELINE_MODE_OPTIONS = Object.freeze([
   { id: DIELINE_MODES.ORIGINAL, label: 'Theo hình gốc' },
-  { id: DIELINE_MODES.PRINTED_OUTLINE, label: 'Theo viền đen/màu' },
   { id: DIELINE_MODES.PNG_ALPHA, label: 'Theo biên trong suốt PNG' },
   { id: DIELINE_MODES.BLEED_EDGE, label: 'Theo mép tràn lề' },
   { id: DIELINE_MODES.NONE, label: 'Không vẽ đường cắt' },

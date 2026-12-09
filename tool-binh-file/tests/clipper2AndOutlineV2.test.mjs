@@ -18,6 +18,7 @@ import {
 } from '../resources/js/engine/outlineContourExtractor.js';
 import {
   DIELINE_MODES,
+  DIELINE_MODE_OPTIONS,
   mergeSelectedContours,
   resolveDielineModeContours,
   upgradeRasterBleedsWithClipper2,
@@ -25,6 +26,7 @@ import {
   readPngPhysicalDpi,
   detectTransparentArtworkCanvas,
 } from '../resources/js/engine/contourEditHelpers.js';
+import { extractSmoothPngAlphaContours } from '../resources/js/engine/pngAlphaContourEngine.js';
 import {
   runVectorFirstPdfImport,
   resolveVectorFirstContours,
@@ -520,13 +522,13 @@ test('C2-05: All 17 SHA-256 LOCKED engine files untouched & zero Node-only Buffe
     assert.equal(actualSha, expectedSha, `LOCKED engine file was modified: ${file}`);
   }
 
-  for (const engineFile of ['clipper2GeometryEngine.js', 'outlineContourExtractor.js']) {
-    const src = fs.readFileSync(path.join(ROOT, 'resources', 'js', 'engine', engineFile), 'utf8');
-    const codeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
-    assert.ok(!/\bBuffer\.(?:from|alloc|isBuffer|concat)\b|\bnew\s+Buffer\b/.test(codeOnly), `${engineFile} must NOT use Node Buffer (browser/WebWorker compatibility)`);
-    assert.ok(!/from\s+['"](?:node:)?(?:fs|path|crypto)['"]/.test(codeOnly), `${engineFile} must NOT import Node built-ins`);
-  }
-});
+    for (const engineFile of ['clipper2GeometryEngine.js', 'outlineContourExtractor.js', 'pngAlphaContourEngine.js']) {
+      const src = fs.readFileSync(path.join(ROOT, 'resources', 'js', 'engine', engineFile), 'utf8');
+      const codeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+      assert.ok(!/\bBuffer\.(?:from|alloc|isBuffer|concat)\b|\bnew\s+Buffer\b/.test(codeOnly), `${engineFile} must NOT use Node Buffer (browser/WebWorker compatibility)`);
+      assert.ok(!/from\s+['"](?:node:)?(?:fs|path|crypto)['"]/.test(codeOnly), `${engineFile} must NOT import Node built-ins`);
+    }
+  });
 
 test('C2-06: PNG interior alpha holes (vs opaque white interior), Per-Pixel EDT bleed extend, pHYs DPI, and real PNG vs AI check', async () => {
   // 1. Synthetic transparent PNG: Sticker A has OPAQUE white belly (must NOT become a hole),
@@ -670,5 +672,94 @@ test('C2-06: PNG interior alpha holes (vs opaque white interior), Per-Pixel EDT 
       Math.abs(pngHoleB.w - aiHoleB.w) < 0.9 && Math.abs(pngHoleB.h - aiHoleB.h) < 0.9,
       `Expected recovered PNG oval hole (~${aiHoleB.w.toFixed(1)}x${aiHoleB.h.toFixed(1)}mm), got ${pngHoleB.w.toFixed(1)}x${pngHoleB.h.toFixed(1)}mm`
     );
+  }
+});
+
+test('C2-07: Flagship PNG Alpha Pro engine (sub-pixel Marching Squares + Taubin + Clipper2 + minimal-node Beziers + holes + 4-mode UI)', async () => {
+  // 1. UI Dieline mode options strictly clean 4-button 2x2 grid (no Printed-Outline clutter)
+  assert.equal(DIELINE_MODE_OPTIONS.length, 4);
+  assert.ok(DIELINE_MODE_OPTIONS.some((o) => o.id === DIELINE_MODES.PNG_ALPHA));
+  assert.ok(!DIELINE_MODE_OPTIONS.some((o) => o.id === DIELINE_MODES.PRINTED_OUTLINE));
+
+  // 2. Synthetic anti-aliased transparent PNG circle with interior oval hole + nearby floating star satellite
+  const W = 280;
+  const H = 200;
+  const rgba = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      // Smooth anti-aliased circle at (100, 100), R=60 with transparent oval hole rx=22, ry=16
+      const dOuter = Math.hypot(x - 100, y - 100);
+      const holeNorm = Math.hypot((x - 100) / 22, (y - 100) / 16);
+      let alpha = 0;
+      if (dOuter <= 61 && holeNorm >= 0.94) {
+        const aOut = Math.max(0, Math.min(1, 60.5 - dOuter));
+        const aHole = Math.max(0, Math.min(1, (holeNorm - 0.96) * 20));
+        alpha = Math.round(Math.min(aOut, aHole) * 255);
+      }
+      // Small floating star/dot satellite 4px (~2mm) away at (172, 100), R=8 (left edge 164 vs circle right edge 160)
+      const dSat = Math.hypot(x - 172, y - 100);
+      if (dSat <= 9) {
+        alpha = Math.max(alpha, Math.round(Math.max(0, Math.min(1, 8.5 - dSat)) * 255));
+      }
+      if (alpha > 0) {
+        const i = (y * W + x) * 4;
+        rgba[i] = 30;
+        rgba[i + 1] = 140;
+        rgba[i + 2] = 220;
+        rgba[i + 3] = alpha;
+      }
+    }
+  }
+  const surf = { width: W, height: H, data: rgba };
+  // Without merging satellite (mergeGapMm=0): 2 separate contours, main circle has 1 smooth oval hole and minimal Bezier nodes
+  const unmerged = extractSmoothPngAlphaContours(surf, 140, 100, {
+    offsetMm: 0,
+    bleedOffsetMm: 1.5,
+    mergeGapMm: 0,
+    minAreaMm2: 4,
+  });
+  assert.equal(unmerged.length, 2);
+  const mainCircle = unmerged[0].length > unmerged[1].length ? unmerged[0] : unmerged[1];
+  assert.equal(mainCircle.holesMm.length, 1, 'Expected 1 interior oval hole extracted directly by PNG Alpha Pro');
+  assert.ok(mainCircle.beziersMm.length <= 36, `Expected minimal Illustrator-grade Bezier nodes (<= 36), got ${mainCircle.beziersMm.length}`);
+  assert.equal(unmerged.validation.selfIntersections, 0);
+  assert.equal(unmerged.validation.bleedSelfIntersections, 0);
+
+  // With mergeGapMm=3.5: floating satellite smoothly merges into 1 combined contour with hole intact!
+  const merged = extractSmoothPngAlphaContours(surf, 140, 100, {
+    offsetMm: 0,
+    bleedOffsetMm: 1.5,
+    mergeGapMm: 3.5,
+    minAreaMm2: 4,
+  });
+  assert.equal(merged.length, 1, 'Floating satellite within mergeGapMm must merge cleanly into parent sticker');
+  assert.equal(merged[0].holesMm.length, 1);
+  assert.equal(merged.validation.selfIntersections, 0);
+
+  // 3. Real stripped 9-sticker PNG (905x1024) -> exact 9 stickers + 1 oval hole + minimal smooth Bezier curves
+  if (fs.existsSync(REAL_STRIPPED_PNG_BGRA) && fs.existsSync(REAL_TEST_AI)) {
+    const raw = fs.readFileSync(REAL_STRIPPED_PNG_BGRA);
+    const rw = 905;
+    const rh = 1024;
+    const realRgba = new Uint8ClampedArray(rw * rh * 4);
+    for (let i = 0; i < rw * rh; i++) {
+      realRgba[i * 4] = raw[i * 4 + 2];
+      realRgba[i * 4 + 1] = raw[i * 4 + 1];
+      realRgba[i * 4 + 2] = raw[i * 4];
+      realRgba[i * 4 + 3] = raw[i * 4 + 3];
+    }
+    const proOut = extractSmoothPngAlphaContours({ width: rw, height: rh, data: realRgba }, 279.75, 316.24, {
+      offsetMm: 0,
+      bleedOffsetMm: 1.5,
+    });
+    assert.equal(proOut.length, 9, `Expected 9 stickers from real PNG, got ${proOut.length}`);
+    assert.equal(proOut.alphaEngineDiagnostics.totalHoles, 1, 'Expected exact 1 interior oval hole on Sticker #5');
+    assert.equal(proOut.validation.collisions.length, 0);
+    assert.equal(proOut.validation.selfIntersections, 0);
+    assert.equal(proOut.validation.bleedSelfIntersections, 0);
+    // Rilakkuma circle (#4) & colorful rounded square (#5) must have minimal Illustrator-grade Bezier nodes (<= 30)
+    assert.ok(proOut[4].beziersMm.length <= 30, `Expected smooth Rilakkuma circle <= 30 Bezier cmds, got ${proOut[4].beziersMm.length}`);
+    assert.ok(proOut[5].beziersMm.length <= 24, `Expected smooth rounded square <= 24 Bezier cmds, got ${proOut[5].beziersMm.length}`);
+    assert.ok(proOut[5].holesMm[0].beziersMm.length <= 20, `Expected smooth oval hole <= 20 Bezier cmds, got ${proOut[5].holesMm[0].beziersMm.length}`);
   }
 });

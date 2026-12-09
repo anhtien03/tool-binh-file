@@ -13,6 +13,7 @@ import {
   drawContourBleedFillPreview,
   buildBleedFilledExportCanvas,
   buildPaddedHandoffCanvasAndContours,
+  exportIsolatedSplitStickersPdf,
 } from '../engine/contourBleedFill.js';
 import { MM_TO_PT } from '../engine/impositionEngine.js';
 import {
@@ -33,6 +34,7 @@ import {
   extractPrintedOutlineContoursFromCanvas,
   erasePrintedOutlineAlongContoursOnCanvas,
 } from '../engine/outlineContourExtractor.js';
+import { extractSmoothPngAlphaContours } from '../engine/pngAlphaContourEngine.js';
 import {
   PAGE_STAGE,
   PAGE_STAGE_META,
@@ -109,6 +111,7 @@ export default function BleedAndContourStudio({
   }, [renderedCanvas]);
   const [showAdvancedTrace, setShowAdvancedTrace] = useState(false);
   const [dielineMode, setDielineMode] = useState(DIELINE_MODES.ORIGINAL);
+  const [alphaThreshold, setAlphaThreshold] = useState(96);
   const [stripPrintedOutlineOnPrint, setStripPrintedOutlineOnPrint] = useState(true);
   const [includeOutlineSatellites, setIncludeOutlineSatellites] = useState(false);
   const [confirmedClipper2Union, setConfirmedClipper2Union] = useState(false);
@@ -834,6 +837,7 @@ export default function BleedAndContourStudio({
       const lowerName = (file.name || '').toLowerCase();
       if (file.type === 'application/pdf' || lowerName.endsWith('.pdf') || lowerName.endsWith('.ai')) {
         setSourceType('pdf');
+        setDielineMode(DIELINE_MODES.ORIGINAL);
         const bytes = await getCachedFileBytes(file);
         const fileSig = computeFileSignature(bytes, file.name);
         const sharedPageMap = new Map();
@@ -897,9 +901,9 @@ export default function BleedAndContourStudio({
         c.width = img.width;
         c.height = img.height;
         c.getContext('2d', { willReadFrequently: true }).drawImage(img, 0, 0);
-        // Cut-ready transparent PNGs (alpha=0 corners) default to offset=0mm so CUT hugs the exact artwork edge
-        // without pushing +0.5mm into transparent space or mis-sampling white bleed!
+        // Cut-ready transparent PNGs (alpha=0 corners) auto-activate flagship PNG_ALPHA smooth vector mode + offset=0mm!
         const isTransparentPng = detectTransparentArtworkCanvas(c);
+        setDielineMode(isTransparentPng ? DIELINE_MODES.PNG_ALPHA : DIELINE_MODES.ORIGINAL);
         setOffsetMm(isTransparentPng ? 0 : 0.5);
         setRenderedCanvas(c);
         setCachedBleedStudioDoc(file, {
@@ -1020,12 +1024,10 @@ const applyPostContourEdits = (baseContours, { preserveOriginalVector = false } 
     cur = rounded;
   }
 
-  // Printed-Outline mode with offset<=0 already guarantees 0 collisions via watershed + Clipper2;
-  // skip raster collision re-tracing unless collisions actually exist so smooth Taubin/Bezier curves stay untouched!
-  const skipPrintedCollisionPass =
-    dielineMode === DIELINE_MODES.PRINTED_OUTLINE &&
+  const skipCollisionReTrace =
+    (dielineMode === DIELINE_MODES.PNG_ALPHA || dielineMode === DIELINE_MODES.PRINTED_OUTLINE) &&
     !(cur?.validation?.collisions?.length > 0);
-  if (!preserveOriginalVector && !skipPrintedCollisionPass && cur.length >= 2) {
+  if (!preserveOriginalVector && !skipCollisionReTrace && cur.length >= 2) {
     cur = resolvePairwiseContourCollisionsMm(cur, {
       totalWidthMm: sizeMm.w,
       totalHeightMm: sizeMm.h,
@@ -1192,7 +1194,58 @@ useEffect(() => {
         return;
       }
 
-      // Printed-Outline Mode ("Theo viền đen/màu"): dedicated 1px hairline outline tracker + watershed + Clipper2
+      // Flagship Mode: "Theo biên trong suốt PNG" (Sub-Pixel Alpha -> Taubin Smooth -> Clipper2 -> G1 Schneider Beziers)
+      if (dielineMode === DIELINE_MODES.PNG_ALPHA) {
+        const hasManualMaskOrShadow =
+          Boolean(manualMaskCanvasRef.current && brushStrokeCount > 0) ||
+          shadowRemovalMode !== 'keep';
+        const alphaInputCanvas = hasManualMaskOrShadow
+          ? preprocessCanvasForTracing(renderedCanvas, {
+              shadowRemovalMode,
+              forcePngAlpha: true,
+              manualMaskCanvas: manualMaskCanvasRef.current,
+              whiteThreshold: whiteBgThreshold,
+              cleanPrintedOutlines: false,
+            })
+          : renderedCanvas;
+        const alphaTraced = extractSmoothPngAlphaContours(alphaInputCanvas, sizeMm.w, sizeMm.h, {
+          offsetMm,
+          bleedOffsetMm: showBleedContour ? bleedOffsetMm : 0,
+          alphaThreshold,
+          minAreaMm2,
+          mergeGapMm,
+          shapeMode,
+          detailMode,
+          smoothLevel,
+          perStickerOverrides,
+        });
+        if (runSeq !== traceSeqRef.current) return;
+        alphaTraced.provenance = CONTOUR_PROVENANCE.RASTER_DERIVED;
+        const finalAlpha = applyPostContourEdits(alphaTraced, { preserveOriginalVector: false });
+        setContoursMm(finalAlpha);
+        const holeCount = finalAlpha.reduce((acc, c) => acc + (c?.holesMm?.length || 0), 0);
+        setContourProvenance({
+          provenance: CONTOUR_PROVENANCE.RASTER_DERIVED,
+          badgeLabel:
+            holeCount > 0
+              ? `PNG ALPHA — CLIPPER2 SMOOTH (${holeCount} lỗ)`
+              : 'PNG ALPHA — CLIPPER2 SMOOTH',
+          badgeTone: 'emerald',
+          selectionMode: 'PNG_ALPHA_CLIPPER2',
+          fallbackReason: null,
+          warnings: [],
+          requiresUserConfirmation: false,
+          canClipper2Union: false,
+        });
+        if (finalAlpha?.validation?.errors?.length > 0) {
+          setError(`Cảnh báo hình học: ${finalAlpha.validation.errors[0]}`);
+        } else {
+          setError('');
+        }
+        return;
+      }
+
+      // Printed-Outline Mode (legacy fallback if triggered programmatically)
       if (dielineMode === DIELINE_MODES.PRINTED_OUTLINE) {
         const outlined = extractPrintedOutlineContoursFromCanvas(
           renderedCanvas,
@@ -1532,6 +1585,7 @@ useEffect(() => {
   contourBleedFillMode,
   shadowRemovalMode,
   dielineMode,
+  alphaThreshold,
   includeOutlineSatellites,
   confirmedClipper2Union,
   manualMaskRevision,
@@ -2147,7 +2201,12 @@ const handleSplitExport = async (sendToImpose = false, preferredLayout = 'nestin
       });
       outName = `CutContour_${base}.pdf`;
     } else {
-      bytes = await exportSplitStickersPdf(exportCanvas, sizeMm.w, sizeMm.h, contoursMm, padMm);
+      bytes = await exportIsolatedSplitStickersPdf(baseExportCanvas, sizeMm.w, sizeMm.h, contoursMm, padMm, {
+        applyBleedFill,
+        mode: contourBleedFillMode,
+        solidColorHex: contourBleedColorHex,
+        includeBleedContour: showBleedContour && bleedOffsetMm > 0,
+      });
       outName = `Tach_${contoursMm.length}Tem_${base}.pdf`;
     }
 
@@ -2784,7 +2843,7 @@ return (
               </span>
             </div>
 
-            {/* 5-Mode Dieline Selector */}
+            {/* 4-Mode Dieline Selector (PNG Alpha Pro Flagship) */}
             <div className="flex flex-col gap-1.5">
               <label className="text-[10.5px] font-semibold text-[#64748B]">Chế độ đường cắt (Dieline)</label>
               <div className="grid grid-cols-2 gap-1.5">
@@ -2794,11 +2853,11 @@ return (
                     type="button"
                     onClick={() => {
                       setDielineMode(opt.id);
-                      if (opt.id === DIELINE_MODES.PRINTED_OUTLINE && Math.abs(offsetMm) > 0.001) {
+                      if (opt.id === DIELINE_MODES.PNG_ALPHA && renderedCanvas && detectTransparentArtworkCanvas(renderedCanvas) && Math.abs(offsetMm - 0.5) < 0.01) {
                         setOffsetMm(0);
                       }
                     }}
-                    className={`px-2 py-1.5 rounded-md border text-[10.5px] font-semibold text-left transition-all cursor-pointer ${opt.id === DIELINE_MODES.NONE ? 'col-span-2' : ''} ${dielineMode === opt.id
+                    className={`px-2 py-1.5 rounded-md border text-[10.5px] font-semibold text-left transition-all cursor-pointer ${dielineMode === opt.id
                       ? 'bg-[#DDF5EC] border-[#087F5B] text-[#064E3B]'
                       : 'bg-white border-[#E2E8F0] text-[#475569] hover:bg-[#F8FAFC]'
                       }`}
@@ -2807,26 +2866,24 @@ return (
                   </button>
                 ))}
               </div>
-              {dielineMode === DIELINE_MODES.PRINTED_OUTLINE && (
-                <div className="mt-1 p-2 rounded-lg bg-[#F0FDF9] border border-[#99F6E4] flex flex-col gap-1.5 text-[10.5px] text-[#064E3B]">
-                  <label className="flex items-center gap-1.5 cursor-pointer select-none font-medium">
-                    <input
-                      type="checkbox"
-                      checked={stripPrintedOutlineOnPrint}
-                      onChange={(e) => setStripPrintedOutlineOnPrint(e.target.checked)}
-                      className="accent-[#087F5B] w-3.5 h-3.5 cursor-pointer"
-                    />
-                    <span>Tự tẩy nét viền đen/màu khi xuất file IN</span>
-                  </label>
-                  <label className="flex items-center gap-1.5 cursor-pointer select-none font-medium">
-                    <input
-                      type="checkbox"
-                      checked={includeOutlineSatellites}
-                      onChange={(e) => setIncludeOutlineSatellites(e.target.checked)}
-                      className="accent-[#087F5B] w-3.5 h-3.5 cursor-pointer"
-                    />
-                    <span>Gộp chi tiết rời ngoài viền (sao, tim)</span>
-                  </label>
+              {dielineMode === DIELINE_MODES.PNG_ALPHA && (
+                <div className="mt-1 p-2 rounded-lg bg-[#F0FDF9] border border-[#99F6E4] flex flex-col gap-1 text-[10.5px] text-[#064E3B]">
+                  <div className="flex items-center justify-between font-semibold">
+                    <span>Lọc viền bóng mờ Alpha</span>
+                    <span className="font-mono text-[10px]">{Math.round((alphaThreshold / 255) * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="24"
+                    max="210"
+                    step="4"
+                    value={alphaThreshold}
+                    onChange={(e) => setAlphaThreshold(Number(e.target.value))}
+                    className="w-full accent-[#087F5B] cursor-pointer h-1.5"
+                  />
+                  <div className="text-[9.5px] text-[#0F766E] leading-snug">
+                    Sub-pixel Marching Squares + Clipper2 Bézier mượt · tự cắt lỗ trong suốt &amp; cô lập từng tem khi tách.
+                  </div>
                 </div>
               )}
             </div>

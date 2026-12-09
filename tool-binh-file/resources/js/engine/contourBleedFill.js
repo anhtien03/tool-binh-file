@@ -8,6 +8,11 @@
  * ZERO edits to any LOCKED engine file.
  */
 
+import { PDFDocument, cmyk, pushGraphicsState, popGraphicsState, moveTo, lineTo, appendBezierCurve, closePath, stroke, setStrokingColor, setLineWidth } from 'pdf-lib';
+
+const SPLIT_MM_TO_PT = 72 / 25.4;
+const SPLIT_PX_PER_MM_300DPI = 300 / 25.4;
+
 export function traceContourPathOnCtx(ctx, poly, padMm, scaleX, scaleY = scaleX) {
   if (!poly || poly.length < 2) return false;
   ctx.beginPath();
@@ -1337,4 +1342,211 @@ export function buildNeighborIsolatedStickerPatchCanvas(
       h: Math.min(cutH, patchHmm - Math.max(0, minY - patchY0)),
     },
   };
+}
+
+function drawBezierLoopOnPdfPage(page, poly, toPdfPt, { color, thicknessPt = 0.3 }) {
+  if (!poly) return;
+  const ops = [pushGraphicsState(), setStrokingColor(color), setLineWidth(thicknessPt)];
+  if (Array.isArray(poly.beziersMm) && poly.beziersMm.length >= 2) {
+    let started = false;
+    for (const cmd of poly.beziersMm) {
+      if (cmd.type === 'M' && cmd.to) {
+        const [x, y] = toPdfPt(cmd.to[0], cmd.to[1]);
+        ops.push(moveTo(x, y));
+        started = true;
+      } else if (cmd.type === 'L' && cmd.to) {
+        const [x, y] = toPdfPt(cmd.to[0], cmd.to[1]);
+        ops.push(started ? lineTo(x, y) : moveTo(x, y));
+        started = true;
+      } else if (cmd.type === 'C' && cmd.c1 && cmd.c2 && cmd.to) {
+        const [x1, y1] = toPdfPt(cmd.c1[0], cmd.c1[1]);
+        const [x2, y2] = toPdfPt(cmd.c2[0], cmd.c2[1]);
+        const [x3, y3] = toPdfPt(cmd.to[0], cmd.to[1]);
+        ops.push(appendBezierCurve(x1, y1, x2, y2, x3, y3));
+      }
+    }
+    if (!started) return;
+  } else if (Array.isArray(poly) && poly.length >= 3) {
+    const [sx, sy] = toPdfPt(poly[0][0], poly[0][1]);
+    ops.push(moveTo(sx, sy));
+    for (let i = 1; i < poly.length; i++) {
+      const [x, y] = toPdfPt(poly[i][0], poly[i][1]);
+      ops.push(lineTo(x, y));
+    }
+  } else {
+    return;
+  }
+  ops.push(closePath(), stroke(), popGraphicsState());
+  page.pushOperators(...ops);
+}
+
+/**
+ * Neighbor-Isolated Multi-Page Split Sticker PDF Exporter:
+ * Exports 1 clean production page per sticker (`Tach_NTem_*.pdf`) where EVERY page contains:
+ *  - ZERO pixels from neighboring stickers (strictly clips original artwork to target sticker's CUT minus holes!)
+ *  - Exact Per-Pixel Nearest-Edge EDT Bleed painted cleanly inside the target sticker's BLEED zone (and inward into holes!)
+ *  - Exact closed Cubic Bézier `CutContour` (CMYK Magenta) for BOTH outer contour AND interior `holesMm`
+ *  - Optional `BleedContour` (CMYK Cyan) + exact TrimBox / BleedBox / CropBox!
+ */
+export async function exportIsolatedSplitStickersPdf(
+  rawCanvas,
+  totalWidthMm,
+  totalHeightMm,
+  contoursMm,
+  bleedPadMm = 1.5,
+  {
+    applyBleedFill = true,
+    mode = 'auto',
+    solidColorHex = '#ffffff',
+    includeBleedContour = true,
+  } = {}
+) {
+  if (!rawCanvas || !Array.isArray(contoursMm) || contoursMm.length === 0) {
+    throw new Error('exportIsolatedSplitStickersPdf: Không có tem nào để xuất PDF');
+  }
+
+  const pad = Math.max(0, Number(bleedPadMm) || 0);
+  const bleedList = Array.isArray(contoursMm.bleedContoursMm) ? contoursMm.bleedContoursMm : [];
+  const guard = 0.1;
+  const pxPerMmX = rawCanvas.width / Math.max(1, totalWidthMm);
+  const pxPerMmY = rawCanvas.height / Math.max(1, totalHeightMm);
+
+  const boundsOf = (poly) => {
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    const pts = Array.isArray(poly) ? poly : [];
+    for (const p of pts) {
+      if (!Array.isArray(p) || !Number.isFinite(p[0]) || !Number.isFinite(p[1])) continue;
+      if (p[0] < minX) minX = p[0];
+      if (p[0] > maxX) maxX = p[0];
+      if (p[1] < minY) minY = p[1];
+      if (p[1] > maxY) maxY = p[1];
+    }
+    if (Array.isArray(poly?.beziersMm)) {
+      for (const cmd of poly.beziersMm) {
+        for (const pt of [cmd.to, cmd.c1, cmd.c2]) {
+          if (!pt) continue;
+          if (pt[0] < minX) minX = pt[0];
+          if (pt[0] > maxX) maxX = pt[0];
+          if (pt[1] < minY) minY = pt[1];
+          if (pt[1] > maxY) maxY = pt[1];
+        }
+      }
+    }
+    return { minX, maxX, minY, maxY, width: maxX - minX, height: maxY - minY, valid: Number.isFinite(minX) && maxX > minX && maxY > minY };
+  };
+
+  const doc = await PDFDocument.create();
+  const magentaCut = cmyk(0, 1, 0, 0);
+  const cyanBleed = cmyk(1, 0, 0, 0);
+
+  for (let idx = 0; idx < contoursMm.length; idx++) {
+    const poly = contoursMm[idx];
+    if (!poly || (poly.length < 3 && !poly.beziersMm?.length)) continue;
+    const bleedPoly = bleedList[idx] && !bleedList[idx].invalid ? bleedList[idx] : null;
+    const clipPoly = bleedPoly || poly;
+    const cutB = boundsOf(poly);
+    const clipB = boundsOf(clipPoly);
+    if (!cutB.valid || !clipB.valid) continue;
+
+    const minX = Math.min(cutB.minX - pad, clipB.minX) - guard;
+    const minY = Math.min(cutB.minY - pad, clipB.minY) - guard;
+    const pageWmm = Math.max(cutB.maxX + pad, clipB.maxX) + guard - minX;
+    const pageHmm = Math.max(cutB.maxY + pad, clipB.maxY) + guard - minY;
+    const trimW = cutB.width;
+    const trimH = cutB.height;
+    const trimXmm = Math.max(0, cutB.minX - minX);
+    const trimYBottomMm = Math.max(0, minY + pageHmm - cutB.maxY);
+
+    const targetPxPerMmX = Math.max(pxPerMmX, SPLIT_PX_PER_MM_300DPI);
+    const targetPxPerMmY = Math.max(pxPerMmY, SPLIT_PX_PER_MM_300DPI);
+    const cropPxW = Math.max(8, Math.round(pageWmm * targetPxPerMmX));
+    const cropPxH = Math.max(8, Math.round(pageHmm * targetPxPerMmY));
+
+    const offscreen = document.createElement('canvas');
+    offscreen.width = cropPxW;
+    offscreen.height = cropPxH;
+
+    let pngBytes;
+    try {
+      const ctx = offscreen.getContext('2d');
+      ctx.clearRect(0, 0, cropPxW, cropPxH);
+
+      const scaleX = cropPxW / pageWmm;
+      const scaleY = cropPxH / pageHmm;
+      const dxMm = -minX;
+      const dyMm = -minY;
+
+      // Shift this sticker's CUT & BLEED into local page coords (0..pageWmm, 0..pageHmm)
+      const localCut = shiftSingleContourMm(poly, dxMm, dyMm);
+      const localBleed = bleedPoly ? shiftSingleContourMm(bleedPoly, dxMm, dyMm) : null;
+
+      // 1. Paint isolated Per-Pixel Nearest-Edge EDT Bleed ONLY for this sticker (zero neighbor pixels!)
+      if (applyBleedFill && mode !== 'off' && localBleed) {
+        ctx.save();
+        ctx.translate(dxMm * scaleX, dyMm * scaleY);
+        paintStickerBleedZone(ctx, rawCanvas, poly, bleedPoly, { w: totalWidthMm, h: totalHeightMm }, 0, scaleX, scaleY, {
+          mode,
+          solidColorHex,
+          safetyStrokePx: 0.4 * scaleX,
+        });
+        ctx.restore();
+      }
+
+      // 2. Composite ONLY this sticker's authentic artwork strictly clipped to its own CUT minus holes!
+      ctx.save();
+      const rule = traceCutMinusHolesOnCtx(ctx, localCut, 0, scaleX, scaleY);
+      if (rule) {
+        ctx.clip(rule);
+        ctx.drawImage(
+          rawCanvas,
+          dxMm * scaleX,
+          dyMm * scaleY,
+          totalWidthMm * scaleX,
+          totalHeightMm * scaleY
+        );
+      }
+      ctx.restore();
+
+      // 3. Paint inward hole bleed for any punched interior holes (e.g. oval hole in Sticker #5)
+      if (applyBleedFill && mode !== 'off' && Array.isArray(poly.holesMm) && poly.holesMm.length > 0) {
+        ctx.save();
+        ctx.translate(dxMm * scaleX, dyMm * scaleY);
+        paintStickerHoleInwardBleed(ctx, rawCanvas, poly, { w: totalWidthMm, h: totalHeightMm }, 0, scaleX, scaleY, {
+          mode,
+          solidColorHex,
+        });
+        ctx.restore();
+      }
+
+      const blob = await new Promise((res) => offscreen.toBlob(res, 'image/png'));
+      pngBytes = new Uint8Array(await blob.arrayBuffer());
+    } finally {
+      offscreen.width = 0;
+      offscreen.height = 0;
+    }
+
+    const pageWPt = pageWmm * SPLIT_MM_TO_PT;
+    const pageHPt = pageHmm * SPLIT_MM_TO_PT;
+    const page = doc.addPage([pageWPt, pageHPt]);
+    page.setCropBox(0, 0, pageWPt, pageHPt);
+    page.setBleedBox(0, 0, pageWPt, pageHPt);
+    page.setTrimBox(trimXmm * SPLIT_MM_TO_PT, trimYBottomMm * SPLIT_MM_TO_PT, trimW * SPLIT_MM_TO_PT, trimH * SPLIT_MM_TO_PT);
+
+    const img = await doc.embedPng(pngBytes);
+    page.drawImage(img, { x: 0, y: 0, width: pageWPt, height: pageHPt });
+
+    const toLocalPdfPt = (xMm, yMm) => [(xMm - minX) * SPLIT_MM_TO_PT, pageHPt - (yMm - minY) * SPLIT_MM_TO_PT];
+
+    if (includeBleedContour && bleedPoly) {
+      drawBezierLoopOnPdfPage(page, bleedPoly, toLocalPdfPt, { color: cyanBleed, thicknessPt: 0.25 });
+    }
+    drawBezierLoopOnPdfPage(page, poly, toLocalPdfPt, { color: magentaCut, thicknessPt: 0.3 });
+    if (Array.isArray(poly.holesMm) && poly.holesMm.length > 0) {
+      for (const hPoly of poly.holesMm) {
+        drawBezierLoopOnPdfPage(page, hPoly, toLocalPdfPt, { color: magentaCut, thicknessPt: 0.3 });
+      }
+    }
+  }
+
+  return await doc.save();
 }
