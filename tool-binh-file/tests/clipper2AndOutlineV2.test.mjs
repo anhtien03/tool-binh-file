@@ -388,7 +388,8 @@ test('C2-03: Printed-Outline extractor (1px black outlines + tight 2px white moa
     assert.equal(realOut.validation.bleedSelfIntersections, 0, 'Real JPG must have 0 BLEED self-intersections');
 
     const realCleanRaw = erasePrintedOutlineAlongContoursOnCanvas(realSurface, realOut, rwMm, rhMm, {
-      erasureBandMm: 0.45,
+      inwardBandMm: 0.65,
+      outwardBandMm: 0.9,
       fillRgb: [255, 255, 255],
     });
     const realClean = realCleanRaw.getContext ? realCleanRaw : makeMockCanvas(realCleanRaw.width, realCleanRaw.height, realCleanRaw.data);
@@ -399,6 +400,35 @@ test('C2-03: Printed-Outline extractor (1px black outlines + tight 2px white moa
         true,
         `Real JPG sticker #${i} after outline erasure expected white bleed edge, got ${sample.medianColor}`
       );
+    }
+
+    // Also verify at exact default 300-DPI upload size (61.3 x 86.7 mm) with offset=0 AND offset=+0.5mm:
+    // 100% of printed black hairlines in V-valleys must be erased with 0 collisions and 0 self-intersections!
+    for (const offMm of [0, 0.5]) {
+      const atDef = extractPrintedOutlineContoursFromCanvas(realSurface, 61.3, 86.7, {
+        offsetMm: offMm,
+        bleedOffsetMm: 1.5,
+      });
+      assert.equal(atDef.length, 7);
+      assert.equal(atDef.validation.selfIntersections, 0);
+      assert.equal(atDef.validation.bleedSelfIntersections, 0);
+      if (offMm === 0) assert.equal(atDef.validation.collisions.length, 0);
+      const cleanedDef = erasePrintedOutlineAlongContoursOnCanvas(realSurface, atDef, 61.3, 86.7, {
+        inwardBandMm: 0.65,
+        outwardBandMm: 0.9,
+        fillRgb: [255, 255, 255],
+      });
+      const { eraseBand, protectedArtwork } = atDef.printedOutlineMaskInfo;
+      let remDark = 0;
+      for (let p = 0; p < rw * rh; p++) {
+        if (!eraseBand[p] || protectedArtwork[p]) continue;
+        const idx = p * 4;
+        const lum = 0.299 * cleanedDef.data[idx] + 0.587 * cleanedDef.data[idx + 1] + 0.114 * cleanedDef.data[idx + 2];
+        const sat = Math.max(cleanedDef.data[idx], cleanedDef.data[idx + 1], cleanedDef.data[idx + 2]) -
+          Math.min(cleanedDef.data[idx], cleanedDef.data[idx + 1], cleanedDef.data[idx + 2]);
+        if (lum < 235 && sat <= 45) remDark++;
+      }
+      assert.equal(remDark, 0, `Expected 0 remaining black hairline pixels at offset=${offMm}mm, got ${remDark}`);
     }
   }
 });

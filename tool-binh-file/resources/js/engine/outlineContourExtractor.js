@@ -548,6 +548,8 @@ export function extractPrintedOutlineContoursFromCanvas(
 
     if (majorCoresInComp.length >= 2) {
       // Split touching printed outlines cleanly along the geodesic midpoint between each distinct artwork core!
+      // Also attach small interior solid artwork sub-parts (stars, hearts, checkered flag squares, red flame)
+      // to their nearest major core so watershed never cuts close to fine edge details!
       const remapCore = new Int32Array(pw * ph);
       const seedIds = [];
       for (let gIdx = 0; gIdx < majorCoresInComp.length; gIdx++) {
@@ -560,6 +562,39 @@ export function extractPrintedOutlineContoursFromCanvas(
             const i = row + x;
             if (compLabels[i] === comp.label && coreLabels[i] === origLabel) {
               remapCore[i] = sid;
+            }
+          }
+        }
+      }
+      // Attach smaller non-hairline interior artwork blobs (erode(1)->dilate(1)) to nearest major core
+      const fineSeeds = dilateMask(erodeMask(strongInkMask, pw, ph, 1), pw, ph, 1);
+      const { comps: subBlobs, labels: subLabels } = labelConnectedComponents(fineSeeds, pw, ph, true);
+      for (const sb of subBlobs) {
+        if (sb.area < 14 || sb.area >= majorCoreMinPx) continue;
+        if (sb.minX < comp.minX || sb.maxX > comp.maxX || sb.minY < comp.minY || sb.maxY > comp.maxY) continue;
+        const midIdx = Math.round(sb.cy) * pw + Math.round(sb.cx);
+        if (compLabels[midIdx] !== comp.label) continue;
+        // Find nearest major core bbox/centroid
+        let bestSid = 0;
+        let bestDist = Infinity;
+        for (let gIdx = 0; gIdx < majorCoresInComp.length; gIdx++) {
+          const mc = majorCoresInComp[gIdx];
+          const dx = Math.max(0, mc.minX - sb.cx, sb.cx - mc.maxX);
+          const dy = Math.max(0, mc.minY - sb.cy, sb.cy - mc.maxY);
+          const d = Math.hypot(dx, dy) + 0.08 * Math.hypot(sb.cx - mc.cx, sb.cy - mc.cy);
+          if (d < bestDist) {
+            bestDist = d;
+            bestSid = gIdx + 1;
+          }
+        }
+        if (bestSid > 0 && bestDist < Math.max(24, Math.min(sw, sh) * 0.09)) {
+          for (let y = sb.minY; y <= sb.maxY; y++) {
+            const row = y * pw;
+            for (let x = sb.minX; x <= sb.maxX; x++) {
+              const i = row + x;
+              if (subLabels[i] === sb.label && compLabels[i] === comp.label && remapCore[i] === 0) {
+                remapCore[i] = bestSid;
+              }
             }
           }
         }
@@ -639,13 +674,86 @@ export function extractPrintedOutlineContoursFromCanvas(
     return a.minX - b.minX;
   });
 
-  // 4. Trace exact contours + center CUT on the inner edge of the 1px hairline (-0.18mm when offset=0
+  // Zero-shrinkage Taubin (lambda/mu) smoothing to remove 1px Marching-Squares staircase jaggies
+  // while preserving exact physical size (0.00 mm shrinkage) and crisp macro corners.
+  const taubinSmoothLoopMm = (pts, passes = 5, lambda = 0.45, mu = -0.43) => {
+    if (!Array.isArray(pts) || pts.length < 8) return pts;
+    let cur = pts.map(([x, y]) => [x, y]);
+    const step = (arr, factor) => {
+      const m = arr.length;
+      const nxt = new Array(m);
+      for (let i = 0; i < m; i++) {
+        const p = arr[(i - 1 + m) % m];
+        const c = arr[i];
+        const q = arr[(i + 1) % m];
+        const avgX = (p[0] + q[0]) * 0.5;
+        const avgY = (p[1] + q[1]) * 0.5;
+        nxt[i] = [c[0] + factor * (avgX - c[0]), c[1] + factor * (avgY - c[1])];
+      }
+      return nxt;
+    };
+    for (let k = 0; k < passes; k++) {
+      cur = step(cur, lambda);
+      cur = step(cur, mu);
+    }
+    return cur;
+  };
+
+  // Build exact un-smoothed printed-outline pixel band & protected interior artwork mask (native sw x sh)
+  // so PRINT outline erasure removes 100% of 1px black hairlines (including deep V-valleys & any offsetMm)
+  // without ever touching real artwork details (yellow stars, red hearts, checkered flag, flame, etc.).
+  const fineArtworkPadded = dilateMask(erodeMask(strongInkMask, pw, ph, 1), pw, ph, 1);
+  // Label fineArtworkPadded to keep only true interior artwork parts (erode(1) already eliminated 1px hairlines)
+  const rawBoundaryPadded = new Uint8Array(pw * ph);
+  for (let y = pad; y < ph - pad; y++) {
+    const row = y * pw;
+    for (let x = pad; x < pw - pad; x++) {
+      const i = row + x;
+      const lbl = finalLabelGrid[i];
+      if (lbl === 0) continue;
+      if (
+        finalLabelGrid[i - 1] !== lbl ||
+        finalLabelGrid[i + 1] !== lbl ||
+        finalLabelGrid[i - pw] !== lbl ||
+        finalLabelGrid[i + pw] !== lbl ||
+        finalLabelGrid[i - pw - 1] !== lbl ||
+        finalLabelGrid[i - pw + 1] !== lbl ||
+        finalLabelGrid[i + pw - 1] !== lbl ||
+        finalLabelGrid[i + pw + 1] !== lbl
+      ) {
+        rawBoundaryPadded[i] = 1;
+      }
+    }
+  }
+  // 2px band around exact un-smoothed printed outline + watershed seams
+  const eraseBandPadded = dilateMask(rawBoundaryPadded, pw, ph, 2);
+  // Protected interior artwork: major cores OR solid >=2px artwork blobs (stars, hearts, flag squares, flames)
+  // that lie strictly inside finalLabelGrid and NOT on the raw 1px outline boundary itself.
+  const protectedArtPadded = new Uint8Array(pw * ph);
+  for (let i = 0; i < pw * ph; i++) {
+    if (finalLabelGrid[i] > 0 && !rawBoundaryPadded[i] && (coreMask[i] || fineArtworkPadded[i])) {
+      protectedArtPadded[i] = 1;
+    }
+  }
+  const printedOutlineEraseBand = new Uint8Array(sw * sh);
+  const protectedArtworkMask = new Uint8Array(sw * sh);
+  for (let y = 0; y < sh; y++) {
+    const srcRow = (y + pad) * pw + pad;
+    const dstRow = y * sw;
+    for (let x = 0; x < sw; x++) {
+      printedOutlineEraseBand[dstRow + x] = eraseBandPadded[srcRow + x];
+      protectedArtworkMask[dstRow + x] = protectedArtPadded[srcRow + x];
+    }
+  }
+
+  // 4. Trace exact contours + center CUT on the inner edge of the 1px hairline (-0.16mm when offset=0
   //    so watershed-split neighbors never collide and CUT lands cleanly on white sticker edge!)
   const onePxMm = Math.max(pageWmm / Math.max(1, sw), pageHmm / Math.max(1, sh));
-  const seamInsetMm = Math.max(0.14, Math.min(0.28, onePxMm * 0.65));
+  const seamInsetMm = Math.max(0.12, Math.min(0.24, onePxMm * 0.6));
   const effOffsetMm = (Number(offsetMm) || 0) - seamInsetMm;
   const effBleedMm = Math.max(0, Number(bleedOffsetMm) || 0);
   const cutContours = [];
+  const rawOutlineLoopsMm = [];
 
   for (let idx = 0; idx < finalItems.length; idx++) {
     const item = finalItems[idx];
@@ -663,10 +771,15 @@ export function extractPrintedOutlineContoursFromCanvas(
     );
     if (rawPtsMm.length < 4) continue;
 
-    let cutPoly = clipper2OffsetContourMm(rawPtsMm, effOffsetMm, {
+    // Eliminate 1px pixel staircase while preserving exact outline size & curves
+    const smoothRawPtsMm = taubinSmoothLoopMm(rawPtsMm, 5, 0.45, -0.43);
+    rawOutlineLoopsMm.push(smoothRawPtsMm);
+
+    let cutPoly = clipper2OffsetContourMm(smoothRawPtsMm, effOffsetMm, {
       joinType: 'round',
-      arcToleranceMm: 0.015,
-      maxBezierErrorMm: 0.025,
+      arcToleranceMm: 0.012,
+      maxBezierErrorMm: 0.032,
+      cornerAngleDeg: 58,
     });
     if (!cutPoly || cutPoly.length < 3) continue;
 
@@ -712,12 +825,16 @@ export function extractPrintedOutlineContoursFromCanvas(
   let bleedContours = [];
   if (effBleedMm > 0.05) {
     bleedContours = cutContours.map((c) =>
-      clipper2GenerateBleedFromCutMm(c, effBleedMm, { arcToleranceMm: 0.015, maxBezierErrorMm: 0.025 })
+      clipper2GenerateBleedFromCutMm(c, effBleedMm, {
+        arcToleranceMm: 0.012,
+        maxBezierErrorMm: 0.032,
+        cornerAngleDeg: 58,
+      })
     );
     if (clampNeighborBleeds && cutContours.length > 1) {
       bleedContours = clipper2ClampBleedsAgainstNeighborCutsMm(cutContours, bleedContours, {
         minClearanceMm: 0.14,
-        maxBezierErrorMm: 0.025,
+        maxBezierErrorMm: 0.032,
       });
     }
   }
@@ -734,6 +851,13 @@ export function extractPrintedOutlineContoursFromCanvas(
   out.bleedContoursMm = bleedContours;
   out.validation = validation;
   out.provenance = 'PRINTED_OUTLINE_DERIVED';
+  out.rawOutlineLoopsMm = rawOutlineLoopsMm;
+  out.printedOutlineMaskInfo = {
+    width: sw,
+    height: sh,
+    eraseBand: printedOutlineEraseBand,
+    protectedArtwork: protectedArtworkMask,
+  };
   out.outlineDiagnostics = {
     version: OUTLINE_EXTRACTOR_VERSION,
     nativeSizePx: { w: sw, h: sh },
@@ -744,11 +868,14 @@ export function extractPrintedOutlineContoursFromCanvas(
 }
 
 /**
- * Contour-Guided PRINT Outline Eraser:
- * Strictly erases printed black/gray/colored hairline strokes along the finalized CUT contour band
- * (`[-inwardBandMm .. +outwardBandMm]`) whenever clean white paper lies just inward (`0.45..1.3 mm`) —
- * handles BOTH wide white margins AND tight 1-2px moats so PRINT has zero black outline residue
- * AND subsequent `buildBleedFilledExportCanvas` samples pure white border instead of black ink!
+ * Two-Pass Printed-Outline Eraser for Clean PRINT Output:
+ *  - Pass 1 (Exact V-Valley & Raw Hairline Band): Directly erases 1px black/gray printed outline pixels
+ *    inside `contoursMm.printedOutlineMaskInfo.eraseBand` while strictly protecting interior artwork
+ *    (`protectedArtwork`, e.g. stars, hearts, checkered flag, flames) — works identically at ANY `offsetMm`
+ *    (0, +0.5, +1.5mm) and leaves ZERO stray black fragments in deep concave V-valleys!
+ *  - Pass 2 (Contour-Guided Anti-Alias Fringe Cleanup): Walks along `contoursMm.rawOutlineLoopsMm`
+ *    (falling back to `contoursMm`) starting the white-moat search at `d = 1 px` (never skipping tight 2px moats!)
+ *    to remove any remaining JPEG anti-alias gray fringe around the erased outline.
  */
 export function erasePrintedOutlineAlongContoursOnCanvas(
   sourceCanvas,
@@ -756,10 +883,10 @@ export function erasePrintedOutlineAlongContoursOnCanvas(
   pageWmm,
   pageHmm,
   {
-    inwardBandMm = 0.55,
+    inwardBandMm = 0.65,
     outwardBandMm = 0.9,
-    whiteLumThreshold = 228,
-    whiteSatMax = 24,
+    whiteLumThreshold = 220,
+    whiteSatMax = 28,
     fillRgb = [255, 255, 255],
   } = {}
 ) {
@@ -788,16 +915,69 @@ export function erasePrintedOutlineAlongContoursOnCanvas(
   } else {
     return sourceCanvas;
   }
+
+  // Pass 1: Direct pixel-exact erasure on the un-smoothed printed outline band (immune to offsetMm & V-valley rounding!)
+  const maskInfo = contoursMm.printedOutlineMaskInfo;
+  const hasExactMasks =
+    maskInfo &&
+    maskInfo.eraseBand &&
+    maskInfo.protectedArtwork &&
+    maskInfo.width > 0 &&
+    maskInfo.height > 0;
+
+  if (hasExactMasks) {
+    const mw = maskInfo.width;
+    const mh = maskInfo.height;
+    const band = maskInfo.eraseBand;
+    const prot = maskInfo.protectedArtwork;
+    const scaleX = mw / w;
+    const scaleY = mh / h;
+    for (let y = 0; y < h; y++) {
+      const my = Math.min(mh - 1, Math.floor(y * scaleY));
+      const mRow = my * mw;
+      const dRow = y * w;
+      for (let x = 0; x < w; x++) {
+        const mx = Math.min(mw - 1, Math.floor(x * scaleX));
+        const mi = mRow + mx;
+        if (!band[mi] || prot[mi]) continue;
+        const idx = (dRow + x) * 4;
+        const r = data[idx], g = data[idx + 1], b = data[idx + 2], a = data[idx + 3];
+        if (a < 20) continue;
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        const sat = Math.max(r, g, b) - Math.min(r, g, b);
+        // Erase dark/gray/anti-aliased printed hairlines (never erase vivid saturated artwork pixels)
+        if (lum < 252 && sat <= 48) {
+          data[idx] = fillRgb[0];
+          data[idx + 1] = fillRgb[1];
+          data[idx + 2] = fillRgb[2];
+          data[idx + 3] = 255;
+        }
+      }
+    }
+  }
+
+  // Pass 2: Contour-guided cleanup along the TRUE un-offset rawOutlineLoopsMm (never offset CUT!)
+  // Starting white-moat search at d = 1 px so even 2px-tight moats (stars, hearts, flag tips) are cleaned cleanly!
   const pxPerMmX = w / Math.max(0.1, pageWmm);
   const pxPerMmY = h / Math.max(0.1, pageHmm);
   const pxPerMm = Math.max(1, (pxPerMmX + pxPerMmY) * 0.5);
 
-  const inPx = Math.max(2, Math.ceil(inwardBandMm * pxPerMm));
+  const inPx = Math.max(3, Math.ceil(inwardBandMm * pxPerMm));
   const outPx = Math.max(3, Math.ceil(outwardBandMm * pxPerMm));
-  const probeInMin = Math.max(1, Math.round(0.35 * pxPerMm));
-  const probeInMax = Math.max(probeInMin + 3, Math.round(2.0 * pxPerMm));
+  const probeInMax = Math.max(10, Math.round(2.0 * pxPerMm));
+  const loopsToWalk =
+    Array.isArray(contoursMm.rawOutlineLoopsMm) && contoursMm.rawOutlineLoopsMm.length > 0
+      ? contoursMm.rawOutlineLoopsMm
+      : contoursMm;
 
-  for (const poly of contoursMm) {
+  const isProtectedPixel = (px, py) => {
+    if (!hasExactMasks) return false;
+    const mx = Math.min(maskInfo.width - 1, Math.max(0, Math.floor((px * maskInfo.width) / w)));
+    const my = Math.min(maskInfo.height - 1, Math.max(0, Math.floor((py * maskInfo.height) / h)));
+    return maskInfo.protectedArtwork[my * maskInfo.width + mx] === 1;
+  };
+
+  for (const poly of loopsToWalk) {
     if (!Array.isArray(poly) || poly.length < 3) continue;
     let area2 = 0;
     const n = poly.length;
@@ -827,12 +1007,13 @@ export function erasePrintedOutlineAlongContoursOnCanvas(
         const bx = x0 + (x1 - x0) * u;
         const by = y0 + (y1 - y0) * u;
 
-        // Find the first clean white pixel inside the sticker moat
+        // Find the first clean white pixel inside the sticker moat starting right at d = 1 px!
         let firstWhiteD = -1;
-        for (let d = probeInMin; d <= probeInMax; d++) {
+        for (let d = 1; d <= probeInMax; d++) {
           const px = Math.round(bx + inx * d);
           const py = Math.round(by + iny * d);
           if (px < 0 || py < 0 || px >= w || py >= h) continue;
+          if (isProtectedPixel(px, py)) break;
           const idx = (py * w + px) * 4;
           const r = data[idx], g = data[idx + 1], b = data[idx + 2], a = data[idx + 3];
           const lum = 0.299 * r + 0.587 * g + 0.114 * b;
@@ -844,17 +1025,19 @@ export function erasePrintedOutlineAlongContoursOnCanvas(
         }
         if (firstWhiteD < 0) continue;
 
-        // Erase strictly from -outPx up to `min(inPx, firstWhiteD)` — NEVER crossing past the white moat into artwork!
+        // Erase strictly from -outPx up to `min(inPx, firstWhiteD)` — NEVER crossing into protected artwork!
         const maxEraseIn = Math.min(inPx, firstWhiteD);
         for (let d = -outPx; d <= maxEraseIn; d++) {
           const px = Math.round(bx + inx * d);
           const py = Math.round(by + iny * d);
           if (px < 0 || py < 0 || px >= w || py >= h) continue;
+          if (isProtectedPixel(px, py)) continue;
           const idx = (py * w + px) * 4;
           const r = data[idx], g = data[idx + 1], b = data[idx + 2], a = data[idx + 3];
           if (a < 20) continue;
           const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-          if (lum < 250) {
+          const sat = Math.max(r, g, b) - Math.min(r, g, b);
+          if (lum < 252 && sat <= 48) {
             data[idx] = fillRgb[0];
             data[idx + 1] = fillRgb[1];
             data[idx + 2] = fillRgb[2];

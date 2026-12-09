@@ -157,7 +157,8 @@ export default function BleedAndContourStudio({
     ) {
       try {
         return erasePrintedOutlineAlongContoursOnCanvas(renderedCanvas, contoursMm, sizeMm.w, sizeMm.h, {
-          erasureBandMm: 0.45,
+          inwardBandMm: 0.65,
+          outwardBandMm: 0.9,
           fillRgb: [255, 255, 255],
         });
       } catch {
@@ -694,7 +695,7 @@ export default function BleedAndContourStudio({
                 resolved.contoursMm,
                 cachedPg.wMm,
                 cachedPg.hMm,
-                { erasureBandMm: 0.45, fillRgb: [255, 255, 255] }
+                { inwardBandMm: 0.65, outwardBandMm: 0.9, fillRgb: [255, 255, 255] }
               )
             : cachedPg.canvas;
         const cleanPgCanvas = applyBleedFill
@@ -1014,10 +1015,17 @@ const applyPostContourEdits = (baseContours, { preserveOriginalVector = false } 
     if (cur.validation !== undefined) rounded.validation = cur.validation;
     if (cur.fromPdfTrimBox !== undefined) rounded.fromPdfTrimBox = cur.fromPdfTrimBox;
     if (cur.hasExistingBleed !== undefined) rounded.hasExistingBleed = cur.hasExistingBleed;
+    if (cur.rawOutlineLoopsMm !== undefined) rounded.rawOutlineLoopsMm = cur.rawOutlineLoopsMm;
+    if (cur.printedOutlineMaskInfo !== undefined) rounded.printedOutlineMaskInfo = cur.printedOutlineMaskInfo;
     cur = rounded;
   }
 
-  if (!preserveOriginalVector && cur.length >= 2) {
+  // Printed-Outline mode with offset<=0 already guarantees 0 collisions via watershed + Clipper2;
+  // skip raster collision re-tracing unless collisions actually exist so smooth Taubin/Bezier curves stay untouched!
+  const skipPrintedCollisionPass =
+    dielineMode === DIELINE_MODES.PRINTED_OUTLINE &&
+    !(cur?.validation?.collisions?.length > 0);
+  if (!preserveOriginalVector && !skipPrintedCollisionPass && cur.length >= 2) {
     cur = resolvePairwiseContourCollisionsMm(cur, {
       totalWidthMm: sizeMm.w,
       totalHeightMm: sizeMm.h,
@@ -1027,6 +1035,13 @@ const applyPostContourEdits = (baseContours, { preserveOriginalVector = false } 
       smoothLevel,
       detailMode,
     });
+  }
+
+  if (baseContours?.rawOutlineLoopsMm !== undefined && cur && cur.rawOutlineLoopsMm === undefined) {
+    cur.rawOutlineLoopsMm = baseContours.rawOutlineLoopsMm;
+  }
+  if (baseContours?.printedOutlineMaskInfo !== undefined && cur && cur.printedOutlineMaskInfo === undefined) {
+    cur.printedOutlineMaskInfo = baseContours.printedOutlineMaskInfo;
   }
 
   if (dielineMode !== DIELINE_MODES.ORIGINAL && dielineMode !== DIELINE_MODES.PNG_ALPHA) {
@@ -2777,7 +2792,12 @@ return (
                   <button
                     key={opt.id}
                     type="button"
-                    onClick={() => setDielineMode(opt.id)}
+                    onClick={() => {
+                      setDielineMode(opt.id);
+                      if (opt.id === DIELINE_MODES.PRINTED_OUTLINE && Math.abs(offsetMm) > 0.001) {
+                        setOffsetMm(0);
+                      }
+                    }}
                     className={`px-2 py-1.5 rounded-md border text-[10.5px] font-semibold text-left transition-all cursor-pointer ${opt.id === DIELINE_MODES.NONE ? 'col-span-2' : ''} ${dielineMode === opt.id
                       ? 'bg-[#DDF5EC] border-[#087F5B] text-[#064E3B]'
                       : 'bg-white border-[#E2E8F0] text-[#475569] hover:bg-[#F8FAFC]'

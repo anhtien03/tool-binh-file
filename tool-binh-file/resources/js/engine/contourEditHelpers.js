@@ -2693,6 +2693,8 @@ export function resolvePairwiseContourCollisionsMm(
   finalContours.bleedReport = finalReport;
   finalContours.provenance = contoursMm.provenance;
   finalContours.groupingReport = contoursMm.groupingReport;
+  if (contoursMm.rawOutlineLoopsMm !== undefined) finalContours.rawOutlineLoopsMm = contoursMm.rawOutlineLoopsMm;
+  if (contoursMm.printedOutlineMaskInfo !== undefined) finalContours.printedOutlineMaskInfo = contoursMm.printedOutlineMaskInfo;
   finalContours.collisionResolvedCount = modifiedIndices.size + droppedNested.size + vanishedIndices.size;
   finalContours.validation = validateContoursGeometry(finalContours, finalBleeds, totalWidthMm, totalHeightMm, {
     targetBleedMm: bleedOffsetMm > 0.05 ? bleedOffsetMm : null,
