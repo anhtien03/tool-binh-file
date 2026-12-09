@@ -574,124 +574,125 @@ function rasterizeContourMaskLocal(outerPts, holePtsList, bw, bh) {
  * Produces crisp per-pixel multi-color bleed extension (zero 6mm stair-steps, zero radial gaps)
  * for BOTH outward bleed AND inward hole bleed simultaneously!
  */
-export function computeNearestSeedBleedRgba(srcRgba, seedMask, bw, bh, outDistSq = null) {
-  export function computeNearestSeedBleedRgba(srcRgba, seedMask, bw, bh, outDistSq = null, outNearestIdx = null) {
-    const total = bw * bh;
-    const INF = 1e12;
-    const colDist2 = new Float64Array(total);
-    const colNearY = new Int32Array(total);
-    colNearY.fill(-1);
+export function computeNearestSeedBleedRgba(srcRgba, seedMask, bw, bh, outDistSq = null, outNearestIdx = null) {
+  const total = bw * bh;
+  const INF = 1e12;
+  const colDist2 = new Float64Array(total);
+  const colNearY = new Int32Array(total);
+  colNearY.fill(-1);
 
-    // Pass 1: exact 1D nearest seed along every column (forward + backward scan)
-    for (let x = 0; x < bw; x++) {
-      let lastSeedY = -1;
-      for (let y = 0; y < bh; y++) {
-        const p = y * bw + x;
-        if (seedMask[p]) {
-          lastSeedY = y;
-          colDist2[p] = 0;
-          colNearY[p] = y;
-        } else if (lastSeedY >= 0) {
-          const dy = y - lastSeedY;
-          colDist2[p] = dy * dy;
-          colNearY[p] = lastSeedY;
-        } else {
-          colDist2[p] = INF;
-          colNearY[p] = -1;
-        }
-      }
-      let nextSeedY = -1;
-      for (let y = bh - 1; y >= 0; y--) {
-        const p = y * bw + x;
-        if (seedMask[p]) {
-          nextSeedY = y;
-        } else if (nextSeedY >= 0) {
-          const dy = nextSeedY - y;
-          const d2 = dy * dy;
-          if (d2 < colDist2[p]) {
-            colDist2[p] = d2;
-            colNearY[p] = nextSeedY;
-          }
-        }
-      }
-    }
-
-    // Pass 2: exact 1D parabola lower envelope along every row returning argmin column `q`
-    const outRgba = new Uint8ClampedArray(total * 4);
-    const v = new Int32Array(bw);
-    const z = new Float64Array(bw + 1);
-
+  // Pass 1: exact 1D nearest seed along every column (forward + backward scan)
+  for (let x = 0; x < bw; x++) {
+    let lastSeedY = -1;
     for (let y = 0; y < bh; y++) {
-      const row = y * bw;
-      let k = -1;
-      for (let q = 0; q < bw; q++) {
-        const fq = colDist2[row + q];
-        if (fq >= INF * 0.5) continue;
-        if (k < 0) {
-          k = 0;
-          v[0] = q;
-          z[0] = -INF;
-          z[1] = INF;
-          continue;
-        }
-        let s = 0;
-        while (k >= 0) {
-          const vk = v[k];
-          const fvk = colDist2[row + vk];
-          s = ((fq + q * q) - (fvk + vk * vk)) / (2 * (q - vk));
-          if (s <= z[k]) {
-            k--;
-          } else {
-            break;
-          }
-        }
-        k++;
-        v[k] = q;
-        z[k] = s;
-        z[k + 1] = INF;
-      }
-
-      if (k < 0) continue; // entire row had no reachable seeds
-      let idx = 0;
-      for (let x = 0; x < bw; x++) {
-        while (z[idx + 1] < x) idx++;
-        const sx = v[idx];
-        const sy = colNearY[row + sx];
-        if (sy < 0) continue;
-        if (outDistSq) {
-          const dx = x - sx;
-          outDistSq[row + x] = dx * dx + colDist2[row + sx];
-        }
-        if (outNearestIdx) {
-          outNearestIdx[row + x] = sy * bw + sx;
-        }
-        const si = (sy * bw + sx) * 4;
-        const di = (row + x) * 4;
-        outRgba[di] = srcRgba[si];
-        outRgba[di + 1] = srcRgba[si + 1];
-        outRgba[di + 2] = srcRgba[si + 2];
-        outRgba[di + 3] = 255;
+      const p = y * bw + x;
+      if (seedMask[p]) {
+        lastSeedY = y;
+        colDist2[p] = 0;
+        colNearY[p] = y;
+      } else if (lastSeedY >= 0) {
+        const dy = y - lastSeedY;
+        colDist2[p] = dy * dy;
+        colNearY[p] = lastSeedY;
+      } else {
+        colDist2[p] = INF;
+        colNearY[p] = -1;
       }
     }
-
-    return outRgba;
+    let nextSeedY = -1;
+    for (let y = bh - 1; y >= 0; y--) {
+      const p = y * bw + x;
+      if (seedMask[p]) {
+        nextSeedY = y;
+      } else if (nextSeedY >= 0) {
+        const dy = nextSeedY - y;
+        const d2 = dy * dy;
+        if (d2 < colDist2[p]) {
+          colDist2[p] = d2;
+          colNearY[p] = nextSeedY;
+        }
+      }
+    }
   }
 
-  /**
-   * Build a local per-pixel Nearest-Edge Extended RGBA canvas for a single sticker's ROI.
-   *  - Uses UNCLAMPED ROI bounds so stickers sitting flush against the image border (x<0, y<0, x>W, y>H)
-   *    still extend their exact true edge colors all the way across the bleed margin!
-   *  - Erodes inward by 1-2px (or ~0.35mm on vector die-lines) AND applies an Anti-Zebra rim filter
-   *    so 1px anti-alias fringes or isolated dark hairline specks NEVER project barcode/zebra stripes outward!
-   */
-  function buildPerPixelBleedPatchCanvas(rawCanvas, cutPolyMm, clipPolyMm, sizeMm, { isVectorDie = false } = {}) {
-    function buildPerPixelBleedPatchCanvas(
-      rawCanvas,
-      cutPolyMm,
-      clipPolyMm,
-      sizeMm,
-      { isVectorDie = false, maxReachMm = null } = {}
-    ) {
+  // Pass 2: exact 1D parabola lower envelope along every row returning argmin column `q`
+  const outRgba = new Uint8ClampedArray(total * 4);
+  const v = new Int32Array(bw);
+  const z = new Float64Array(bw + 1);
+
+  for (let y = 0; y < bh; y++) {
+    const row = y * bw;
+    let k = -1;
+    for (let q = 0; q < bw; q++) {
+      const fq = colDist2[row + q];
+      if (fq >= INF * 0.5) continue;
+      if (k < 0) {
+        k = 0;
+        v[0] = q;
+        z[0] = -INF;
+        z[1] = INF;
+        continue;
+      }
+      let s = 0;
+      while (k >= 0) {
+        const vk = v[k];
+        const fvk = colDist2[row + vk];
+        s = ((fq + q * q) - (fvk + vk * vk)) / (2 * (q - vk));
+        if (s <= z[k]) {
+          k--;
+        } else {
+          break;
+        }
+      }
+      k++;
+      v[k] = q;
+      z[k] = s;
+      z[k + 1] = INF;
+    }
+
+    if (k < 0) continue; // entire row had no reachable seeds
+    let idx = 0;
+    for (let x = 0; x < bw; x++) {
+      while (z[idx + 1] < x) idx++;
+      const sx = v[idx];
+      const sy = colNearY[row + sx];
+      if (sy < 0) continue;
+      if (outDistSq) {
+        const dx = x - sx;
+        outDistSq[row + x] = dx * dx + colDist2[row + sx];
+      }
+      if (outNearestIdx) {
+        outNearestIdx[row + x] = sy * bw + sx;
+      }
+      const si = (sy * bw + sx) * 4;
+      const di = (row + x) * 4;
+      outRgba[di] = srcRgba[si];
+      outRgba[di + 1] = srcRgba[si + 1];
+      outRgba[di + 2] = srcRgba[si + 2];
+      outRgba[di + 3] = 255;
+    }
+  }
+
+  return outRgba;
+}
+
+/**
+ * Build a local per-pixel Structure-Tensor Directional Bleed RGBA canvas for a single sticker's ROI:
+ *  - Unclamped ROI bounds so edge-flush stickers (x<0, y<0, x>W, y>H) extend true colors past image borders.
+ *  - 3-Regime Rim Classifier:
+ *      A) White-Moat Die-Cut Regime (`rimWhiteRatio >= 0.35`): strips 1-3px printed dark cut-guide hairlines in front of white moats.
+ *      B) Chromatic Dark-Lineart Penetration: penetrates 1-4px black ink outlines on colored anime/cartoon stickers without leaking white eye-patches.
+ *      C) Structure-Tensor Entry-Rim Ray Extrapolation (Esko DeskPack / Coherence Transport grade): detects the true angle `w` of diagonal/wavy
+ *         stripes and geometric splits inside `curSeed` and ray-casts back along `w` to the clean boundary entry rim — extending 45° stripes &
+ *         waves dead straight without 90° Voronoi bends, without -45° Mirror V-chevrons, and without Gaussian blur!
+ */
+function buildPerPixelBleedPatchCanvas(
+  rawCanvas,
+  cutPolyMm,
+  clipPolyMm,
+  sizeMm,
+  { isVectorDie = false, maxReachMm = null } = {}
+) {
       if (!rawCanvas || !cutPolyMm || !clipPolyMm || typeof document === 'undefined') return null;
       const w = rawCanvas.width;
       const h = rawCanvas.height;
@@ -855,7 +856,7 @@ export function computeNearestSeedBleedRgba(srcRgba, seedMask, bw, bh, outDistSq
           if (lum >= 230 && sat <= 22) rimPureWhiteCount++;
         }
       }
-      const isWhiteMoatSticker = rimNonDarkTotal >= 20 && rimPureWhiteCount / rimNonDarkTotal >= 0.58;
+      const isWhiteMoatSticker = rimNonDarkTotal >= 20 && rimPureWhiteCount / rimNonDarkTotal >= 0.35;
 
       const lineartFilteredSeed = new Uint8Array(curSeed);
       let lineartStripped = 0;
@@ -984,34 +985,26 @@ export function computeNearestSeedBleedRgba(srcRgba, seedMask, bw, bh, outDistSq
       }
 
       const distSq = new Float32Array(total);
-      let extendedRgba = computeNearestSeedBleedRgba(denoisedSrc, curSeed, bw, bh, distSq);
       const nearestIdx = new Int32Array(total);
       nearestIdx.fill(-1);
       let extendedRgba = computeNearestSeedBleedRgba(denoisedSrc, curSeed, bw, bh, distSq, nearestIdx);
 
-      // Harmonic Distance-Proportional Bleed Diffusion (Laplace Relaxation ∇²C = 0 in the outward bleed collar):
-      //  - Locks 100% of interior artwork (`insideMask[p]`) AND the 1.25px contact rim right under Cut Line (`d <= 1.25`)
-      //    as exact Dirichlet boundary conditions so there is ZERO seam or color shift at the cut edge.
-      //  - Smoothly relaxes high-frequency radial barcode spokes / striped patterns (e.g. Rilakkuma zebra waves,
-      //    Santa Envelope stripes, textured illustrations) proportionally to outward distance `d` from Cut Line,
-      //    while keeping uniform colored edges (navy/maroon sock cards, anime hoods, solid black characters) 100% pure!
-      // 2D Smooth-SDF Coherent Normal-Reflection Bleed (Illustrator / Photoshop Prepress Grade):
-      //  1) On uniform solid-color rim segments (e.g. Penguin wings/hats, Sock Card navy/maroon edges, flat geometric sides
-      //     where local boundary palette variance <= 30), keeps the exact crisp solid rim color `(br, bg, bb)` with ZERO
-      //     inward marching — guaranteeing 0% hair scratches and 0% leakage from interior text/eyes/bellies!
-      //  2) On multi-color / patterned rim segments (e.g. Rilakkuma wavy zebra stripes, Envelope diagonal airmail stripes,
-      //     Pastel Blob curves), reflects across a C1-smooth Signed Distance Field normal `p_mirror = p + 2 * d * grad(-d)`
-      //     with bilinear RGB sampling + local rim-palette coherency guard — producing crisp, scratch-free 2D pattern continuation!
-      //  3) When `maxReachMm` is set (inward hole bleed collar), keeps pixels deeper than `maxReachMm` at `alpha = 0`
-      //     so interior die-cut holes remain genuinely OPEN transparent holes!
+      // Structure-Tensor Entry-Rim Directional Bleed Extrapolation (Esko DeskPack / Coherence Transport Grade):
+      //  1) Computes pure interior RGB Structure Tensor `J = G * (grad I (x) grad I)` strictly on interior `strictInnerSeed`
+      //     pixels so the outer silhouette step never biases the tensor angle!
+      //  2) On uniform solid-color rim segments (`rimContrastSq <= 26^2`), keeps exact 300-DPI crisp `(br, bg, bb)`.
+      //  3) On angled geometric color splits & striped/wavy borders (Square #6 45° triangles, Envelope #4 45° airmail stripes,
+      //     Rilakkuma #5 wavy zebra stripes, Sock Card diagonal slashes), extracts the minor eigenvector `w` (true stripe tangent)
+      //     and casts a straight ray from `(x, y)` back along `w` to the clean boundary entry rim (`1.5px` inside `curSeed`),
+      //     extending angled lines & waves DEAD STRAIGHT without 90° Voronoi bends, without -45° Mirror V-chevrons,
+      //     without touching deep interior text/eyes, and without muddy blur!
       {
-        const bleedIdxList = [];
-        const blendWeight = new Float32Array(total);
         const distField = new Float32Array(total);
         for (let p = 0; p < total; p++) {
           distField[p] = curSeed[p] ? 0 : Math.sqrt(distSq[p]);
         }
-        // Smooth the scalar distance field slightly (3x3 Gaussian) so central-difference normals `grad(d)` have ZERO integer staircase jitter!
+
+        // Smooth distance field for smooth inward boundary normal `u_in = -grad(smoothDist)`
         const smoothDist = new Float32Array(total);
         for (let y = 0; y < bh; y++) {
           const y0 = Math.max(0, y - 1) * bw;
@@ -1028,259 +1021,309 @@ export function computeNearestSeedBleedRgba(srcRgba, seedMask, bw, bh, outDistSq
           }
         }
 
-        // Mark boundary-rim pixels of `curSeed` and measure local 9x9 boundary-rim color contrast
-        // so solid-color edges (Penguin wings, Sock Card borders) never march inward toward white bellies/text!
+        // Classify rim seeds (`isRimSeed`) vs strictly interior seeds (`strictInner`)
         const isRimSeed = new Uint8Array(total);
+        const strictInner = new Uint8Array(total);
         for (let y = 1; y < bh - 1; y++) {
           const row = y * bw;
           for (let x = 1; x < bw - 1; x++) {
             const p = row + x;
-            if (insideMask[p] || curSeed[p]) continue;
-            const d = Math.sqrt(distSq[p]);
-            if (d <= 1.25) continue;
-            bleedIdxList.push(p);
-            blendWeight[p] = Math.min(0.92, (d - 1.25) / 3.8);
             if (!curSeed[p]) continue;
-            if (!curSeed[p - 1] || !curSeed[p + 1] || !curSeed[p - bw] || !curSeed[p + bw]) {
+            if (curSeed[p - 1] && curSeed[p + 1] && curSeed[p - bw] && curSeed[p + bw]) {
+              if (
+                curSeed[p - bw - 1] && curSeed[p - bw + 1] &&
+                curSeed[p + bw - 1] && curSeed[p + bw + 1]
+              ) {
+                strictInner[p] = 1;
+              }
+            } else {
               isRimSeed[p] = 1;
             }
           }
         }
 
-        if (bleedIdxList.length > 0) {
-          const fR = new Float32Array(total);
-          const fG = new Float32Array(total);
-          const fB = new Float32Array(total);
-          for (let p = 0; p < total; p++) {
-            const i4 = p * 4;
-            fR[p] = extendedRgba[i4];
-            fG[p] = extendedRgba[i4 + 1];
-            fB[p] = extendedRgba[i4 + 2];
-            const maxMirrorPx = Math.max(4, Math.round(pxPerMm * 2.0));
-            const maxAlphaPx =
-              Number.isFinite(Number(maxReachMm)) && Number(maxReachMm) > 0
-                ? Number(maxReachMm) * pxPerMm
-                : Infinity;
+        // Precompute per-pixel interior RGB gradient tensor components `gxx, gyy, gxy` strictly on `strictInner`
+        const gxx = new Float32Array(total);
+        const gyy = new Float32Array(total);
+        const gxy = new Float32Array(total);
+        for (let y = 2; y < bh - 2; y++) {
+          const row = y * bw;
+          for (let x = 2; x < bw - 2; x++) {
+            const p = row + x;
+            if (!strictInner[p]) continue;
+            const iL = (p - 1) * 4, iR = (p + 1) * 4;
+            const iU = (p - bw) * 4, iD = (p + bw) * 4;
+            const rx = (denoisedSrc[iR] - denoisedSrc[iL]) * 0.5;
+            const gx = (denoisedSrc[iR + 1] - denoisedSrc[iL + 1]) * 0.5;
+            const bx = (denoisedSrc[iR + 2] - denoisedSrc[iL + 2]) * 0.5;
+            const ry = (denoisedSrc[iD] - denoisedSrc[iU]) * 0.5;
+            const gy = (denoisedSrc[iD + 1] - denoisedSrc[iU + 1]) * 0.5;
+            const by = (denoisedSrc[iD + 2] - denoisedSrc[iU + 2]) * 0.5;
+            gxx[p] = rx * rx + gx * gx + bx * bx;
+            gyy[p] = ry * ry + gy * gy + by * by;
+            gxy[p] = rx * ry + gx * gy + bx * by;
+          }
+        }
 
-            const sampleBilinearSeedRgb = (fx, fy, fallbackR, fallbackG, fallbackB) => {
-              const x0 = Math.floor(fx);
-              const y0 = Math.floor(fy);
-              if (x0 < 0 || y0 < 0 || x0 + 1 >= bw || y0 + 1 >= bh) {
-                return [fallbackR, fallbackG, fallbackB];
+        const maxAlphaPx =
+          Number.isFinite(Number(maxReachMm)) && Number(maxReachMm) > 0
+            ? Number(maxReachMm) * pxPerMm
+            : Infinity;
+        const tensorWin = Math.max(5, Math.min(9, Math.round(pxPerMm * 0.65)));
+
+        const sampleBilinearSeedRgb = (fx, fy, fallbackR, fallbackG, fallbackB) => {
+          const x0 = Math.floor(fx);
+          const y0 = Math.floor(fy);
+          if (x0 < 0 || y0 < 0 || x0 + 1 >= bw || y0 + 1 >= bh) {
+            return [fallbackR, fallbackG, fallbackB];
+          }
+          const p00 = y0 * bw + x0;
+          const p10 = p00 + 1;
+          const p01 = p00 + bw;
+          const p11 = p01 + 1;
+          if (!curSeed[p00] || !curSeed[p10] || !curSeed[p01] || !curSeed[p11]) {
+            const rx = Math.min(bw - 1, Math.max(0, Math.round(fx)));
+            const ry = Math.min(bh - 1, Math.max(0, Math.round(fy)));
+            const rp = ry * bw + rx;
+            if (!curSeed[rp]) return [fallbackR, fallbackG, fallbackB];
+            const i4 = rp * 4;
+            return [denoisedSrc[i4], denoisedSrc[i4 + 1], denoisedSrc[i4 + 2]];
+          }
+          const tx = fx - x0;
+          const ty = fy - y0;
+          const w00 = (1 - tx) * (1 - ty);
+          const w10 = tx * (1 - ty);
+          const w01 = (1 - tx) * ty;
+          const w11 = tx * ty;
+          const i00 = p00 * 4, i10 = p10 * 4, i01 = p01 * 4, i11 = p11 * 4;
+          return [
+            Math.round(denoisedSrc[i00] * w00 + denoisedSrc[i10] * w10 + denoisedSrc[i01] * w01 + denoisedSrc[i11] * w11),
+            Math.round(denoisedSrc[i00 + 1] * w00 + denoisedSrc[i10 + 1] * w10 + denoisedSrc[i01 + 1] * w01 + denoisedSrc[i11 + 1] * w11),
+            Math.round(denoisedSrc[i00 + 2] * w00 + denoisedSrc[i10 + 2] * w10 + denoisedSrc[i01 + 2] * w01 + denoisedSrc[i11 + 2] * w11),
+          ];
+        };
+
+        for (let y = 0; y < bh; y++) {
+          const row = y * bw;
+          for (let x = 0; x < bw; x++) {
+            const p = row + x;
+            if (insideMask[p] || curSeed[p]) continue;
+            const d = distField[p];
+            const dst4 = p * 4;
+
+            if (d > maxAlphaPx + 1.0) {
+              extendedRgba[dst4 + 3] = 0;
+              continue;
+            }
+
+            const sp = nearestIdx[p];
+            if (sp >= 0 && d >= 0.85) {
+              const sx = sp % bw;
+              const sy = (sp - sx) / bw;
+              const s4 = sp * 4;
+              const br = denoisedSrc[s4];
+              const bg = denoisedSrc[s4 + 1];
+              const bb = denoisedSrc[s4 + 2];
+
+              // 1. Check local boundary-rim palette contrast in ±6px around `(sx, sy)`
+              let rimContrastSq = 0;
+              let minRimR = br, maxRimR = br, minRimG = bg, maxRimG = bg, minRimB = bb, maxRimB = bb;
+              const ry0 = Math.max(1, sy - 6), ry1 = Math.min(bh - 2, sy + 6);
+              const rx0 = Math.max(1, sx - 6), rx1 = Math.min(bw - 2, sx + 6);
+              for (let ny = ry0; ny <= ry1; ny += 2) {
+                const nRow = ny * bw;
+                for (let nx = rx0; nx <= rx1; nx += 2) {
+                  const np = nRow + nx;
+                  if (!isRimSeed[np]) continue;
+                  const n4 = np * 4;
+                  const nr = denoisedSrc[n4], ng = denoisedSrc[n4 + 1], nb = denoisedSrc[n4 + 2];
+                  if (nr < minRimR) minRimR = nr;
+                  if (nr > maxRimR) maxRimR = nr;
+                  if (ng < minRimG) minRimG = ng;
+                  if (ng > maxRimG) maxRimG = ng;
+                  if (nb < minRimB) minRimB = nb;
+                  if (nb > maxRimB) maxRimB = nb;
+                  const diffSq = (nr - br) * (nr - br) + (ng - bg) * (ng - bg) + (nb - bb) * (nb - bb);
+                  if (diffSq > rimContrastSq) rimContrastSq = diffSq;
+                }
               }
-              const p00 = y0 * bw + x0;
-              const p10 = p00 + 1;
-              const p01 = p00 + bw;
-              const p11 = p01 + 1;
-              if (!curSeed[p00] || !curSeed[p10] || !curSeed[p01] || !curSeed[p11]) {
-                const rx = Math.min(bw - 1, Math.max(0, Math.round(fx)));
-                const ry = Math.min(bh - 1, Math.max(0, Math.round(fy)));
-                const rp = ry * bw + rx;
-                if (!curSeed[rp]) return [fallbackR, fallbackG, fallbackB];
-                const i4 = rp * 4;
-                return [denoisedSrc[i4], denoisedSrc[i4 + 1], denoisedSrc[i4 + 2]];
-              }
-              const tx = fx - x0;
-              const ty = fy - y0;
-              const w00 = (1 - tx) * (1 - ty);
-              const w10 = tx * (1 - ty);
-              const w01 = (1 - tx) * ty;
-              const w11 = tx * ty;
-              const i00 = p00 * 4, i10 = p10 * 4, i01 = p01 * 4, i11 = p11 * 4;
-              return [
-                Math.round(denoisedSrc[i00] * w00 + denoisedSrc[i10] * w10 + denoisedSrc[i01] * w01 + denoisedSrc[i11] * w11),
-                Math.round(denoisedSrc[i00 + 1] * w00 + denoisedSrc[i10 + 1] * w10 + denoisedSrc[i01 + 1] * w01 + denoisedSrc[i11 + 1] * w11),
-                Math.round(denoisedSrc[i00 + 2] * w00 + denoisedSrc[i10 + 2] * w10 + denoisedSrc[i01 + 2] * w01 + denoisedSrc[i11 + 2] * w11),
-              ];
-            };
 
-            const relaxPasses = Math.max(12, Math.min(28, Math.round(pxPerMm * 1.9)));
-            const nBleed = bleedIdxList.length;
-            for (let pass = 0; pass < relaxPasses; pass++) {
-              for (let k = 0; k < nBleed; k++) {
-                const p = bleedIdxList[k];
-                const w = blendWeight[p];
-                const pUp = p - bw;
-                const pDn = p + bw;
-                const avgR =
-                  (2 * (fR[p - 1] + fR[p + 1] + fR[pUp] + fR[pDn]) +
-                    (fR[pUp - 1] + fR[pUp + 1] + fR[pDn - 1] + fR[pDn + 1])) *
-                  (1 / 12);
-                const avgG =
-                  (2 * (fG[p - 1] + fG[p + 1] + fG[pUp] + fG[pDn]) +
-                    (fG[pUp - 1] + fG[pUp + 1] + fG[pDn - 1] + fG[pDn + 1])) *
-                  (1 / 12);
-                const avgB =
-                  (2 * (fB[p - 1] + fB[p + 1] + fB[pUp] + fB[pDn]) +
-                    (fB[pUp - 1] + fB[pUp + 1] + fB[pDn - 1] + fB[pDn + 1])) *
-                  (1 / 12);
-                fR[p] += (avgR - fR[p]) * w;
-                fG[p] += (avgG - fG[p]) * w;
-                fB[p] += (avgB - fB[p]) * w;
-                for (let y = 0; y < bh; y++) {
-                  const row = y * bw;
-                  for (let x = 0; x < bw; x++) {
-                    const p = row + x;
-                    if (insideMask[p] || curSeed[p]) continue;
-                    const d = distField[p];
-                    const dst4 = p * 4;
+              if (rimContrastSq > 26 * 26) {
+                // Smooth inward boundary normal `u_in = (ux, uy)`
+                const xm = Math.max(0, x - 2), xp = Math.min(bw - 1, x + 2);
+                const ym = Math.max(0, y - 2), yp = Math.min(bh - 1, y + 2);
+                const gx = -(smoothDist[row + xp] - smoothDist[row + xm]);
+                const gy = -(smoothDist[yp * bw + x] - smoothDist[ym * bw + x]);
+                const gLen = Math.hypot(gx, gy);
+                const ux = gLen > 1e-3 ? gx / gLen : (sx - x) / d;
+                const uy = gLen > 1e-3 ? gy / gLen : (sy - y) / d;
 
-                    if (d > maxAlphaPx + 1.0) {
-                      extendedRgba[dst4 + 3] = 0;
-                      continue;
+                // 2. Integrate interior Structure Tensor `J` in window around `(sx, sy)`
+                let jxx = 0, jyy = 0, jxy = 0, jSamples = 0;
+                const ty0 = Math.max(2, sy - tensorWin), ty1 = Math.min(bh - 3, sy + tensorWin);
+                const tx0 = Math.max(2, sx - tensorWin), tx1 = Math.min(bw - 3, sx + tensorWin);
+                for (let ny = ty0; ny <= ty1; ny++) {
+                  const nRow = ny * bw;
+                  for (let nx = tx0; nx <= tx1; nx++) {
+                    const np = nRow + nx;
+                    if (!strictInner[np]) continue;
+                    jxx += gxx[np];
+                    jyy += gyy[np];
+                    jxy += gxy[np];
+                    jSamples++;
+                  }
+                }
+
+                let rayX = ux;
+                let rayY = uy;
+                if (jSamples >= 4) {
+                  const tr = jxx + jyy;
+                  const detDiff = Math.hypot(jxx - jyy, 2 * jxy);
+                  const lambda1 = 0.5 * (tr + detDiff);
+                  const coherence = detDiff / (tr + 120 * jSamples);
+                  if (lambda1 > 80 * jSamples && coherence >= 0.20) {
+                    const phi = 0.5 * Math.atan2(2 * jxy, jxx - jyy);
+                    // Minor eigenvector (iso-color stripe tangent, perpendicular to major gradient eigenvector)
+                    let wx = -Math.sin(phi);
+                    let wy = Math.cos(phi);
+                    let dotIn = wx * ux + wy * uy;
+                    if (dotIn < 0) {
+                      wx = -wx;
+                      wy = -wy;
+                      dotIn = -dotIn;
                     }
-
-                    const sp = nearestIdx[p];
-                    if (sp >= 0 && d >= 1.2) {
-                      const sx = sp % bw;
-                      const sy = (sp - sx) / bw;
-                      const s4 = sp * 4;
-                      const br = denoisedSrc[s4];
-                      const bg = denoisedSrc[s4 + 1];
-                      const bb = denoisedSrc[s4 + 2];
-
-                      // Check local boundary-rim palette contrast in a ±6px window around `(sx, sy)`:
-                      // If the rim around `(sx, sy)` is a uniform solid color (`rimContrastSq <= 30^2`), keep crisp `(br, bg, bb)`!
-                      let rimContrastSq = 0;
-                      let minRimR = br, maxRimR = br, minRimG = bg, maxRimG = bg, minRimB = bb, maxRimB = bb;
-                      const ry0 = Math.max(1, sy - 6), ry1 = Math.min(bh - 2, sy + 6);
-                      const rx0 = Math.max(1, sx - 6), rx1 = Math.min(bw - 2, sx + 6);
-                      for (let ny = ry0; ny <= ry1; ny += 2) {
-                        const nRow = ny * bw;
-                        for (let nx = rx0; nx <= rx1; nx += 2) {
-                          const np = nRow + nx;
-                          if (!isRimSeed[np]) continue;
-                          const n4 = np * 4;
-                          const nr = denoisedSrc[n4], ng = denoisedSrc[n4 + 1], nb = denoisedSrc[n4 + 2];
-                          if (nr < minRimR) minRimR = nr;
-                          if (nr > maxRimR) maxRimR = nr;
-                          if (ng < minRimG) minRimG = ng;
-                          if (ng > maxRimG) maxRimG = ng;
-                          if (nb < minRimB) minRimB = nb;
-                          if (nb > maxRimB) maxRimB = nb;
-                          const diffSq = (nr - br) * (nr - br) + (ng - bg) * (ng - bg) + (nb - bb) * (nb - bb);
-                          if (diffSq > rimContrastSq) rimContrastSq = diffSq;
-                        }
-                      }
-
-                      if (rimContrastSq > 30 * 30) {
-                        // Smooth inward normal from smoothed distance field (falls back to (sx-x, sy-y) right at image edge)
-                        const xm = Math.max(0, x - 2), xp = Math.min(bw - 1, x + 2);
-                        const ym = Math.max(0, y - 2), yp = Math.min(bh - 1, y + 2);
-                        let gx = -(smoothDist[row + xp] - smoothDist[row + xm]);
-                        let gy = -(smoothDist[yp * bw + x] - smoothDist[ym * bw + x]);
-                        const gLen = Math.hypot(gx, gy);
-                        let ux, uy;
-                        if (gLen > 1e-3) {
-                          ux = gx / gLen;
-                          uy = gy / gLen;
-                        } else {
-                          ux = (sx - x) / d;
-                          uy = (sy - y) / d;
-                        }
-
-                        // March smoothly inward from the smooth boundary projection `p_proj = (x + ux * d, y + uy * d)`
-                        const bProjX = x + ux * d;
-                        const bProjY = y + uy * d;
-                        let pr = br, pg = bg, pb = bb;
-                        const maxT = Math.min(maxMirrorPx, d);
-                        const padPalette = 28;
-                        for (let t = 1; t <= maxT; t += 1) {
-                          const fx = bProjX + ux * t;
-                          const fy = bProjY + uy * t;
-                          const ix = Math.round(fx), iy = Math.round(fy);
-                          if (ix < 0 || iy < 0 || ix >= bw || iy >= bh || !curSeed[iy * bw + ix]) break;
-                          const [qr, qg, qb] = sampleBilinearSeedRgb(fx, fy, pr, pg, pb);
-                          const dStepSq = (qr - pr) * (qr - pr) + (qg - pg) * (qg - pg) + (qb - pb) * (qb - pb);
-                          // Step & Palette Coherency Guard: stop immediately before sharp interior strokes/kanji/notches
-                          // (`dStep > 72`) AND keep reflected pixel within the local rim palette (±24 tolerance)!
-                          if (
-                            dStepSq > 72 * 72 ||
-                            qr < minRimR - 24 || qr > maxRimR + 24 ||
-                            qg < minRimG - 24 || qg > maxRimG + 24 ||
-                            qb < minRimB - 24 || qb > maxRimB + 24
-                          ) {
-                            break;
-                          }
-                          pr = qr;
-                          pg = qg;
-                          pb = qb;
-                        }
-                        extendedRgba[dst4] = pr;
-                        extendedRgba[dst4 + 1] = pg;
-                        extendedRgba[dst4 + 2] = pb;
-                      } else {
-                        extendedRgba[dst4] = br;
-                        extendedRgba[dst4 + 1] = bg;
-                        extendedRgba[dst4 + 2] = bb;
-                      }
-                    }
-
-                    if (d > maxAlphaPx) {
-                      extendedRgba[dst4 + 3] = Math.round(255 * Math.max(0, 1 - (d - maxAlphaPx)));
+                    // Guard nearly-tangent grazing rays (< 18 deg to boundary) by blending gently toward inward normal
+                    if (dotIn >= 0.30) {
+                      rayX = wx;
+                      rayY = wy;
+                    } else {
+                      const mix = dotIn / 0.30;
+                      const mx = wx * mix + ux * (1 - mix);
+                      const my = wy * mix + uy * (1 - mix);
+                      const mLen = Math.hypot(mx, my) || 1;
+                      rayX = mx / mLen;
+                      rayY = my / mLen;
                     }
                   }
                 }
 
-                for (let k = 0; k < nBleed; k++) {
-                  const p = bleedIdxList[k];
-                  const i4 = p * 4;
-                  extendedRgba[i4] = Math.round(fR[p]);
-                  extendedRgba[i4 + 1] = Math.round(fG[p]);
-                  extendedRgba[i4 + 2] = Math.round(fB[p]);
-                  // 1-Pass Edge-Preserving Bilateral Anti-Alias (blends micro-pixel steps within ΔRGB <= 34;
-                  // NEVER blurs across distinct color boundaries like Red/Green hat, Yellow/Black feet, or Geometric blocks!)
-                  const snap = new Uint8ClampedArray(extendedRgba);
-                  for (let y = 1; y < bh - 1; y++) {
-                    const row = y * bw;
-                    for (let x = 1; x < bw - 1; x++) {
-                      const p = row + x;
-                      if (insideMask[p] || curSeed[p]) continue;
-                      const c4 = p * 4;
-                      if (snap[c4 + 3] === 0) continue;
-                      const cr = snap[c4], cg = snap[c4 + 1], cb = snap[c4 + 2];
-                      let sr = cr * 3, sg = cg * 3, sb = cb * 3, wSum = 3;
-                      for (let dy = -1; dy <= 1; dy++) {
-                        const nr = (y + dy) * bw;
-                        for (let dx = -1; dx <= 1; dx++) {
-                          if (dx === 0 && dy === 0) continue;
-                          const np = nr + x + dx;
-                          const n4 = np * 4;
-                          if (snap[n4 + 3] < 200) continue;
-                          const dr = snap[n4] - cr, dg = snap[n4 + 1] - cg, db = snap[n4 + 2] - cb;
-                          if (dr * dr + dg * dg + db * db <= 34 * 34) {
-                            sr += snap[n4];
-                            sg += snap[n4 + 1];
-                            sb += snap[n4 + 2];
-                            wSum += 1;
-                          }
-                        }
-                      }
-                      extendedRgba[c4] = Math.round(sr / wSum);
-                      extendedRgba[c4 + 1] = Math.round(sg / wSum);
-                      extendedRgba[c4 + 2] = Math.round(sb / wSum);
+                // 3. Cast straight ray from `(x, y)` along `(rayX, rayY)` to the clean boundary entry rim (`1.5px` inside `curSeed`)!
+                const maxRayDist = Math.min(Math.max(bw, bh), d * 3.6 + 6);
+                const startT = Math.max(0.75, d * 0.7);
+                let hitFound = false;
+                let pr = br, pg = bg, pb = bb;
+                for (let t = startT; t <= maxRayDist; t += 0.75) {
+                  const fx = x + rayX * t;
+                  const fy = y + rayY * t;
+                  const ix = Math.round(fx), iy = Math.round(fy);
+                  if (ix < 0 || iy < 0 || ix >= bw || iy >= bh) break;
+                  if (curSeed[iy * bw + ix]) {
+                    // Step 1.25px deeper into `curSeed` if possible so we sample clean interior ink past the 1px rim
+                    const dxDeep = fx + rayX * 1.25;
+                    const dyDeep = fy + rayY * 1.25;
+                    const ixD = Math.round(dxDeep), iyD = Math.round(dyDeep);
+                    const useDeep = ixD >= 0 && iyD >= 0 && ixD < bw && iyD < bh && curSeed[iyD * bw + ixD];
+                    const [qr, qg, qb] = sampleBilinearSeedRgb(
+                      useDeep ? dxDeep : fx,
+                      useDeep ? dyDeep : fy,
+                      br,
+                      bg,
+                      bb
+                    );
+                    if (
+                      qr >= minRimR - 28 && qr <= maxRimR + 28 &&
+                      qg >= minRimG - 28 && qg <= maxRimG + 28 &&
+                      qb >= minRimB - 28 && qb <= maxRimB + 28
+                    ) {
+                      pr = qr;
+                      pg = qg;
+                      pb = qb;
                     }
+                    hitFound = true;
+                    break;
                   }
                 }
-                const patchCanvas = document.createElement('canvas');
-                patchCanvas.width = bw;
-                patchCanvas.height = bh;
-                const pCtx = patchCanvas.getContext('2d');
-                if (!pCtx || typeof pCtx.createImageData !== 'function' || typeof pCtx.putImageData !== 'function') {
-                  return null;
-                }
-                const pImg = pCtx.createImageData(bw, bh);
-                pImg.data.set(extendedRgba);
-                pCtx.putImageData(pImg, 0, 0);
 
-                return {
-                  canvas: patchCanvas,
-                  xMm: bx0 / pxPerMmX,
-                  yMm: by0 / pxPerMmY,
-                  wMm: bw / pxPerMmX,
-                  hMm: bh / pxPerMmY,
-                };
+                if (!hitFound) {
+                  // Fallback along smooth inward normal `u_in` if angled ray grazed past a convex corner
+                  const fx = x + ux * (d + 1.25);
+                  const fy = y + uy * (d + 1.25);
+                  const [qr, qg, qb] = sampleBilinearSeedRgb(fx, fy, br, bg, bb);
+                  pr = qr;
+                  pg = qg;
+                  pb = qb;
+                }
+
+                extendedRgba[dst4] = pr;
+                extendedRgba[dst4 + 1] = pg;
+                extendedRgba[dst4 + 2] = pb;
+              } else {
+                extendedRgba[dst4] = br;
+                extendedRgba[dst4 + 1] = bg;
+                extendedRgba[dst4 + 2] = bb;
               }
+            }
+
+            if (d > maxAlphaPx) {
+              extendedRgba[dst4 + 3] = Math.round(255 * Math.max(0, 1 - (d - maxAlphaPx)));
+            }
+          }
+        }
+
+        // 1-Pass Edge-Preserving Bilateral Anti-Alias (strictly blends micro-pixel stairs within ΔRGB <= 32;
+        // NEVER blurs across distinct color boundaries like Red/Green hat, Yellow/Black feet, or Geometric triangles!)
+        const snap = new Uint8ClampedArray(extendedRgba);
+        for (let y = 1; y < bh - 1; y++) {
+          const row = y * bw;
+          for (let x = 1; x < bw - 1; x++) {
+            const p = row + x;
+            if (insideMask[p] || curSeed[p]) continue;
+            const c4 = p * 4;
+            if (snap[c4 + 3] === 0) continue;
+            const cr = snap[c4], cg = snap[c4 + 1], cb = snap[c4 + 2];
+            let sr = cr * 3, sg = cg * 3, sb = cb * 3, wSum = 3;
+            for (let dy = -1; dy <= 1; dy++) {
+              const nr = (y + dy) * bw;
+              for (let dx = -1; dx <= 1; dx++) {
+                if (dx === 0 && dy === 0) continue;
+                const np = nr + x + dx;
+                const n4 = np * 4;
+                if (snap[n4 + 3] < 200) continue;
+                const dr = snap[n4] - cr, dg = snap[n4 + 1] - cg, db = snap[n4 + 2] - cb;
+                if (dr * dr + dg * dg + db * db <= 32 * 32) {
+                  sr += snap[n4];
+                  sg += snap[n4 + 1];
+                  sb += snap[n4 + 2];
+                  wSum += 1;
+                }
+              }
+            }
+            extendedRgba[c4] = Math.round(sr / wSum);
+            extendedRgba[c4 + 1] = Math.round(sg / wSum);
+            extendedRgba[c4 + 2] = Math.round(sb / wSum);
+          }
+        }
+      }
+
+      const patchCanvas = document.createElement('canvas');
+      patchCanvas.width = bw;
+      patchCanvas.height = bh;
+      const pCtx = patchCanvas.getContext('2d');
+      if (!pCtx || typeof pCtx.createImageData !== 'function' || typeof pCtx.putImageData !== 'function') {
+        return null;
+      }
+      const pImg = pCtx.createImageData(bw, bh);
+      pImg.data.set(extendedRgba);
+      pCtx.putImageData(pImg, 0, 0);
+
+      return {
+        canvas: patchCanvas,
+        xMm: bx0 / pxPerMmX,
+        yMm: by0 / pxPerMmY,
+        wMm: bw / pxPerMmX,
+        hMm: bh / pxPerMmY,
+      };
+    }
 
               /**
                * Paint a sticker's bleed contour zone cleanly:
@@ -1425,12 +1468,11 @@ export function computeNearestSeedBleedRgba(srcRgba, seedMask, bw, bh, outDistSq
                 const effHoleBleedMm = Math.max(0.8, Number(bleedDepthMm) || 1.5);
                 const holePatch =
                   mode !== 'solid'
-                    ? buildPerPixelBleedPatchCanvas(rawCanvas, cutPolyMm, cutPolyMm, sizeMm, { isVectorDie })
-                      ? buildPerPixelBleedPatchCanvas(rawCanvas, cutPolyMm, cutPolyMm, sizeMm, {
+                    ? buildPerPixelBleedPatchCanvas(rawCanvas, cutPolyMm, cutPolyMm, sizeMm, {
                         isVectorDie,
                         maxReachMm: effHoleBleedMm,
                       })
-                      : null;
+                    : null;
 
                 for (const holePoly of holes) {
                   if (!holePoly || holePoly.length < 3) continue;
