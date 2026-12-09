@@ -1814,7 +1814,19 @@ useEffect(() => {
       }
     }
   }
-}, [renderedCanvas, printArtworkCanvas, transparentArtworkCanvas, effectiveTransparentArtworkCanvas, subMode, sizeMm, offsetMm, bleedOffsetMm, showBleedContour, contourBleedFillMode, contourBleedColorHex, contoursMm, bleedAllMm, bleedEdges, fillMode, solidColorHex, zoom, selectedStickerIdx, manualEditTool, selectedStickerIndices]);
+  // Show translucent manual brush mask overlay while a brush tool is active so user sees exact painted areas across zoom/re-trace
+  if (
+    subMode === 'contour' &&
+    isBrushToolActive &&
+    manualMaskCanvasRef.current &&
+    brushStrokeCount > 0
+  ) {
+    ctx.save();
+    ctx.globalAlpha = 0.28;
+    ctx.drawImage(manualMaskCanvasRef.current, x0, y0, w0, h0);
+    ctx.restore();
+  }
+}, [renderedCanvas, printArtworkCanvas, transparentArtworkCanvas, effectiveTransparentArtworkCanvas, subMode, sizeMm, offsetMm, bleedOffsetMm, showBleedContour, contourBleedFillMode, contourBleedColorHex, contoursMm, bleedAllMm, bleedEdges, fillMode, solidColorHex, zoom, selectedStickerIdx, manualEditTool, selectedStickerIndices, isBrushToolActive, brushStrokeCount]);
 
 // Direct Mouse Wheel Zoom (up to 1000%)
 useEffect(() => {
@@ -2002,13 +2014,17 @@ const paintBrushAtClientPoint = (clientX, clientY, isStart) => {
     }
   }
 
-  // Live smooth continuous stroke feedback directly on preview canvas
+  // Live smooth continuous stroke feedback directly on preview canvas:
+  // Reset transform to identity (1:1 backing-store pixels) because the preview render effect leaves
+  // `ctx.setTransform(ratio, 0, 0, ratio, 0, 0)` active — without resetting, coordinates & radius
+  // get double-scaled by `ratio^2` (flying off-cursor on HiDPI displays and at high zoom!).
   const pCtx = prevCanvas.getContext('2d', { willReadFrequently: true });
   if (pCtx) {
     const px = pt.u * prevCanvas.width;
     const py = pt.v * prevCanvas.height;
     const prevRadius = Math.max(1.5, effectiveRadiusMm * (prevCanvas.width / Math.max(1, pt.totalW)));
     pCtx.save();
+    pCtx.setTransform(1, 0, 0, 1, 0, 0);
     pCtx.globalAlpha = 0.48;
     pCtx.fillStyle = color;
     pCtx.strokeStyle = color;
