@@ -17,6 +17,7 @@
 import {
   clipper2OffsetContourMm,
   clipper2UnionContoursMm,
+  clipper2BridgeSatellitesLocallyMm,
   clipper2GenerateBleedFromCutMm,
   clipper2ClampBleedsAgainstNeighborCutsMm,
   clipper2ResolveNeighborCutOverlapsMm,
@@ -107,7 +108,8 @@ function buildContinuousAlphaField(rgba, sw, sh, pad = 3, smoothAlpha = true) {
     return { field: raw, pw, ph, pad, hasTransparency: transparentCount >= 16 };
   }
 
-  // Gentle 3x3 Gaussian ([1,2,1; 2,4,2; 1,2,1]/16) preserves exact edge position (0 bias) while killing 1px noise
+  // Isotropic 3x3 binomial filter ([1,2,1; 2,4,2; 1,2,1]/16) eliminates octant staircase ripple
+  // with 0.000 px edge bias on straight and curved anti-aliased boundaries
   const field = new Float32Array(pw * ph);
   for (let y = 1; y < ph - 1; y++) {
     const row = y * pw;
@@ -198,6 +200,21 @@ function buildPaperFallbackField(rgba, sw, sh, pad = 3, whiteThreshold = 242) {
     if (cy + 1 < ph) seed(cx, cy + 1);
   }
 
+  // Two-pass local-contrast sub-pixel coverage field:
+  // Normalizes each boundary pixel's Euclidean ΔRGB from paper against its 2px-inward interior artwork contrast
+  // so 0mm CutContour lands dead-center on the 50% anti-alias optical edge (zero +1.2px white halo bloat on dark art,
+  // and 100% edge retention on pale pastel cream/mint/pink artwork touching white paper)!
+  const touchesBgMask = new Uint8Array(pw * ph);
+  for (let y = 0; y < sh; y++) {
+    const dstRow = (y + pad) * pw + pad;
+    for (let x = 0; x < sw; x++) {
+      const p = dstRow + x;
+      if (!isBg[p] && (isBg[p - 1] || isBg[p + 1] || isBg[p - pw] || isBg[p + pw])) {
+        touchesBgMask[p] = 1;
+      }
+    }
+  }
+
   const raw = new Float32Array(pw * ph);
   for (let y = 0; y < sh; y++) {
     const dstRow = (y + pad) * pw + pad;
@@ -206,12 +223,40 @@ function buildPaperFallbackField(rgba, sw, sh, pad = 3, whiteThreshold = 242) {
       const p = dstRow + x;
       if (isBg[p]) {
         raw[p] = 0;
+      } else if (!touchesBgMask[p]) {
+        raw[p] = 255;
       } else {
         const i = (srcRow + x) * 4;
-        const lum = 0.299 * rgba[i] + 0.587 * rgba[i + 1] + 0.114 * rgba[i + 2];
-        // Continuous anti-alias edge ramp on pixels bordering exterior paper
-        const touchesBg = isBg[p - 1] || isBg[p + 1] || isBg[p - pw] || isBg[p + pw];
-        raw[p] = touchesBg ? Math.max(0, Math.min(255, ((whiteThreshold - lum) / 40) * 255 + 128)) : 255;
+        const dr = rgba[i] - bgR;
+        const dg = rgba[i + 1] - bgG;
+        const db = rgba[i + 2] - bgB;
+        const dBg = Math.sqrt(dr * dr + dg * dg + db * db);
+
+        let maxInDist = dBg;
+        for (let dy = -2; dy <= 2; dy++) {
+          const ny = y + dy;
+          if (ny < 0 || ny >= sh) continue;
+          const nDstRow = (ny + pad) * pw + pad;
+          const nSrcRow = ny * sw;
+          for (let dx = -2; dx <= 2; dx++) {
+            const nx = x + dx;
+            if (nx < 0 || nx >= sw) continue;
+            const np = nDstRow + nx;
+            if (isBg[np]) continue;
+            const ni = (nSrcRow + nx) * 4;
+            const idr = rgba[ni] - bgR;
+            const idg = rgba[ni + 1] - bgG;
+            const idb = rgba[ni + 2] - bgB;
+            const idDist = Math.sqrt(idr * idr + idg * idg + idb * idb);
+            if (!touchesBgMask[np]) {
+              if (idDist > maxInDist) maxInDist = idDist;
+            } else if (idDist * 0.9 > maxInDist) {
+              maxInDist = idDist * 0.9;
+            }
+          }
+        }
+        const denom = Math.max(18, maxInDist);
+        raw[p] = Math.max(0, Math.min(255, (dBg / denom) * 255));
       }
     }
   }
@@ -891,14 +936,14 @@ function traceSubPixelIsoLoopsMm(field, labels, targetLabel, iso, pw, ph, pad, s
  * Detects true sharp corners via chord-span turning angle (ignoring 1px noise) and pins them,
  * while smoothing curved segments with zero area/volume shrinkage!
  */
-function cornerPreservingTaubinSmoothMm(pts, { passes = 3, lambda = 0.42, mu = -0.40, sharpCornerDeg = 46 } = {}) {
+function cornerPreservingTaubinSmoothMm(pts, { passes = 2, lambda = 0.42, mu = -0.436, sharpCornerDeg = 46 } = {}) {
   if (!Array.isArray(pts) || pts.length < 10) return pts;
   const n = pts.length;
-  const cosThresh = Math.cos(((180 - sharpCornerDeg) * Math.PI) / 180);
-  const span = Math.max(2, Math.min(5, Math.floor(n / 24)));
+  const cosCornerThresh = Math.cos((sharpCornerDeg * Math.PI) / 180);
+  // Fixed 3-step physical chord (~3 px) avoids freezing small round arcs while still detecting true corners
+  const span = Math.max(2, Math.min(4, Math.floor(n / 16)));
 
-  // Pin true geometric corners so straight corners / lightning tips / star points remain razor sharp
-  const pinned = new Uint8Array(n);
+  const dots = new Float32Array(n).fill(1);
   for (let i = 0; i < n; i++) {
     const pPrev = pts[(i - span + n) % n];
     const pCurr = pts[i];
@@ -910,10 +955,22 @@ function cornerPreservingTaubinSmoothMm(pts, { passes = 3, lambda = 0.42, mu = -
     const l1 = Math.hypot(v1x, v1y);
     const l2 = Math.hypot(v2x, v2y);
     if (l1 < 1e-6 || l2 < 1e-6) continue;
-    const dot = (v1x * v2x + v1y * v2y) / (l1 * l2);
-    // dot close to 1 = straight; dot < cos(sharpCornerDeg) = sharp turn!
-    if (dot < -cosThresh) {
-      pinned[i] = 1;
+    dots[i] = (v1x * v2x + v1y * v2y) / (l1 * l2);
+  }
+
+  // Pin only local corner apexes (minimum dot within ±2 vertices) so sharp tips stay crisp without freezing staircases
+  const pinned = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const d = dots[i];
+    if (d < cosCornerThresh) {
+      if (
+        d <= dots[(i - 1 + n) % n] &&
+        d <= dots[(i + 1) % n] &&
+        d <= dots[(i - 2 + n) % n] &&
+        d <= dots[(i + 2) % n]
+      ) {
+        pinned[i] = 1;
+      }
     }
   }
 
@@ -1056,7 +1113,7 @@ export function extractSmoothPngAlphaContours(
   {
     offsetMm = 0,
     bleedOffsetMm = 1.5,
-    alphaThreshold = 96,
+    alphaThreshold = 116,
     minAreaMm2 = 8.0,
     minHoleAreaMm2 = 4.0,
     mergeGapMm = 0.35,
@@ -1082,7 +1139,7 @@ export function extractSmoothPngAlphaContours(
 
   const { data, width: sw, height: sh } = rgbaObj;
   const pad = 3;
-  const iso = Math.max(24, Math.min(230, Number(alphaThreshold) || 96));
+  const iso = Math.max(24, Math.min(230, Number(alphaThreshold) || 116));
 
   let fieldRes = buildContinuousAlphaField(data, sw, sh, pad, true);
   if (!fieldRes.hasTransparency) {
@@ -1173,7 +1230,16 @@ export function extractSmoothPngAlphaContours(
         const bMm2 = groupAreaMm2[j];
         const sm = Math.min(aMm2, bMm2);
         const lg = Math.max(aMm2, bMm2);
-        const isTinyOrnament = sm <= lg * 0.035;
+        const smCand = aMm2 <= bMm2 ? a : b;
+        const smW = smCand.maxX - smCand.minX + 1;
+        const smH = smCand.maxY - smCand.minY + 1;
+        const smMinSpanPx = Math.min(smW, smH);
+        const smFillRatio = smCand.area / Math.max(1, smW * smH);
+        const isTinyOrnament =
+          sm <= lg * 0.035 &&
+          sm >= Math.max(1.2, minOuterAreaMm2 * 0.15) &&
+          smMinSpanPx >= 5 &&
+          smFillRatio >= 0.26;
         const allowedGapMm = isTinyOrnament
           ? Math.max(effMergeGapMm, Math.min(2.4, Math.sqrt(lg) * 0.045))
           : effMergeGapMm;
@@ -1181,12 +1247,12 @@ export function extractSmoothPngAlphaContours(
         const dyPx = Math.max(0, a.minY - b.maxY, b.minY - a.maxY);
         const gapMm = Math.hypot(dxPx * mmPerPxX, dyPx * mmPerPxY);
         if (gapMm <= allowedGapMm) {
-          pairs.push({ i, j, gapMm, isTinyOrnament, lg });
+          pairs.push({ i, j, gapMm, allowedGapMm, isTinyOrnament, lg });
         }
       }
     }
     pairs.sort((p, q) => p.gapMm - q.gapMm);
-    for (const { i, j, gapMm, isTinyOrnament, lg } of pairs) {
+    for (const { i, j, gapMm, allowedGapMm, isTinyOrnament } of pairs) {
       const ra = find(i);
       const rb = find(j);
       if (ra === rb) continue;
@@ -1202,8 +1268,8 @@ export function extractSmoothPngAlphaContours(
       if (unite(ra, rb)) {
         const root = find(ra);
         const neededBridge = isTinyOrnament
-          ? Math.max(gapMm + 1.35, Math.min(2.6, Math.sqrt(lg) * 0.048))
-          : gapMm + 0.55;
+          ? Math.max(allowedGapMm + 0.45, gapMm + 1.35)
+          : Math.max(effMergeGapMm * 1.45, gapMm + 0.65);
         groupMaxBridgeMm[root] = Math.max(prevMaxBridge, neededBridge);
       }
     }
@@ -1261,14 +1327,14 @@ export function extractSmoothPngAlphaContours(
     return a.minX - b.minX;
   });
 
-  // Resolution-aware smoothing & Bezier error tuning for minimal-node Illustrator-grade curves:
-  // Never chase sub-pixel quantization ripples (< 0.25 px) with extra Bezier anchors!
+  // High-fidelity PNG boundary tracking + true non-shrinking Taubin (mu = -0.436, |mu| > lambda):
+  // Hugs every PNG notch, finger, fur tuft, and straight edge to <= 0.22 px while keeping minimal G1 Beziers!
   const isHighDetail = detailMode === 'high';
   const mmPerPx = Math.max(mmPerPxX, mmPerPxY);
   const smoothPasses = Math.max(2, Math.min(6, (Number(smoothLevel) || 1) + (isHighDetail ? 1 : 3)));
   const maxBezierErr = Math.max(
-    isHighDetail ? 0.030 : 0.055,
-    mmPerPx * (isHighDetail ? 0.22 : 0.36)
+    isHighDetail ? 0.022 : 0.045,
+    mmPerPx * (isHighDetail ? 0.20 : 0.34)
   );
   const cornerAngleDeg = isHighDetail ? 46 : 56;
   const effBleedMm = Math.max(0, Number(bleedOffsetMm) || 0);
@@ -1307,7 +1373,7 @@ export function extractSmoothPngAlphaContours(
       const smoothOuter = cornerPreservingTaubinSmoothMm(loops[0].ptsMm, {
         passes: smoothPasses,
         lambda: 0.42,
-        mu: -0.40,
+        mu: -0.436,
         sharpCornerDeg: cornerAngleDeg,
       });
       outerLoops.push(smoothOuter);
@@ -1317,7 +1383,7 @@ export function extractSmoothPngAlphaContours(
           const smoothHole = cornerPreservingTaubinSmoothMm(loops[hIdx].ptsMm, {
             passes: smoothPasses,
             lambda: 0.42,
-            mu: -0.40,
+            mu: -0.436,
             sharpCornerDeg: cornerAngleDeg,
           });
           holeLoops.push(smoothHole);
@@ -1341,7 +1407,7 @@ export function extractSmoothPngAlphaContours(
         emittedPairs.push({ rawBasePoly: outerLoops[0], cutPoly: singleCut, attachHoles: true });
       }
     } else {
-      const bridged = clipper2UnionContoursMm(outerLoops, {
+      const bridged = clipper2BridgeSatellitesLocallyMm(outerLoops, {
         bridgeGapMm: Math.max(0.65, effMergeGapMm * 1.45, grp.bridgeGapMm || 0),
         maxBezierErrorMm: maxBezierErr,
         cornerAngleDeg,

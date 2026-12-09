@@ -841,3 +841,68 @@ test('TC-24: White-fur cartoon characters (thin black outline + white face + dar
     assert.equal(outHi.alphaEngineDiagnostics.totalHoles, 0, 'Expected 0 false interior holes across all 7 kawaii stickers');
   }
 });
+
+test('TC-25: Sub-pixel 0.00mm PNG CutContour accuracy (<= 0.015mm / <= 0.18px mean error) & Local-Neck Satellite Bridging preserves opposite concavities', () => {
+  // 1. 4x4 supersampled anti-aliased Circle (R = 20.000 mm @ 300 DPI) on BOTH Transparent PNG & White-BG Opaque PNG
+  const W = 640, H = 640;
+  const mmPerPx = 25.4 / 300;
+  const wMm = W * mmPerPx, hMm = H * mmPerPx;
+  const cxMm = wMm * 0.5, cyMm = hMm * 0.5, rMm = 20.0;
+  const rgbaTrans = new Uint8ClampedArray(W * H * 4);
+  const rgbaWhite = new Uint8ClampedArray(W * H * 4).fill(255);
+
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      let cov = 0;
+      for (let sy = 0; sy < 4; sy++) {
+        for (let sx = 0; sx < 4; sx++) {
+          const px = (x + (sx + 0.5) / 4) * mmPerPx;
+          const py = (y + (sy + 0.5) / 4) * mmPerPx;
+          if (Math.hypot(px - cxMm, py - cyMm) <= rMm) cov++;
+        }
+      }
+      const f = cov / 16;
+      const i = (y * W + x) * 4;
+      rgbaTrans[i] = 25; rgbaTrans[i + 1] = 105; rgbaTrans[i + 2] = 220; rgbaTrans[i + 3] = Math.round(f * 255);
+      rgbaWhite[i] = Math.round(25 * f + 255 * (1 - f));
+      rgbaWhite[i + 1] = Math.round(105 * f + 255 * (1 - f));
+      rgbaWhite[i + 2] = Math.round(220 * f + 255 * (1 - f));
+      rgbaWhite[i + 3] = 255;
+    }
+  }
+
+  for (const [label, buf] of [['Transparent PNG', rgbaTrans], ['Opaque White-BG PNG', rgbaWhite]]) {
+    const out = extractSmoothPngAlphaContours(createRasterTestCanvas(W, H, buf), wMm, hMm, {
+      offsetMm: 0, bleedOffsetMm: 0,
+    });
+    assert.equal(out.length, 1, `${label}: expected 1 circle contour`);
+    const errs = out[0].map(([x, y]) => Math.abs(Math.hypot(x - cxMm, y - cyMm) - rMm));
+    const meanErr = errs.reduce((a, b) => a + b, 0) / errs.length;
+    assert.ok(meanErr <= 0.015, `${label}: mean radial error ${meanErr.toFixed(4)} mm exceeded 0.015 mm (~0.18 px)`);
+  }
+
+  // 2. Local-Neck Satellite Bridging: floating star on TOP must NOT web across a narrow 1.4mm U-notch on BOTTOM
+  const SW = 460, SH = 460;
+  const swMm = SW * mmPerPx, shMm = SH * mmPerPx;
+  const notchRgba = new Uint8ClampedArray(SW * SH * 4);
+  for (let y = 0; y < SH; y++) {
+    for (let x = 0; x < SW; x++) {
+      const inBody = x >= 110 && x <= 350 && y >= 130 && y <= 370;
+      // Narrow 16px (1.35mm) wide, 75px (6.35mm) deep concave U-slot cut into bottom edge!
+      const inBottomNotch = x >= 222 && x <= 238 && y >= 295 && y <= 375;
+      // Floating decorative star 14px (1.18mm) above top edge!
+      const inTopStar = Math.hypot(x - 230, y - 104) <= 12;
+      if ((inBody && !inBottomNotch) || inTopStar) {
+        const i = (y * SW + x) * 4;
+        notchRgba[i] = 220; notchRgba[i + 1] = 50; notchRgba[i + 2] = 90; notchRgba[i + 3] = 255;
+      }
+    }
+  }
+  const notchOut = extractSmoothPngAlphaContours(createRasterTestCanvas(SW, SH, notchRgba), swMm, shMm, {
+    offsetMm: 0, bleedOffsetMm: 0, mergeGapMm: 0.35, autoSplitTouching: true,
+  });
+  assert.equal(notchOut.length, 1, 'Top star must locally bridge into main body as 1 unified sticker');
+  // Verify the contour enters deep inside the bottom U-notch (y <= 315 px -> <= 26.7 mm) instead of webbing flat across y=370!
+  const deepNotchPts = notchOut[0].filter(([mx, my]) => mx >= 218 * mmPerPx && mx <= 242 * mmPerPx && my <= 315 * mmPerPx && my >= 290 * mmPerPx);
+  assert.ok(deepNotchPts.length >= 2, 'Local satellite bridge must preserve 100% of opposite narrow U-notch without global webbing');
+});

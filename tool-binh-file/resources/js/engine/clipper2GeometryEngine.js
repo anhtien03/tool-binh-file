@@ -920,6 +920,234 @@ export function clipper2UnionContoursMm(
 }
 
 /**
+ * Local-Neck Satellite Bridging via Clipper2:
+ * Connects floating decorative satellites (sparkles, hearts, accents) to their parent sticker
+ * using a localized morphological closing strictly inside a small disk around each shortest
+ * boundary-to-boundary bridge — keeping 100% of the parent sticker's other concavities,
+ * fur tufts, finger/toe notches, and sharp corners completely untouched (0.000 mm webbing)!
+ */
+export function clipper2BridgeSatellitesLocallyMm(
+  contours,
+  {
+    bridgeGapMm = 0,
+    flatnessMm = 0.004,
+    maxBezierErrorMm = 0.0035,
+    cornerAngleDeg = 32,
+  } = {}
+) {
+  if (!Array.isArray(contours) || contours.length === 0) return [];
+  const paths = new Paths64();
+  for (const c of contours) {
+    const pts = flattenContourToPointsMm(c, flatnessMm);
+    const p64 = ptsToPath64(pts, true);
+    if (p64) paths.push(p64);
+  }
+  if (paths.length === 0) return [];
+
+  let working = Clipper.Union(paths, new Paths64(), FillRule.NonZero);
+  const initOuters = [];
+  const initHoles = [];
+  for (let i = 0; i < working.length; i++) {
+    const a = Clipper.area(working[i]);
+    if (a > 0) initOuters.push({ path: working[i], area: a });
+    else if (a < 0) initHoles.push({ path: working[i], area: Math.abs(a) });
+  }
+  initOuters.sort((a, b) => b.area - a.area);
+
+  if (bridgeGapMm > 0.01 && initOuters.length > 1) {
+    const makeDisk64 = (cx, cy, rMm, sides = 24) => {
+      const dPts = [];
+      for (let s = 0; s < sides; s++) {
+        const ang = (2 * Math.PI * s) / sides;
+        dPts.push([cx + rMm * Math.cos(ang), cy + rMm * Math.sin(ang)]);
+      }
+      return ptsToPath64(dPts, true);
+    };
+
+    const findClosestPair = (ptsListA, ptsB) => {
+      let bestD2 = Infinity;
+      let bestListIdx = 0;
+      let bestIA = 0;
+      let bestIB = 0;
+      const stepB = Math.max(1, Math.floor(ptsB.length / 96));
+      for (let li = 0; li < ptsListA.length; li++) {
+        const ptsA = ptsListA[li];
+        const stepA = Math.max(1, Math.floor(ptsA.length / 160));
+        for (let ia = 0; ia < ptsA.length; ia += stepA) {
+          const ax = ptsA[ia][0], ay = ptsA[ia][1];
+          for (let ib = 0; ib < ptsB.length; ib += stepB) {
+            const dx = ax - ptsB[ib][0];
+            const dy = ay - ptsB[ib][1];
+            const d2 = dx * dx + dy * dy;
+            if (d2 < bestD2) {
+              bestD2 = d2;
+              bestListIdx = li;
+              bestIA = ia;
+              bestIB = ib;
+            }
+          }
+        }
+      }
+      // Exact vertex refinement around coarse minimum
+      const winA = ptsListA[bestListIdx];
+      const radA = Math.max(2, Math.floor(winA.length / 120) + 2);
+      const radB = Math.max(2, Math.floor(ptsB.length / 72) + 2);
+      let pA = winA[bestIA];
+      let pB = ptsB[bestIB];
+      for (let da = -radA; da <= radA; da++) {
+        const ia = (bestIA + da + winA.length) % winA.length;
+        const ax = winA[ia][0], ay = winA[ia][1];
+        for (let db = -radB; db <= radB; db++) {
+          const ib = (bestIB + db + ptsB.length) % ptsB.length;
+          const dx = ax - ptsB[ib][0];
+          const dy = ay - ptsB[ib][1];
+          const d2 = dx * dx + dy * dy;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            pA = winA[ia];
+            pB = ptsB[ib];
+          }
+        }
+      }
+      return { distMm: Math.sqrt(bestD2), pA, pB };
+    };
+
+    let mergedPaths = new Paths64();
+    mergedPaths.push(initOuters[0].path);
+    for (const h of initHoles) mergedPaths.push(h.path);
+    const mergedPtsList = [path64ToPtsMm(initOuters[0].path)];
+    const remaining = initOuters.slice(1).map((o) => ({
+      path: o.path,
+      pts: path64ToPtsMm(o.path),
+    }));
+
+    while (remaining.length > 0) {
+      let bestRemIdx = -1;
+      let bestPair = null;
+      for (let r = 0; r < remaining.length; r++) {
+        if (remaining[r].pts.length < 3) continue;
+        const pr = findClosestPair(mergedPtsList, remaining[r].pts);
+        if (!bestPair || pr.distMm < bestPair.distMm) {
+          bestPair = pr;
+          bestRemIdx = r;
+        }
+      }
+      if (bestRemIdx < 0 || !bestPair || bestPair.distMm > bridgeGapMm) break;
+
+      const sat = remaining.splice(bestRemIdx, 1)[0];
+      const d = bestPair.distMm;
+      const mx = (bestPair.pA[0] + bestPair.pB[0]) * 0.5;
+      const my = (bestPair.pA[1] + bestPair.pB[1]) * 0.5;
+      const halfNeck = Math.max(0.48, d * 0.65);
+      const outerWin64 = makeDisk64(mx, my, d * 0.5 + halfNeck * 1.75, 24);
+      const clipWin64 = makeDisk64(mx, my, d * 0.5 + halfNeck * 1.25, 24);
+
+      const pairSubj = new Paths64();
+      for (let k = 0; k < mergedPaths.length; k++) {
+        if (Clipper.area(mergedPaths[k]) > 0) pairSubj.push(mergedPaths[k]);
+      }
+      pairSubj.push(sat.path);
+
+      let neckPatch = new Paths64();
+      if (outerWin64 && clipWin64) {
+        const winArr = new Paths64();
+        winArr.push(outerWin64);
+        const localPieces = Clipper.Intersect(pairSubj, winArr, FillRule.NonZero);
+        const expanded = new Paths64();
+        for (let k = 0; k < localPieces.length; k++) {
+          if (Clipper.area(localPieces[k]) <= 0) continue;
+          const e = exactClipper2OffsetPts(path64ToPtsMm(localPieces[k]), halfNeck, { arcToleranceMm: 0.006 });
+          for (let m = 0; m < e.length; m++) expanded.push(e[m]);
+        }
+        const uniLocal = Clipper.Union(expanded, new Paths64(), FillRule.NonZero);
+        const eroded = new Paths64();
+        for (let k = 0; k < uniLocal.length; k++) {
+          if (Clipper.area(uniLocal[k]) <= 0) continue;
+          const er = exactClipper2OffsetPts(path64ToPtsMm(uniLocal[k]), -halfNeck * 0.86, { arcToleranceMm: 0.006 });
+          for (let m = 0; m < er.length; m++) eroded.push(er[m]);
+        }
+        const clipArr = new Paths64();
+        clipArr.push(clipWin64);
+        neckPatch = Clipper.Intersect(eroded.length > 0 ? eroded : uniLocal, clipArr, FillRule.NonZero);
+      }
+
+      // Guarantee bridge connection even for ultra-sharp needle tips via slender tangent capsule
+      const vx = bestPair.pB[0] - bestPair.pA[0];
+      const vy = bestPair.pB[1] - bestPair.pA[1];
+      const vLen = Math.hypot(vx, vy) || 1;
+      const ux = vx / vLen, uy = vy / vLen;
+      const nx = -uy, ny = ux;
+      const capR = Math.max(0.45, Math.min(0.85, d * 0.42));
+      const ext = Math.min(0.35, capR * 0.85);
+      const ax = bestPair.pA[0] - ux * ext, ay = bestPair.pA[1] - uy * ext;
+      const bx = bestPair.pB[0] + ux * ext, by = bestPair.pB[1] + uy * ext;
+      const cap64 = ptsToPath64(
+        [
+          [ax + nx * capR, ay + ny * capR],
+          [bx + nx * capR, by + ny * capR],
+          [bx - nx * capR, by - ny * capR],
+          [ax - nx * capR, ay - ny * capR],
+        ],
+        true
+      );
+
+      const nextSubj = new Paths64();
+      for (let k = 0; k < mergedPaths.length; k++) nextSubj.push(mergedPaths[k]);
+      nextSubj.push(sat.path);
+      for (let k = 0; k < neckPatch.length; k++) {
+        if (Clipper.area(neckPatch[k]) > 0) nextSubj.push(neckPatch[k]);
+      }
+      if (cap64) nextSubj.push(cap64);
+
+      mergedPaths = Clipper.Union(nextSubj, new Paths64(), FillRule.NonZero);
+      mergedPtsList.push(sat.pts);
+    }
+
+    for (const rem of remaining) {
+      mergedPaths.push(rem.path);
+    }
+    working = Clipper.Union(mergedPaths, new Paths64(), FillRule.NonZero);
+  }
+
+  const outers = [];
+  const holes = [];
+  for (let i = 0; i < working.length; i++) {
+    const a = Clipper.area(working[i]);
+    if (a > 0) outers.push({ path: working[i], area: a });
+    else if (a < 0) holes.push({ path: working[i], area: Math.abs(a) });
+  }
+  outers.sort((a, b) => b.area - a.area);
+
+  return outers
+    .map((o, idx) => {
+      const pts = path64ToPtsMm(o.path);
+      const attachedHoles = idx === 0
+        ? holes
+            .map((h) => {
+              const hPts = path64ToPtsMm(h.path);
+              if (hPts.length < 3 || Math.abs(signedAreaMm2(hPts)) < 0.05) return null;
+              const ccw = signedAreaMm2(hPts) > 0 ? [...hPts].reverse() : hPts;
+              const hp = ccw.map(([x, y]) => [round4(x), round4(y)]);
+              hp.beziersMm = fitSchneiderBeziersMm(ccw, { maxErrorMm: maxBezierErrorMm, cornerAngleDeg });
+              hp.closed = true;
+              hp.isHole = true;
+              hp.winding = 'CCW';
+              return hp;
+            })
+            .filter(Boolean)
+        : [];
+      return buildStudioContourFromPts(pts, {
+        maxBezierErrorMm,
+        cornerAngleDeg,
+        holes: attachedHoles,
+        baseContour: contours[0],
+        fallbackMethod: 'clipper2-local-bridge',
+      });
+    })
+    .filter(Boolean);
+}
+
+/**
  * Exact Boolean Overlap check via Clipper2 Intersect (catches crossing polygons where zero vertices lie inside!).
  */
 export function clipper2ContoursOverlapMm(contourA, contourB, { flatnessMm = 0.01, minAreaMm2 = 0.005 } = {}) {

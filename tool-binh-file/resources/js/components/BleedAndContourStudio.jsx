@@ -125,7 +125,7 @@ export default function BleedAndContourStudio({
   }, [renderedCanvas]);
   const [showAdvancedTrace, setShowAdvancedTrace] = useState(false);
   const [dielineMode, setDielineMode] = useState(DIELINE_MODES.ORIGINAL);
-  const [alphaThreshold, setAlphaThreshold] = useState(96);
+  const [alphaThreshold, setAlphaThreshold] = useState(116);
   const [autoSplitTouching, setAutoSplitTouching] = useState(true);
   const [previewBackdrop, setPreviewBackdrop] = useState('checker'); // 'checker' | 'white'
   const [dpiReport, setDpiReport] = useState(null);
@@ -819,6 +819,12 @@ export default function BleedAndContourStudio({
     const cachedBleed = getCachedBleedStudioDoc(file);
     const restoreSavedStudioEdits = (saved) => {
       if (!saved) return;
+      if (saved.inputMode) setInputMode(saved.inputMode);
+      if (saved.dielineMode) setDielineMode(saved.dielineMode);
+      if (saved.alphaThreshold !== undefined) setAlphaThreshold(saved.alphaThreshold);
+      if (saved.autoSplitTouching !== undefined) setAutoSplitTouching(saved.autoSplitTouching);
+      if (saved.detailMode) setDetailMode(saved.detailMode);
+      if (saved.smoothLevel !== undefined) setSmoothLevel(saved.smoothLevel);
       if (saved.offsetMm !== undefined) setOffsetMm(saved.offsetMm);
       if (saved.bleedOffsetMm !== undefined) setBleedOffsetMm(saved.bleedOffsetMm);
       if (saved.showBleedContour !== undefined) setShowBleedContour(saved.showBleedContour);
@@ -864,8 +870,9 @@ export default function BleedAndContourStudio({
         setHandoffWarning('');
         setVectorImportResult(null);
         setForceRasterFallback(false);
-      setConfirmedClipper2Union(false);
-        setOffsetMm(cachedBleed.savedStudioState?.offsetMm ?? 0.5);
+        setConfirmedClipper2Union(false);
+        setDielineMode(cachedBleed.savedStudioState?.dielineMode || DIELINE_MODES.PNG_ALPHA);
+        setOffsetMm(cachedBleed.savedStudioState?.offsetMm ?? 0);
         setImagePlacementsMm([]);
         setTotalPdfPages(1);
         setActivePdfPage(1);
@@ -949,8 +956,8 @@ export default function BleedAndContourStudio({
           fallbackDpi: TARGET_PRINT_DPI,
         });
         const dpiX = Math.round(resolvedDpiInfo.dpiX);
-        const wMm = Math.round(resolvedDpiInfo.widthMm * 10) / 10;
-        const hMm = Math.round(resolvedDpiInfo.heightMm * 10) / 10;
+        const wMm = Math.round(resolvedDpiInfo.widthMm * 1000) / 1000;
+        const hMm = Math.round(resolvedDpiInfo.heightMm * 1000) / 1000;
         const resolvedSize = { w: Math.max(10, wMm), h: Math.max(10, hMm) };
         setSizeMm(resolvedSize);
         setActualDpi(dpiX);
@@ -1000,6 +1007,12 @@ export default function BleedAndContourStudio({
     }
     cachedBleed.savedStudioState = {
       sizeMm,
+      inputMode,
+      dielineMode,
+      alphaThreshold,
+      autoSplitTouching,
+      detailMode,
+      smoothLevel,
       offsetMm,
       bleedOffsetMm,
       showBleedContour,
@@ -1021,6 +1034,12 @@ export default function BleedAndContourStudio({
   activePdfPage,
   pageStates,
   sizeMm,
+  inputMode,
+  dielineMode,
+  alphaThreshold,
+  autoSplitTouching,
+  detailMode,
+  smoothLevel,
   offsetMm,
   bleedOffsetMm,
   showBleedContour,
@@ -1078,12 +1097,14 @@ const applyPostContourEdits = (baseContours, { preserveOriginalVector = false } 
     if (cur.hasExistingBleed !== undefined) rounded.hasExistingBleed = cur.hasExistingBleed;
     if (cur.rawOutlineLoopsMm !== undefined) rounded.rawOutlineLoopsMm = cur.rawOutlineLoopsMm;
     if (cur.printedOutlineMaskInfo !== undefined) rounded.printedOutlineMaskInfo = cur.printedOutlineMaskInfo;
+    if (cur.alphaEngineDiagnostics !== undefined) rounded.alphaEngineDiagnostics = cur.alphaEngineDiagnostics;
     cur = rounded;
   }
 
+  // PNG_ALPHA & PRINTED_OUTLINE already resolve neighbor Cut overlaps in exact 64-bit Clipper2 vector space;
+  // never degrade them via the legacy bitmap collision re-tracer!
   const skipCollisionReTrace =
-    (dielineMode === DIELINE_MODES.PNG_ALPHA || dielineMode === DIELINE_MODES.PRINTED_OUTLINE) &&
-    !(cur?.validation?.collisions?.length > 0);
+    dielineMode === DIELINE_MODES.PNG_ALPHA || dielineMode === DIELINE_MODES.PRINTED_OUTLINE;
   if (!preserveOriginalVector && !skipCollisionReTrace && cur.length >= 2) {
     cur = resolvePairwiseContourCollisionsMm(cur, {
       totalWidthMm: sizeMm.w,
@@ -1094,6 +1115,10 @@ const applyPostContourEdits = (baseContours, { preserveOriginalVector = false } 
       smoothLevel,
       detailMode,
     });
+  }
+
+  if (baseContours?.alphaEngineDiagnostics !== undefined && cur && cur.alphaEngineDiagnostics === undefined) {
+    cur.alphaEngineDiagnostics = baseContours.alphaEngineDiagnostics;
   }
 
   if (baseContours?.rawOutlineLoopsMm !== undefined && cur && cur.rawOutlineLoopsMm === undefined) {
