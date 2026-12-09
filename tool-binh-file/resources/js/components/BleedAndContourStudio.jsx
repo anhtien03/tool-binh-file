@@ -13,7 +13,9 @@ import {
   drawContourBleedFillPreview,
   buildBleedFilledExportCanvas,
   buildPaddedHandoffCanvasAndContours,
+  buildTransparentBleedExportCanvas,
   exportIsolatedSplitStickersPdf,
+  sampleStickerDominantArtColor,
 } from '../engine/contourBleedFill.js';
 import { MM_TO_PT } from '../engine/impositionEngine.js';
 import {
@@ -35,6 +37,17 @@ import {
   erasePrintedOutlineAlongContoursOnCanvas,
 } from '../engine/outlineContourExtractor.js';
 import { extractSmoothPngAlphaContours } from '../engine/pngAlphaContourEngine.js';
+import {
+  CUT_SPOT_COLOR_PRESETS,
+  resolvePngDpiAndDimensions,
+  buildSheetRegistrationMarksMm,
+  exportStandalonePrintPdf,
+  exportStandaloneCutPdf,
+  exportStandaloneCutSvg,
+  exportStandaloneCutDxf,
+  exportCombinedPrintAndCutPdf,
+  runPrepressQaInspection,
+} from '../engine/pngPrepressPrintCutPipeline.js';
 import {
   PAGE_STAGE,
   PAGE_STAGE_META,
@@ -98,8 +111,9 @@ export default function BleedAndContourStudio({
   const [offsetMm, setOffsetMm] = useState(0.5); // CutContour offset from artwork edge (mm)
   const [bleedOffsetMm, setBleedOffsetMm] = useState(1.5); // Outward Bleed offset from CutContour (mm)
   const [showBleedContour, setShowBleedContour] = useState(true);
-  const [contourBleedFillMode, setContourBleedFillMode] = useState('auto'); // 'auto' | 'solid' | 'off'
+  const [contourBleedFillMode, setContourBleedFillMode] = useState('auto'); // 'auto' | 'per_sticker' | 'solid' | 'off'
   const [contourBleedColorHex, setContourBleedColorHex] = useState('#f2ead3');
+  const [perStickerBleedColors, setPerStickerBleedColors] = useState({}); // { [compIdx]: '#rrggbb' }
 
   const transparentArtworkCanvas = useMemo(() => {
     if (!renderedCanvas) return null;
@@ -112,6 +126,20 @@ export default function BleedAndContourStudio({
   const [showAdvancedTrace, setShowAdvancedTrace] = useState(false);
   const [dielineMode, setDielineMode] = useState(DIELINE_MODES.ORIGINAL);
   const [alphaThreshold, setAlphaThreshold] = useState(96);
+  const [autoSplitTouching, setAutoSplitTouching] = useState(true);
+  const [previewBackdrop, setPreviewBackdrop] = useState('checker'); // 'checker' | 'white'
+  const [dpiReport, setDpiReport] = useState(null);
+  const [cutSpotPreset, setCutSpotPreset] = useState('CutContour');
+  const [customSpotName, setCustomSpotName] = useState('CutContour');
+  const [includeRegMarksOnExport, setIncludeRegMarksOnExport] = useState(false);
+  const [previewLayers, setPreviewLayers] = useState({
+    artwork: true,
+    alphaMask: false,
+    bleed: true,
+    cutLine: true,
+    regMarks: false,
+    dieCutSim: false,
+  });
   const [stripPrintedOutlineOnPrint, setStripPrintedOutlineOnPrint] = useState(true);
   const [includeOutlineSatellites, setIncludeOutlineSatellites] = useState(false);
   const [confirmedClipper2Union, setConfirmedClipper2Union] = useState(false);
@@ -146,22 +174,48 @@ export default function BleedAndContourStudio({
   const [ignoreCornerMarks, setIgnoreCornerMarks] = useState(true);
   const [contoursMm, setContoursMm] = useState([]);
 
+  // Auto-sampled dominant background color per sticker (used in 'per_sticker' mode, overridable per sticker)
+  const resolvedPerStickerColors = useMemo(() => {
+    if (contourBleedFillMode !== 'per_sticker' || !renderedCanvas || !Array.isArray(contoursMm) || contoursMm.length === 0) {
+      return perStickerBleedColors;
+    }
+    const map = {};
+    for (let i = 0; i < contoursMm.length; i++) {
+      const poly = contoursMm[i];
+      const key = poly?.compIdx !== undefined ? poly.compIdx : i;
+      const custom = perStickerBleedColors?.[key];
+      if (typeof custom === 'string' && custom.startsWith('#') && custom.length >= 4) {
+        map[key] = custom;
+      } else {
+        try {
+          map[key] = sampleStickerDominantArtColor(renderedCanvas, poly, sizeMm.w, sizeMm.h, contourBleedColorHex);
+        } catch {
+          map[key] = contourBleedColorHex;
+        }
+      }
+    }
+    return map;
+  }, [contourBleedFillMode, renderedCanvas, contoursMm, sizeMm.w, sizeMm.h, perStickerBleedColors, contourBleedColorHex]);
+
   // Non-destructive print artwork canvas: when Printed-Outline mode is active and outline stripping
   // is enabled, erase the 1px printed die-line along the traced CUT loop BEFORE bleed fill & export
   // so bleed fills with pure clean edge color (e.g. #ffffff) instead of dark gray outline artifacts.
   const printArtworkCanvas = useMemo(() => {
     if (!renderedCanvas) return null;
+    const isOpaqueAutoSplitSheet =
+      dielineMode === DIELINE_MODES.PNG_ALPHA &&
+      contoursMm?.alphaEngineDiagnostics?.hasTransparency === false;
     if (
       subMode === 'contour' &&
-      dielineMode === DIELINE_MODES.PRINTED_OUTLINE &&
+      (dielineMode === DIELINE_MODES.PRINTED_OUTLINE || isOpaqueAutoSplitSheet) &&
       stripPrintedOutlineOnPrint &&
       Array.isArray(contoursMm) &&
       contoursMm.length > 0
     ) {
       try {
         return erasePrintedOutlineAlongContoursOnCanvas(renderedCanvas, contoursMm, sizeMm.w, sizeMm.h, {
-          inwardBandMm: 0.65,
-          outwardBandMm: 0.9,
+          inwardBandMm: isOpaqueAutoSplitSheet ? 0.38 : 0.65,
+          outwardBandMm: isOpaqueAutoSplitSheet ? 0.45 : 0.9,
           fillRgb: [255, 255, 255],
         });
       } catch {
@@ -229,10 +283,13 @@ export default function BleedAndContourStudio({
         bleedOffsetMm,
         showBleedContour,
         contourBleedFillMode,
-        contourBleedColorHex,
+        contourBleedColorHex:
+          contourBleedFillMode === 'per_sticker'
+            ? JSON.stringify(perStickerBleedColors)
+            : contourBleedColorHex,
         shapeMode,
       }),
-    [offsetMm, bleedOffsetMm, showBleedContour, contourBleedFillMode, contourBleedColorHex, shapeMode]
+    [offsetMm, bleedOffsetMm, showBleedContour, contourBleedFillMode, contourBleedColorHex, perStickerBleedColors, shapeMode]
   );
 
   const updatePageStateRecord = (pNum, patch) => {
@@ -707,7 +764,7 @@ export default function BleedAndContourStudio({
             buildPaperTransparentCanvas(basePgCanvas),
             { w: cachedPg.wMm, h: cachedPg.hMm },
             resolved.contoursMm,
-            { mode: contourBleedFillMode, solidColorHex: contourBleedColorHex }
+            { mode: contourBleedFillMode, solidColorHex: contourBleedColorHex, perStickerColors: resolvedPerStickerColors }
           )
           : basePgCanvas;
         const pgBlob = await new Promise((resolve) => cleanPgCanvas.toBlob(resolve, 'image/png'));
@@ -831,6 +888,7 @@ export default function BleedAndContourStudio({
     setMergedGroups([]);
     setSelectedStickerIndices([]);
     setPerStickerOverrides({});
+    setPerStickerBleedColors({});
 
     setLoading(true);
     try {
@@ -877,34 +935,33 @@ export default function BleedAndContourStudio({
           img.onload = res;
           img.onerror = res;
         });
-        // Prefer embedded PNG pHYs physical DPI when present; otherwise fall back to 300 DPI (editable by user)
-        let dpiX = TARGET_PRINT_DPI;
-        let dpiY = TARGET_PRINT_DPI;
-        if (file.type === 'image/png' || lowerName.endsWith('.png')) {
-          try {
-            const imgBytes = await getCachedFileBytes(file);
-            const phys = readPngPhysicalDpi(imgBytes);
-            if (phys) {
-              dpiX = phys.dpiX;
-              dpiY = phys.dpiY;
-            }
-          } catch {
-            // fallback to 300 DPI
-          }
+        // Resolve physical DPI & dimensions explicitly (never silently assume 300 DPI without tagging dpiSource!)
+        let imgBytes = null;
+        try {
+          imgBytes = await getCachedFileBytes(file);
+        } catch {
+          imgBytes = null;
         }
-        const wMm = Math.round(((img.width / dpiX) * 25.4) * 10) / 10;
-        const hMm = Math.round(((img.height / dpiY) * 25.4) * 10) / 10;
+        const resolvedDpiInfo = resolvePngDpiAndDimensions({
+          widthPx: img.width,
+          heightPx: img.height,
+          imageBytes: imgBytes,
+          fallbackDpi: TARGET_PRINT_DPI,
+        });
+        const dpiX = Math.round(resolvedDpiInfo.dpiX);
+        const wMm = Math.round(resolvedDpiInfo.widthMm * 10) / 10;
+        const hMm = Math.round(resolvedDpiInfo.heightMm * 10) / 10;
         const resolvedSize = { w: Math.max(10, wMm), h: Math.max(10, hMm) };
         setSizeMm(resolvedSize);
         setActualDpi(dpiX);
+        setDpiReport(resolvedDpiInfo);
         const c = document.createElement('canvas');
         c.width = img.width;
         c.height = img.height;
         c.getContext('2d', { willReadFrequently: true }).drawImage(img, 0, 0);
-        // Cut-ready transparent PNGs (alpha=0 corners) auto-activate flagship PNG_ALPHA smooth vector mode + offset=0mm!
-        const isTransparentPng = detectTransparentArtworkCanvas(c);
-        setDielineMode(isTransparentPng ? DIELINE_MODES.PNG_ALPHA : DIELINE_MODES.ORIGINAL);
-        setOffsetMm(isTransparentPng ? 0 : 0.5);
+        // Cut-ready transparent PNGs AND multi-sticker white-bg sheets auto-activate flagship PNG_ALPHA smooth vector + Auto-Split mode + 0mm exact Cut Line!
+        setDielineMode(DIELINE_MODES.PNG_ALPHA);
+        setOffsetMm(0);
         setRenderedCanvas(c);
         setCachedBleedStudioDoc(file, {
           sourceType: 'image',
@@ -1127,6 +1184,7 @@ useEffect(() => {
                   applyBleedFill: needExtraFill,
                   mode: contourBleedFillMode,
                   solidColorHex: contourBleedColorHex,
+                  perStickerColors: resolvedPerStickerColors,
                   bleedOffsetMm: effBleedNow,
                 }
               )
@@ -1219,18 +1277,22 @@ useEffect(() => {
           smoothLevel,
           perStickerOverrides,
           clampNeighborBleeds: inputMode !== 'multi',
+          autoSplitTouching: autoSplitTouching && inputMode === 'multi',
         });
         if (runSeq !== traceSeqRef.current) return;
         alphaTraced.provenance = CONTOUR_PROVENANCE.RASTER_DERIVED;
         const finalAlpha = applyPostContourEdits(alphaTraced, { preserveOriginalVector: false });
         setContoursMm(finalAlpha);
         const holeCount = finalAlpha.reduce((acc, c) => acc + (c?.holesMm?.length || 0), 0);
+        const autoSplitCnt = Number(alphaTraced?.alphaEngineDiagnostics?.autoSplitCount || 0);
         setContourProvenance({
           provenance: CONTOUR_PROVENANCE.RASTER_DERIVED,
           badgeLabel:
-            holeCount > 0
-              ? `PNG ALPHA — CLIPPER2 SMOOTH (${holeCount} lỗ)`
-              : 'PNG ALPHA — CLIPPER2 SMOOTH',
+            autoSplitCnt > 0
+              ? `QUÉT PNG — TỰ TÁCH ${finalAlpha.length} TEM`
+              : holeCount > 0
+                ? `PNG ALPHA — CLIPPER2 SMOOTH (${holeCount} lỗ)`
+                : 'PNG ALPHA — CLIPPER2 SMOOTH',
           badgeTone: 'emerald',
           selectionMode: 'PNG_ALPHA_CLIPPER2',
           fallbackReason: null,
@@ -1430,7 +1492,7 @@ useEffect(() => {
                 buildPaperTransparentCanvas(cachedActive.canvas),
                 { w: cachedActive.wMm, h: cachedActive.hMm },
                 finalVecContours,
-                { mode: contourBleedFillMode, solidColorHex: contourBleedColorHex }
+                { mode: contourBleedFillMode, solidColorHex: contourBleedColorHex, perStickerColors: resolvedPerStickerColors }
               )
               : cachedActive.canvas;
             cleanPgCanvas.toBlob(async (pgBlob) => {
@@ -1588,6 +1650,7 @@ useEffect(() => {
   shadowRemovalMode,
   dielineMode,
   alphaThreshold,
+  autoSplitTouching,
   includeOutlineSatellites,
   confirmedClipper2Union,
   manualMaskRevision,
@@ -1704,33 +1767,14 @@ useEffect(() => {
     ctx.strokeRect(x0 - bL, y0 - bT, w0 + bL + bR, h0 + bT + bB);
     ctx.setLineDash([]);
   } else {
-    // Contour mode: draw Bleed Color Fill underneath artwork + Cyan BleedContour + Magenta CutContour
-    const effectiveFillMode = showBleedContour && bleedOffsetMm > 0 ? contourBleedFillMode : 'off';
-    drawContourBleedFillPreview(ctx, {
-      rawCanvas: printArtworkCanvas || renderedCanvas,
-      transparentCanvas: effectiveTransparentArtworkCanvas || transparentArtworkCanvas,
-      sizeMm,
-      contoursMm,
-      padMm,
-      scale,
-      mode: effectiveFillMode,
-      solidColorHex: contourBleedColorHex,
-    });
-
-    const drawContourLoop = (poly, strokeColor, lineW, dashed = false) => {
+    // Contour mode with full Layer Toggles (Artwork, Alpha Mask, Bleed, Cut Line, Registration Marks, Die-Cut Simulation)
+    const drawContourPathOnly = (poly) => {
       if (!poly || poly.length < 2) return;
-      ctx.save();
-      ctx.strokeStyle = strokeColor;
-      ctx.lineWidth = lineW;
-      if (dashed) ctx.setLineDash([4, 2.5]);
-      ctx.beginPath();
       if (poly.beziersMm && poly.beziersMm.length >= 2) {
         for (const cmd of poly.beziersMm) {
-          if (cmd.type === 'M') {
-            ctx.moveTo((padMm + cmd.to[0]) * scale, (padMm + cmd.to[1]) * scale);
-          } else if (cmd.type === 'L') {
-            ctx.lineTo((padMm + cmd.to[0]) * scale, (padMm + cmd.to[1]) * scale);
-          } else if (cmd.type === 'C') {
+          if (cmd.type === 'M') ctx.moveTo((padMm + cmd.to[0]) * scale, (padMm + cmd.to[1]) * scale);
+          else if (cmd.type === 'L') ctx.lineTo((padMm + cmd.to[0]) * scale, (padMm + cmd.to[1]) * scale);
+          else if (cmd.type === 'C') {
             ctx.bezierCurveTo(
               (padMm + cmd.c1[0]) * scale,
               (padMm + cmd.c1[1]) * scale,
@@ -1750,18 +1794,125 @@ useEffect(() => {
         });
       }
       ctx.closePath();
+    };
+
+    const effectiveFillMode =
+      previewLayers.bleed && showBleedContour && bleedOffsetMm > 0 ? contourBleedFillMode : 'off';
+
+    if (previewLayers.alphaMask) {
+      // Alpha Mask Inspection Mode: black exterior background, pure white opaque sticker silhouette
+      ctx.save();
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 0, viewW, viewH);
+      ctx.fillStyle = '#ffffff';
+      for (const poly of contoursMm) {
+        ctx.beginPath();
+        drawContourPathOnly(poly);
+        if (Array.isArray(poly?.holesMm)) {
+          for (const hPoly of poly.holesMm) drawContourPathOnly(hPoly);
+        }
+        ctx.fill('evenodd');
+      }
+      ctx.restore();
+    } else if (previewLayers.dieCutSim) {
+      // Post-Cut Finished Product Simulation: dark backing + strictly clipped inside CutContour (exposes any 0.1mm white rim!)
+      ctx.save();
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(0, 0, viewW, viewH);
+      for (let idx = 0; idx < contoursMm.length; idx++) {
+        const poly = contoursMm[idx];
+        ctx.save();
+        ctx.beginPath();
+        drawContourPathOnly(poly);
+        if (Array.isArray(poly?.holesMm)) {
+          for (const hPoly of poly.holesMm) drawContourPathOnly(hPoly);
+        }
+        ctx.clip('evenodd');
+        drawContourBleedFillPreview(ctx, {
+          rawCanvas: printArtworkCanvas || renderedCanvas,
+          transparentCanvas: effectiveTransparentArtworkCanvas || transparentArtworkCanvas,
+          sizeMm,
+          contoursMm,
+          padMm,
+          scale,
+          mode: showBleedContour && bleedOffsetMm > 0 ? contourBleedFillMode : 'off',
+          solidColorHex: contourBleedColorHex,
+          perStickerColors: resolvedPerStickerColors,
+        });
+        ctx.restore();
+      }
+      ctx.restore();
+    } else if (previewLayers.artwork || previewLayers.bleed) {
+      if (previewLayers.artwork) {
+        drawContourBleedFillPreview(ctx, {
+          rawCanvas: printArtworkCanvas || renderedCanvas,
+          transparentCanvas: effectiveTransparentArtworkCanvas || transparentArtworkCanvas,
+          sizeMm,
+          contoursMm,
+          padMm,
+          scale,
+          mode: effectiveFillMode,
+          solidColorHex: contourBleedColorHex,
+          perStickerColors: resolvedPerStickerColors,
+        });
+      } else if (effectiveFillMode !== 'off') {
+        // Bleed-only inspection (artwork hidden): draw bleed composite then punch out interior CutContour
+        drawContourBleedFillPreview(ctx, {
+          rawCanvas: printArtworkCanvas || renderedCanvas,
+          transparentCanvas: effectiveTransparentArtworkCanvas || transparentArtworkCanvas,
+          sizeMm,
+          contoursMm,
+          padMm,
+          scale,
+          mode: effectiveFillMode,
+          solidColorHex: contourBleedColorHex,
+          perStickerColors: resolvedPerStickerColors,
+        });
+        ctx.save();
+        ctx.globalCompositeOperation = 'destination-out';
+        for (const poly of contoursMm) {
+          ctx.beginPath();
+          drawContourPathOnly(poly);
+          if (Array.isArray(poly?.holesMm)) {
+            for (const hPoly of poly.holesMm) drawContourPathOnly(hPoly);
+          }
+          ctx.fill('evenodd');
+        }
+        ctx.restore();
+      }
+    }
+
+    const drawContourLoop = (poly, strokeColor, lineW, dashed = false) => {
+      if (!poly || poly.length < 2) return;
+      ctx.save();
+      ctx.strokeStyle = strokeColor;
+      ctx.lineWidth = lineW;
+      if (dashed) ctx.setLineDash([4, 2.5]);
+      ctx.beginPath();
+      drawContourPathOnly(poly);
       ctx.stroke();
       ctx.restore();
     };
 
     const bleedList = contoursMm?.bleedContoursMm || [];
-    if (showBleedContour && bleedList.length > 0) {
+    if (previewLayers.bleed && !previewLayers.dieCutSim && showBleedContour && bleedList.length > 0) {
       for (const bPoly of bleedList) {
         if (!bPoly || bPoly.invalid) continue;
-        drawContourLoop(bPoly, '#0284c7', 1.35, true);
+        drawContourLoop(bPoly, 'rgba(2, 132, 199, 0.55)', 1.0, true);
       }
     }
 
+    if (previewLayers.regMarks || includeRegMarksOnExport) {
+      const marks = buildSheetRegistrationMarksMm(totalW, totalH, { marginMm: 1.5, markSizeMm: 3.0 });
+      ctx.save();
+      ctx.fillStyle = previewLayers.alphaMask || previewLayers.dieCutSim ? '#f8fafc' : '#0f172a';
+      for (const m of marks) {
+        ctx.fillRect(m.xMm * scale, m.yMm * scale, m.sizeMm * scale, m.sizeMm * scale);
+      }
+      ctx.restore();
+    }
+
+    if (previewLayers.cutLine && !previewLayers.dieCutSim) {
     for (let idx = 0; idx < contoursMm.length; idx++) {
       const poly = contoursMm[idx];
       const cIdx = poly.compIdx !== undefined ? poly.compIdx : idx;
@@ -1798,15 +1949,28 @@ useEffect(() => {
         }
         const cxPx = (padMm + (minX + maxX) / 2) * scale;
         const cyPx = (padMm + (minY + maxY) / 2) * scale;
+        const STICKER_ACCENT_PALETTE = [
+          '#087F5B',
+          '#0284C7',
+          '#D97706',
+          '#7C3AED',
+          '#E11D48',
+          '#0D9488',
+          '#4F46E5',
+        ];
+        const badgeAccent = STICKER_ACCENT_PALETTE[idx % STICKER_ACCENT_PALETTE.length];
         ctx.save();
         ctx.fillStyle = isMergePicked
           ? 'rgba(124, 58, 237, 0.96)'
           : isSelected
             ? 'rgba(124, 58, 237, 0.92)'
-            : 'rgba(15, 23, 42, 0.72)';
+            : 'rgba(15, 23, 42, 0.82)';
+        ctx.strokeStyle = isMergePicked || isSelected ? '#ffffff' : badgeAccent;
+        ctx.lineWidth = 2;
         ctx.beginPath();
-        ctx.arc(cxPx, cyPx, isMergePicked ? 12 : isSelected ? 11 : 9, 0, Math.PI * 2);
+        ctx.arc(cxPx, cyPx, isMergePicked ? 12.5 : isSelected ? 11.5 : 10, 0, Math.PI * 2);
         ctx.fill();
+        ctx.stroke();
         ctx.fillStyle = '#ffffff';
         ctx.font = 'bold 10px Inter, system-ui, sans-serif';
         ctx.textAlign = 'center';
@@ -1814,6 +1978,7 @@ useEffect(() => {
         ctx.fillText(isMergePicked ? `#${idx + 1}✓` : `#${idx + 1}`, cxPx, cyPx);
         ctx.restore();
       }
+    }
     }
   }
   // Show translucent manual brush mask overlay while a brush tool is active so user sees exact painted areas across zoom/re-trace
@@ -1828,7 +1993,7 @@ useEffect(() => {
     ctx.drawImage(manualMaskCanvasRef.current, x0, y0, w0, h0);
     ctx.restore();
   }
-}, [renderedCanvas, printArtworkCanvas, transparentArtworkCanvas, effectiveTransparentArtworkCanvas, subMode, sizeMm, offsetMm, bleedOffsetMm, showBleedContour, contourBleedFillMode, contourBleedColorHex, contoursMm, bleedAllMm, bleedEdges, fillMode, solidColorHex, zoom, selectedStickerIdx, manualEditTool, selectedStickerIndices, isBrushToolActive, brushStrokeCount]);
+}, [renderedCanvas, printArtworkCanvas, transparentArtworkCanvas, effectiveTransparentArtworkCanvas, subMode, sizeMm, offsetMm, bleedOffsetMm, showBleedContour, contourBleedFillMode, contourBleedColorHex, resolvedPerStickerColors, contoursMm, bleedAllMm, bleedEdges, fillMode, solidColorHex, zoom, selectedStickerIdx, manualEditTool, selectedStickerIndices, isBrushToolActive, brushStrokeCount, previewLayers, includeRegMarksOnExport]);
 
 // Direct Mouse Wheel Zoom (up to 1000%)
 useEffect(() => {
@@ -2134,6 +2299,88 @@ const stopPanning = () => {
   }
 };
 
+const resolvedSpotConfig = useMemo(() => {
+  if (cutSpotPreset === 'CUSTOM') {
+    return {
+      spotName: (customSpotName || 'CutContour').trim() || 'CutContour',
+      cmyk: [0, 1, 0, 0],
+      svgHex: '#EC008C',
+    };
+  }
+  return (
+    CUT_SPOT_COLOR_PRESETS.find((p) => p.id === cutSpotPreset) || {
+      spotName: 'CutContour',
+      cmyk: [0, 1, 0, 0],
+      svgHex: '#EC008C',
+    }
+  );
+}, [cutSpotPreset, customSpotName]);
+
+const prepressQaReport = useMemo(() => {
+  if (subMode !== 'contour' || !renderedCanvas || contoursMm.length === 0) return null;
+  return runPrepressQaInspection({
+    contoursMm,
+    targetOffsetMm: offsetMm,
+    targetBleedMm: showBleedContour ? bleedOffsetMm : 0,
+    sheetWidthMm: sizeMm.w,
+    sheetHeightMm: sizeMm.h,
+    dpiReport,
+    checkBleedOverlap: inputMode !== 'multi',
+  });
+}, [subMode, renderedCanvas, contoursMm, offsetMm, showBleedContour, bleedOffsetMm, sizeMm.w, sizeMm.h, dpiReport, inputMode]);
+
+const triggerBlobDownload = (bytesOrBlob, mimeType, fileName) => {
+  const blob = bytesOrBlob instanceof Blob ? bytesOrBlob : new Blob([bytesOrBlob], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+};
+
+const handleExportStandalonePrintOrCut = async (kind) => {
+  if (!renderedCanvas || contoursMm.length === 0 || isTracing) return;
+  setLoading(true);
+  setError('');
+  try {
+    const baseExportCanvas = printArtworkCanvas || renderedCanvas;
+    const baseExportTransparent = effectiveTransparentArtworkCanvas || transparentArtworkCanvas;
+    const applyBleedFill = showBleedContour && bleedOffsetMm > 0 && contourBleedFillMode !== 'off';
+    const base = (sourceFile?.name || 'stickers').replace(/\.(pdf|png|jpg|jpeg|webp|ai)$/i, '');
+    const commonOpts = {
+      applyBleedFill,
+      mode: contourBleedFillMode,
+      solidColorHex: contourBleedColorHex,
+      perStickerColors: resolvedPerStickerColors,
+      bleedOffsetMm: showBleedContour ? bleedOffsetMm : 0,
+      includeRegistrationMarks: includeRegMarksOnExport,
+      spotColorName: resolvedSpotConfig.spotName,
+      spotCmykFallback: resolvedSpotConfig.cmyk,
+      strokeHex: resolvedSpotConfig.svgHex,
+    };
+    if (kind === 'PRINT_PDF') {
+      const res = await exportStandalonePrintPdf(baseExportCanvas, baseExportTransparent, sizeMm, contoursMm, commonOpts);
+      triggerBlobDownload(res.bytes, 'application/pdf', `Print_${base}.pdf`);
+    } else if (kind === 'CUT_PDF') {
+      const res = await exportStandaloneCutPdf(baseExportCanvas, baseExportTransparent, sizeMm, contoursMm, commonOpts);
+      triggerBlobDownload(res.bytes, 'application/pdf', `Cut_${resolvedSpotConfig.spotName}_${base}.pdf`);
+    } else if (kind === 'CUT_SVG') {
+      const res = exportStandaloneCutSvg(baseExportCanvas, baseExportTransparent, sizeMm, contoursMm, commonOpts);
+      triggerBlobDownload(res.bytes, 'image/svg+xml', `Cut_${resolvedSpotConfig.spotName}_${base}.svg`);
+    } else if (kind === 'CUT_DXF') {
+      const res = exportStandaloneCutDxf(baseExportCanvas, baseExportTransparent, sizeMm, contoursMm, commonOpts);
+      triggerBlobDownload(res.bytes, 'application/dxf', `Cut_${resolvedSpotConfig.spotName}_${base}.dxf`);
+    }
+  } catch (err) {
+    setError(err?.message || 'Lỗi khi xuất file Print / Cut độc lập.');
+  } finally {
+    setLoading(false);
+  }
+};
+
 const handleExportPdf = async () => {
   if (!renderedCanvas) return;
   setLoading(true);
@@ -2144,19 +2391,35 @@ const handleExportPdf = async () => {
       const baseExportCanvas = printArtworkCanvas || renderedCanvas;
       const baseExportTransparent = effectiveTransparentArtworkCanvas || transparentArtworkCanvas;
       const applyBleedFill = showBleedContour && bleedOffsetMm > 0 && contourBleedFillMode !== 'off';
-      const exportCanvas = applyBleedFill
-        ? buildBleedFilledExportCanvas(baseExportCanvas, baseExportTransparent, sizeMm, contoursMm, {
-          mode: contourBleedFillMode,
-          solidColorHex: contourBleedColorHex,
-        })
-        : baseExportCanvas;
       const forceRasterSource = applyBleedFill || baseExportCanvas !== renderedCanvas;
-      bytes = await exportContourTracedPdf(exportCanvas, sizeMm.w, sizeMm.h, contoursMm, padExport, {
-        sourceType: forceRasterSource ? 'image' : sourceType,
-        sourceFile,
-        activePdfPage,
-        includeBleedContour: showBleedContour && bleedOffsetMm > 0,
-      });
+      if (sourceType === 'image' || forceRasterSource) {
+        // Full Prepress Combined PDF: padded overhanging bleed + OCG Layers + /Separation Spot Color + Overprint (/OP true)!
+        const combined = await exportCombinedPrintAndCutPdf(
+          baseExportCanvas,
+          baseExportTransparent,
+          sizeMm,
+          contoursMm,
+          {
+            applyBleedFill,
+            mode: contourBleedFillMode,
+            solidColorHex: contourBleedColorHex,
+            perStickerColors: resolvedPerStickerColors,
+            bleedOffsetMm: showBleedContour ? bleedOffsetMm : 0,
+            includeBleedGuide: showBleedContour && bleedOffsetMm > 0,
+            includeRegistrationMarks: includeRegMarksOnExport,
+            spotColorName: resolvedSpotConfig.spotName,
+            spotCmykFallback: resolvedSpotConfig.cmyk,
+          }
+        );
+        bytes = combined.bytes;
+      } else {
+        bytes = await exportContourTracedPdf(baseExportCanvas, sizeMm.w, sizeMm.h, contoursMm, padExport, {
+          sourceType,
+          sourceFile,
+          activePdfPage,
+          includeBleedContour: showBleedContour && bleedOffsetMm > 0,
+        });
+      }
     } else {
       bytes = await exportBleedExtendedPdf({
         sourceType,
@@ -2189,6 +2452,48 @@ const handleExportPdf = async () => {
   }
 };
 
+const handleExportTransparentPng = async () => {
+  if (!renderedCanvas || isTracing) return;
+  setLoading(true);
+  setError('');
+  try {
+    const baseExportCanvas = printArtworkCanvas || renderedCanvas;
+    const baseExportTransparent = effectiveTransparentArtworkCanvas || transparentArtworkCanvas;
+    const applyBleedFill = subMode === 'contour' && showBleedContour && bleedOffsetMm > 0 && contourBleedFillMode !== 'off';
+    const pngCanvas =
+      subMode === 'contour' && contoursMm.length > 0
+        ? buildTransparentBleedExportCanvas(
+            baseExportCanvas,
+            baseExportTransparent,
+            sizeMm,
+            contoursMm,
+            {
+              applyBleedFill,
+              mode: contourBleedFillMode,
+              solidColorHex: contourBleedColorHex,
+              perStickerColors: resolvedPerStickerColors,
+              bleedOffsetMm: showBleedContour ? bleedOffsetMm : 0,
+            }
+          )
+        : baseExportTransparent || baseExportCanvas;
+    const blob = await new Promise((resolve) => pngCanvas.toBlob(resolve, 'image/png'));
+    if (!blob) throw new Error('Không thể xuất ảnh PNG.');
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const base = (sourceFile?.name || 'stickers').replace(/\.(pdf|png|jpg|jpeg|webp)$/i, '');
+    a.download = `Bleed_${base}.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  } catch (err) {
+    setError(err?.message || 'Lỗi khi xuất PNG tràn nền.');
+  } finally {
+    setLoading(false);
+  }
+};
+
 const handleSplitExport = async (sendToImpose = false, preferredLayout = 'nesting') => {
   if (!renderedCanvas || contoursMm.length === 0 || isTracing) return;
   setLoading(true);
@@ -2206,6 +2511,7 @@ const handleSplitExport = async (sendToImpose = false, preferredLayout = 'nestin
       ? buildBleedFilledExportCanvas(baseExportCanvas, baseExportTransparent, sizeMm, contoursMm, {
         mode: contourBleedFillMode,
         solidColorHex: contourBleedColorHex,
+        perStickerColors: resolvedPerStickerColors,
       })
       : baseExportCanvas;
     const forceRasterSource = applyBleedFill || baseExportCanvas !== renderedCanvas;
@@ -2223,6 +2529,7 @@ const handleSplitExport = async (sendToImpose = false, preferredLayout = 'nestin
         applyBleedFill,
         mode: contourBleedFillMode,
         solidColorHex: contourBleedColorHex,
+        perStickerColors: resolvedPerStickerColors,
         includeBleedContour: showBleedContour && bleedOffsetMm > 0,
       });
       outName = `Tach_${contoursMm.length}Tem_${base}.pdf`;
@@ -2445,13 +2752,23 @@ return (
             onPointerMove={handleCanvasPointerMove}
             onPointerUp={handleCanvasPointerUp}
             onPointerCancel={handleCanvasPointerUp}
-            className={`bg-white block ${isBrushToolActive
+            className={`block ${previewBackdrop === 'white' || subMode !== 'contour' ? 'bg-white' : ''} ${isBrushToolActive
               ? 'cursor-crosshair touch-none'
               : manualEditTool === MANUAL_EDIT_TOOLS.MERGE_STICKER
                 ? 'cursor-pointer'
                 : ''
               }`}
-            style={{ boxShadow: '0 14px 36px rgba(0,0,0,0.4)' }}
+            style={{
+              boxShadow: '0 14px 36px rgba(0,0,0,0.4)',
+              ...(previewBackdrop === 'checker' && subMode === 'contour'
+                ? {
+                    backgroundColor: '#ffffff',
+                    backgroundImage:
+                      'conic-gradient(#e2e8f0 90deg, #ffffff 90deg 180deg, #e2e8f0 180deg 270deg, #ffffff 270deg)',
+                    backgroundSize: '16px 16px',
+                  }
+                : {}),
+            }}
           />
         </div>
       </div>
@@ -2481,7 +2798,60 @@ return (
             </>
           )}
         </div>
-        <span className="font-mono text-[#64748B]">Cuộn chuột: Zoom · Kéo chuột: Di chuyển</span>
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {subMode === 'contour' && renderedCanvas && (
+            <>
+              {[
+                { key: 'artwork', label: 'Ảnh gốc' },
+                { key: 'alphaMask', label: 'Alpha Mask' },
+                { key: 'bleed', label: 'Bleed' },
+                { key: 'cutLine', label: 'Cut Line' },
+                { key: 'regMarks', label: 'Boong' },
+                { key: 'dieCutSim', label: '✂️ Sau cắt' },
+              ].map((lyr) => {
+                const active = Boolean(previewLayers[lyr.key]);
+                return (
+                  <button
+                    key={lyr.key}
+                    type="button"
+                    onClick={() =>
+                      setPreviewLayers((prev) => {
+                        if (lyr.key === 'alphaMask') {
+                          return { ...prev, alphaMask: !prev.alphaMask, dieCutSim: false };
+                        }
+                        if (lyr.key === 'dieCutSim') {
+                          return { ...prev, dieCutSim: !prev.dieCutSim, alphaMask: false };
+                        }
+                        return { ...prev, [lyr.key]: !prev[lyr.key], alphaMask: false, dieCutSim: false };
+                      })
+                    }
+                    className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-[#0F172A] border-[#0F172A] text-white'
+                        : 'bg-white border-[#CBD5E1] text-[#64748B] hover:bg-[#F8FAFC]'
+                    }`}
+                  >
+                    {lyr.label}
+                  </button>
+                );
+              })}
+            </>
+          )}
+          {subMode === 'contour' && (
+            <button
+              type="button"
+              onClick={() => setPreviewBackdrop((prev) => (prev === 'checker' ? 'white' : 'checker'))}
+              className={`px-2 py-0.5 rounded border text-[10.5px] font-semibold cursor-pointer transition-colors ${
+                previewBackdrop === 'checker'
+                  ? 'bg-[#DDF5EC] border-[#087F5B] text-[#064E3B]'
+                  : 'bg-[#F8FAFC] border-[#CBD5E1] text-[#475569] hover:bg-[#F1F5F9]'
+              }`}
+              title="Đổi nền Caro trong suốt / nền giấy trắng để kiểm tra lộ viền trắng"
+            >
+              {previewBackdrop === 'checker' ? '🏁 Nền Caro' : '⬜ Nền Trắng'}
+            </button>
+          )}
+        </div>
       </div>
     </main>
 
@@ -2861,6 +3231,37 @@ return (
               </span>
             </div>
 
+            {/* 1-Click Smart PNG Scan & Auto-Split Action */}
+            {sourceType === 'image' && (
+              <div className="flex flex-col gap-1.5 p-2 rounded-lg bg-gradient-to-r from-[#ECFDF5] to-[#F0F9FF] border border-[#6EE7B7]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInputMode('multi');
+                    setDielineMode(DIELINE_MODES.PNG_ALPHA);
+                    setAutoSplitTouching(true);
+                    setShowBleedContour(true);
+                    if (bleedOffsetMm <= 0) setBleedOffsetMm(1.5);
+                    if (contourBleedFillMode === 'off') setContourBleedFillMode('auto');
+                    setOffsetMm(0);
+                    setManualMaskRevision((r) => r + 1);
+                  }}
+                  className="h-8 px-2.5 rounded-md bg-[#087F5B] hover:bg-[#064E3B] text-white text-[11px] font-bold flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                >
+                  <span>🔍 Quét PNG &amp; Tự động tách từng tem</span>
+                </button>
+                <label className="flex items-center justify-between gap-2 text-[10.5px] text-[#064E3B] font-medium cursor-pointer select-none px-0.5">
+                  <span>Tự động tách tem bị dính / nền trắng (Auto Split)</span>
+                  <input
+                    type="checkbox"
+                    checked={autoSplitTouching}
+                    onChange={(e) => setAutoSplitTouching(e.target.checked)}
+                    className="accent-[#087F5B] cursor-pointer"
+                  />
+                </label>
+              </div>
+            )}
+
             {/* 4-Mode Dieline Selector (PNG Alpha Pro Flagship) */}
             <div className="flex flex-col gap-1.5">
               <label className="text-[10.5px] font-semibold text-[#64748B]">Chế độ đường cắt (Dieline)</label>
@@ -2993,7 +3394,8 @@ return (
                         className="h-7 bg-white border border-[#CBD5E1] rounded-md px-1.5 text-[10.5px] font-medium text-[#17212F]"
                       >
                         <option value="auto">Tự động (màu mép)</option>
-                        <option value="solid">Màu tự chọn</option>
+                        <option value="per_sticker">Màu nền riêng từng tem</option>
+                        <option value="solid">Màu tự chọn (chung)</option>
                         <option value="off">Chỉ nét đứt</option>
                       </select>
                       {contourBleedFillMode === 'solid' && (
@@ -3007,6 +3409,47 @@ return (
                       )}
                     </div>
                   </div>
+                  {contourBleedFillMode === 'per_sticker' && contoursMm.length > 0 && (
+                    <div className="p-2 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] font-semibold text-[#475569]">
+                          Màu nền &amp; bù xén từng tem ({contoursMm.length} tem)
+                        </span>
+                        {Object.keys(perStickerBleedColors).length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setPerStickerBleedColors({})}
+                            className="text-[9.5px] font-semibold text-[#0284C7] hover:underline cursor-pointer"
+                          >
+                            ↺ Tự động
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                        {contoursMm.map((poly, idx) => {
+                          const cKey = poly?.compIdx !== undefined ? poly.compIdx : idx;
+                          const hex = resolvedPerStickerColors[cKey] || '#ffffff';
+                          return (
+                            <label
+                              key={cKey}
+                              className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-[#CBD5E1] text-[10px] font-mono text-[#334155] cursor-pointer hover:border-[#087F5B]"
+                              title={`Đổi màu nền + bù xén cho Tem #${idx + 1} (${hex})`}
+                            >
+                              <span>#{idx + 1}</span>
+                              <input
+                                type="color"
+                                value={hex}
+                                onChange={(e) =>
+                                  setPerStickerBleedColors((prev) => ({ ...prev, [cKey]: e.target.value }))
+                                }
+                                className="w-4 h-4 rounded border-0 p-0 cursor-pointer bg-transparent"
+                              />
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </>
               )}
             </div>
@@ -3383,7 +3826,7 @@ return (
                         <div className="flex flex-col gap-1.5">
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-[10px] font-bold text-slate-600">
-                              Kích thước toàn khổ file (mm)
+                              Kích thước toàn khổ file (mm) &amp; DPI
                             </span>
                             <button
                               type="button"
@@ -3397,6 +3840,50 @@ return (
                               {lockSizeAspect ? '🔒 Khóa tỉ lệ' : '🔓 Tự do'}
                             </button>
                           </div>
+                          {sourceType === 'image' && renderedCanvas && (
+                            <div className="flex flex-col gap-1 p-2 rounded-lg bg-slate-50 border border-slate-200 text-[10px]">
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="font-semibold text-slate-700">
+                                  DPI / PPI ({renderedCanvas.width}×{renderedCanvas.height} px):
+                                </span>
+                                <div className="flex items-center gap-1">
+                                  {[150, 300, 600].map((presetDpi) => (
+                                    <button
+                                      key={presetDpi}
+                                      type="button"
+                                      onClick={() => {
+                                        const info = resolvePngDpiAndDimensions({
+                                          widthPx: renderedCanvas.width,
+                                          heightPx: renderedCanvas.height,
+                                          userDpi: presetDpi,
+                                        });
+                                        setActualDpi(presetDpi);
+                                        setDpiReport(info);
+                                        setSizeMm({
+                                          w: Math.max(10, Math.round(info.widthMm * 10) / 10),
+                                          h: Math.max(10, Math.round(info.heightMm * 10) / 10),
+                                        });
+                                      }}
+                                      className={`px-1.5 py-0.5 rounded border font-mono font-bold cursor-pointer ${
+                                        Math.abs(actualDpi - presetDpi) <= 2
+                                          ? 'bg-[#087F5B] border-[#087F5B] text-white'
+                                          : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100'
+                                      }`}
+                                    >
+                                      {presetDpi}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                              <div className="text-[9.5px] font-mono text-slate-500">
+                                {dpiReport?.dpiSource === 'embedded_metadata'
+                                  ? `✓ Đọc từ metadata ${dpiReport.embeddedFormat} (${actualDpi} DPI)`
+                                  : dpiReport?.dpiSource === 'user_explicit'
+                                    ? `✓ Thiết lập thủ công ${actualDpi} DPI (1mm = ${(actualDpi / 25.4).toFixed(2)} px)`
+                                    : `⚠ Ảnh chưa có pHYs DPI — đang giả định ${actualDpi} DPI (hãy xác nhận lại khổ mm)`}
+                              </div>
+                            </div>
+                          )}
                           <div className="grid grid-cols-2 gap-2">
                             <div className="flex flex-col gap-0.5">
                               <label className="text-[10px] text-slate-500">Rộng khổ (mm)</label>
@@ -4065,6 +4552,7 @@ return (
                                 applyBleedFill,
                                 mode: contourBleedFillMode,
                                 solidColorHex: contourBleedColorHex,
+                                perStickerColors: resolvedPerStickerColors,
                                 bleedOffsetMm: effBleedMm,
                               }
                             );
@@ -4173,6 +4661,108 @@ return (
                       <span className="truncate">Tách {contoursMm.length} trang</span>
                     </button>
                   </div>
+                  {subMode === 'contour' && (
+                    <div className="flex flex-col gap-1.5 pt-1 border-t border-[#E2E8F0]">
+                      {prepressQaReport && (prepressQaReport.issues.length > 0 || prepressQaReport.warnings.length > 0) && (
+                        <div className={`p-1.5 rounded-md border text-[10px] leading-snug ${
+                          prepressQaReport.issues.length > 0
+                            ? 'bg-rose-50 border-rose-200 text-rose-800'
+                            : 'bg-amber-50 border-amber-200 text-amber-900'
+                        }`}>
+                          <div className="font-bold">
+                            {prepressQaReport.issues.length > 0 ? '❌ QA Phát hiện lỗi:' : '🔍 Lưu ý QA cần kiểm tra:'}
+                          </div>
+                          {(prepressQaReport.issues.length > 0 ? prepressQaReport.issues : prepressQaReport.warnings)
+                            .slice(0, 2)
+                            .map((item, idx) => (
+                              <div key={idx} className="truncate" title={item.message}>
+                                • {item.message}
+                              </div>
+                            ))}
+                        </div>
+                      )}
+                      <div className="flex items-center justify-between gap-1.5 text-[10px]">
+                        <select
+                          value={cutSpotPreset}
+                          onChange={(e) => setCutSpotPreset(e.target.value)}
+                          className="h-7 flex-1 bg-white border border-[#CBD5E1] rounded px-1.5 text-[10px] font-semibold text-[#17212F]"
+                          title="Cấu hình tên Spot Color đường cắt theo máy cắt / phần mềm RIP"
+                        >
+                          {CUT_SPOT_COLOR_PRESETS.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              Spot: {p.spotName}
+                            </option>
+                          ))}
+                          <option value="CUSTOM">Spot: Tùy chỉnh tên...</option>
+                        </select>
+                        {cutSpotPreset === 'CUSTOM' && (
+                          <input
+                            type="text"
+                            value={customSpotName}
+                            onChange={(e) => setCustomSpotName(e.target.value)}
+                            placeholder="Tên Spot RIP"
+                            className="h-7 w-24 bg-white border border-[#CBD5E1] rounded px-1.5 text-[10px] font-mono"
+                          />
+                        )}
+                        <label className="flex items-center gap-1 text-[10px] font-semibold text-[#475569] cursor-pointer shrink-0">
+                          <input
+                            type="checkbox"
+                            checked={includeRegMarksOnExport}
+                            onChange={(e) => setIncludeRegMarksOnExport(e.target.checked)}
+                            className="accent-[#087F5B]"
+                          />
+                          <span>Boong</span>
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-5 gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleExportStandalonePrintOrCut('PRINT_PDF')}
+                          disabled={loading || !renderedCanvas || contoursMm.length === 0}
+                          className="h-7 px-1 rounded bg-white hover:bg-[#ECFDF5] border border-[#087F5B] text-[#064E3B] text-[9.5px] font-bold cursor-pointer disabled:opacity-40"
+                          title="Xuất riêng File Print PDF (chỉ Artwork + Bleed + Boong, không có nét đường cắt)"
+                        >
+                          In PDF
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleExportTransparentPng}
+                          disabled={loading || !renderedCanvas || contoursMm.length === 0}
+                          className="h-7 px-1 rounded bg-white hover:bg-[#F0F9FF] border border-[#0284C7] text-[#0369A1] text-[9.5px] font-bold cursor-pointer disabled:opacity-40"
+                          title="Xuất riêng File Print PNG độ phân giải gốc, tràn màu Bleed, nền trong suốt"
+                        >
+                          In PNG
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleExportStandalonePrintOrCut('CUT_PDF')}
+                          disabled={loading || !renderedCanvas || contoursMm.length === 0}
+                          className="h-7 px-1 rounded bg-white hover:bg-[#FDF2F8] border border-[#DB2777] text-[#9D174D] text-[9.5px] font-bold cursor-pointer disabled:opacity-40"
+                          title="Xuất riêng File Cut PDF thuần vector Spot Color (0 ảnh raster)"
+                        >
+                          Cut PDF
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleExportStandalonePrintOrCut('CUT_SVG')}
+                          disabled={loading || !renderedCanvas || contoursMm.length === 0}
+                          className="h-7 px-1 rounded bg-white hover:bg-[#FDF2F8] border border-[#DB2777] text-[#9D174D] text-[9.5px] font-bold cursor-pointer disabled:opacity-40"
+                          title="Xuất riêng File Cut SVG 1:1 mm thuần vector mở trực tiếp bằng Illustrator / CorelDRAW"
+                        >
+                          Cut SVG
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleExportStandalonePrintOrCut('CUT_DXF')}
+                          disabled={loading || !renderedCanvas || contoursMm.length === 0}
+                          className="h-7 px-1 rounded bg-white hover:bg-[#FDF2F8] border border-[#DB2777] text-[#9D174D] text-[9.5px] font-bold cursor-pointer disabled:opacity-40"
+                          title="Xuất riêng File Cut DXF chuẩn Millimeter ($INSUNITS=4) cho máy cắt CNC/Laser/Flatbed"
+                        >
+                          Cut DXF
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </aside>
             </div>

@@ -19,13 +19,14 @@ import {
   clipper2UnionContoursMm,
   clipper2GenerateBleedFromCutMm,
   clipper2ClampBleedsAgainstNeighborCutsMm,
+  clipper2ResolveNeighborCutOverlapsMm,
   fitSchneiderBeziersMm,
 } from './clipper2GeometryEngine.js';
 import { validateContoursGeometry } from './bleedContourEngine.js';
 
 export const PNG_ALPHA_ENGINE_VERSION = '2.0.0';
 
-function readCanvasRgba(srcCanvas, maxDim = 2400) {
+function readCanvasRgba(srcCanvas, maxDim = 4096) {
   if (!srcCanvas) return null;
   const sw = srcCanvas.width | 0;
   const sh = srcCanvas.height | 0;
@@ -135,12 +136,45 @@ function buildPaperFallbackField(rgba, sw, sh, pad = 3, whiteThreshold = 242) {
   let head = 0;
   let tail = 0;
 
+  // Sample actual corner paper color (median of 4 corners) so light pastel/cream/ice-blue artwork
+  // touching white paper is distinguished by chroma & Euclidean ΔRGB instead of blind per-channel RGB >= 242!
+  const cornerPts = [
+    [0, 0],
+    [sw - 1, 0],
+    [0, sh - 1],
+    [sw - 1, sh - 1],
+  ];
+  let bgR = 255, bgG = 255, bgB = 255;
+  {
+    let sr = 0, sg = 0, sb = 0, cnt = 0;
+    for (const [cx, cy] of cornerPts) {
+      const ci = (cy * sw + cx) * 4;
+      if (rgba[ci + 3] >= 200 && rgba[ci] >= 225 && rgba[ci + 1] >= 225 && rgba[ci + 2] >= 225) {
+        sr += rgba[ci];
+        sg += rgba[ci + 1];
+        sb += rgba[ci + 2];
+        cnt++;
+      }
+    }
+    if (cnt > 0) {
+      bgR = sr / cnt;
+      bgG = sg / cnt;
+      bgB = sb / cnt;
+    }
+  }
+  const maxBgDist = Math.max(8, 255 - whiteThreshold + 3);
+
   const isNearWhite = (gx, gy) => {
     if (gx < pad || gy < pad || gx >= pad + sw || gy >= pad + sh) return true;
     const idx = ((gy - pad) * sw + (gx - pad)) * 4;
     const a = rgba[idx + 3];
     if (a < 64) return true;
-    return rgba[idx] >= whiteThreshold && rgba[idx + 1] >= whiteThreshold && rgba[idx + 2] >= whiteThreshold;
+    const r = rgba[idx], g = rgba[idx + 1], b = rgba[idx + 2];
+    if (r < whiteThreshold || g < whiteThreshold || b < whiteThreshold) return false;
+    const sat = Math.max(r, g, b) - Math.min(r, g, b);
+    if (sat > 10) return false; // Preserve pale pastel yellows, mint, ice-blue, pink!
+    const dr = r - bgR, dg = g - bgG, db = b - bgB;
+    return Math.sqrt(dr * dr + dg * dg + db * db) <= maxBgDist;
   };
 
   const seed = (gx, gy) => {
@@ -242,6 +276,327 @@ function labelBinaryMask(mask, pw, ph) {
     });
   }
   return { labels, comps };
+}
+
+/**
+ * Morphological binary dilate / erode / enclosed-hole fill helpers for Auto-Split core detection.
+ */
+function erodeBinMask(mask, w, h, rad) {
+  let cur = mask;
+  for (let step = 0; step < rad; step++) {
+    const nxt = new Uint8Array(w * h);
+    for (let y = 1; y < h - 1; y++) {
+      const row = y * w;
+      for (let x = 1; x < w - 1; x++) {
+        const i = row + x;
+        if (
+          cur[i] &&
+          cur[i - 1] && cur[i + 1] && cur[i - w] && cur[i + w] &&
+          cur[i - w - 1] && cur[i - w + 1] && cur[i + w - 1] && cur[i + w + 1]
+        ) {
+          nxt[i] = 1;
+        }
+      }
+    }
+    cur = nxt;
+  }
+  return cur;
+}
+
+function dilateBinMask(mask, w, h, rad) {
+  let cur = mask;
+  for (let step = 0; step < rad; step++) {
+    const nxt = new Uint8Array(w * h);
+    for (let y = 1; y < h - 1; y++) {
+      const row = y * w;
+      for (let x = 1; x < w - 1; x++) {
+        const i = row + x;
+        if (
+          cur[i] ||
+          cur[i - 1] || cur[i + 1] || cur[i - w] || cur[i + w] ||
+          cur[i - w - 1] || cur[i - w + 1] || cur[i + w - 1] || cur[i + w + 1]
+        ) {
+          nxt[i] = 1;
+        }
+      }
+    }
+    cur = nxt;
+  }
+  return cur;
+}
+
+function fillInteriorHolesBin(mask, w, h) {
+  const ext = new Uint8Array(w * h);
+  const q = new Int32Array(w * h);
+  let head = 0, tail = 0;
+  const push = (p) => {
+    if (!ext[p] && !mask[p]) {
+      ext[p] = 1;
+      q[tail++] = p;
+    }
+  };
+  for (let x = 0; x < w; x++) { push(x); push((h - 1) * w + x); }
+  for (let y = 1; y < h - 1; y++) { push(y * w); push(y * w + w - 1); }
+  while (head < tail) {
+    const p = q[head++];
+    const x = p % w;
+    const y = (p - x) / w;
+    if (x > 0) push(p - 1);
+    if (x + 1 < w) push(p + 1);
+    if (y > 0) push(p - w);
+    if (y + 1 < h) push(p + w);
+  }
+  const out = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) out[i] = ext[i] ? 0 : 1;
+  return out;
+}
+
+/**
+ * Smart Auto-Split for touching stickers (BOTH white-background sheets with touching 1px outlines
+ * AND transparent PNGs where 2 distinct stickers touch across a narrow pinch waist like Star + Cloud):
+ *  - Never splits single characters (Penguin, Cat, Sock Cards) because internal necks are wide relative
+ *    to sub-part radius or reconnected by morphological opening + interior fill.
+ *  - Carves a clean parting seam along the geodesic watershed ridge between distinct cores
+ *    so subsequent sub-pixel Marching Squares traces separate smooth closed loops for each sticker!
+ */
+function applySmartAutoSplitOnMaskAndField({
+  binMask,
+  field,
+  rgba,
+  sw,
+  sh,
+  pw,
+  ph,
+  pad,
+  hasTransparency,
+  minStickerAreaPx,
+}) {
+  const { labels: initLabels, comps: initComps } = labelBinaryMask(binMask, pw, ph);
+  if (initComps.length === 0) return { binMask, field, splitCount: 0 };
+
+  let globalCoreMask = null;
+  if (!hasTransparency) {
+    const strongInk = new Uint8Array(pw * ph);
+    for (let y = 0; y < sh; y++) {
+      const srcRow = y * sw;
+      const dstRow = (y + pad) * pw + pad;
+      for (let x = 0; x < sw; x++) {
+        const si = (srcRow + x) * 4;
+        const a = rgba[si + 3];
+        if (a < 64) continue;
+        const r = rgba[si], g = rgba[si + 1], b = rgba[si + 2];
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        const sat = Math.max(r, g, b) - Math.min(r, g, b);
+        if (lum <= 212 || sat >= 30) {
+          strongInk[dstRow + x] = 1;
+        }
+      }
+    }
+    const rErode = Math.max(2, Math.min(3, Math.round(Math.min(sw, sh) / 360)));
+    globalCoreMask = fillInteriorHolesBin(
+      dilateBinMask(erodeBinMask(strongInk, pw, ph, rErode), pw, ph, rErode + 1),
+      pw,
+      ph
+    );
+  }
+
+  const globalCoreLabeled = globalCoreMask ? labelBinaryMask(globalCoreMask, pw, ph) : null;
+  let splitCount = 0;
+
+  for (const comp of initComps) {
+    if (comp.area < Math.max(120, minStickerAreaPx * 1.8)) continue;
+
+    const cw = comp.maxX - comp.minX + 1;
+    const ch = comp.maxY - comp.minY + 1;
+    let seedGrid = null;
+    let numSeeds = 0;
+
+    if (!hasTransparency && globalCoreLabeled) {
+      const coreHits = new Map();
+      for (let y = comp.minY; y <= comp.maxY; y++) {
+        const row = y * pw;
+        for (let x = comp.minX; x <= comp.maxX; x++) {
+          const idx = row + x;
+          if (initLabels[idx] !== comp.label) continue;
+          const cl = globalCoreLabeled.labels[idx];
+          if (cl > 0) coreHits.set(cl, (coreHits.get(cl) || 0) + 1);
+        }
+      }
+      const sortedCores = Array.from(coreHits.entries()).sort((a, b) => b[1] - a[1]);
+      if (sortedCores.length >= 2) {
+        const refArea = sortedCores[Math.min(2, sortedCores.length - 1)][1];
+        const minMajorCore = Math.max(minStickerAreaPx * 1.2, Math.round(refArea * 0.14));
+        const majorCoreIds = sortedCores.filter((e) => e[1] >= minMajorCore).map((e) => e[0]);
+        if (majorCoreIds.length >= 2) {
+          numSeeds = majorCoreIds.length;
+          seedGrid = new Int32Array(cw * ch);
+          const idMap = new Map();
+          majorCoreIds.forEach((cid, i) => idMap.set(cid, i + 1));
+          for (let y = comp.minY; y <= comp.maxY; y++) {
+            const row = y * pw;
+            const lRow = (y - comp.minY) * cw;
+            for (let x = comp.minX; x <= comp.maxX; x++) {
+              const idx = row + x;
+              if (initLabels[idx] !== comp.label) continue;
+              const sid = idMap.get(globalCoreLabeled.labels[idx]);
+              if (sid) seedGrid[lRow + (x - comp.minX)] = sid;
+            }
+          }
+        }
+      }
+    } else if (hasTransparency) {
+      const lw = cw + 2;
+      const lh = ch + 2;
+      const loc = new Uint8Array(lw * lh);
+      for (let y = comp.minY; y <= comp.maxY; y++) {
+        const row = y * pw;
+        const lRow = (y - comp.minY + 1) * lw;
+        for (let x = comp.minX; x <= comp.maxX; x++) {
+          if (initLabels[row + x] === comp.label) loc[lRow + (x - comp.minX + 1)] = 1;
+        }
+      }
+      const solidLoc = fillInteriorHolesBin(loc, lw, lh);
+      const INF_D = 30000;
+      const dt = new Int32Array(lw * lh);
+      let maxDt = 0;
+      for (let p = 0; p < lw * lh; p++) dt[p] = solidLoc[p] ? INF_D : 0;
+      for (let y = 1; y < lh - 1; y++) {
+        const r = y * lw;
+        for (let x = 1; x < lw - 1; x++) {
+          const p = r + x;
+          if (!dt[p]) continue;
+          let v = dt[p];
+          if (dt[p - 1] + 3 < v) v = dt[p - 1] + 3;
+          if (dt[p - lw] + 3 < v) v = dt[p - lw] + 3;
+          if (dt[p - lw - 1] + 4 < v) v = dt[p - lw - 1] + 4;
+          if (dt[p - lw + 1] + 4 < v) v = dt[p - lw + 1] + 4;
+          dt[p] = v;
+        }
+      }
+      for (let y = lh - 2; y >= 1; y--) {
+        const r = y * lw;
+        for (let x = lw - 2; x >= 1; x--) {
+          const p = r + x;
+          if (!dt[p]) continue;
+          let v = dt[p];
+          if (dt[p + 1] + 3 < v) v = dt[p + 1] + 3;
+          if (dt[p + lw] + 3 < v) v = dt[p + lw] + 3;
+          if (dt[p + lw + 1] + 4 < v) v = dt[p + lw + 1] + 4;
+          if (dt[p + lw - 1] + 4 < v) v = dt[p + lw - 1] + 4;
+          dt[p] = v;
+          if (v > maxDt) maxDt = v;
+        }
+      }
+      const pinchThresh = Math.max(12, Math.round(maxDt * 0.36));
+      if (maxDt >= 36) {
+        const eroded = new Uint8Array(lw * lh);
+        for (let p = 0; p < lw * lh; p++) {
+          if (dt[p] > pinchThresh) eroded[p] = 1;
+        }
+        const { labels: eLabels, comps: eComps } = labelBinaryMask(eroded, lw, lh);
+        const sortedE = eComps.sort((a, b) => b.area - a.area);
+        if (sortedE.length >= 2) {
+          const bigArea = sortedE[0].area;
+          const validIslands = sortedE.filter((ic) => {
+            if (ic.area < Math.max(36, bigArea * 0.22)) return false;
+            let localPeak = 0;
+            for (let y = ic.minY; y <= ic.maxY; y++) {
+              const r = y * lw;
+              for (let x = ic.minX; x <= ic.maxX; x++) {
+                if (eLabels[r + x] === ic.label && dt[r + x] > localPeak) localPeak = dt[r + x];
+              }
+            }
+            return localPeak >= pinchThresh * 1.85;
+          });
+          if (validIslands.length >= 2) {
+            numSeeds = validIslands.length;
+            seedGrid = new Int32Array(cw * ch);
+            const idMap = new Map();
+            validIslands.forEach((ic, idx) => idMap.set(ic.label, idx + 1));
+            for (let y = 0; y < ch; y++) {
+              const eRow = (y + 1) * lw + 1;
+              const sRow = y * cw;
+              for (let x = 0; x < cw; x++) {
+                const sid = idMap.get(eLabels[eRow + x]);
+                if (sid && loc[eRow + x]) seedGrid[sRow + x] = sid;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (numSeeds >= 2 && seedGrid) {
+      const owner = new Int32Array(cw * ch);
+      const q = new Int32Array(cw * ch);
+      let head = 0, tail = 0;
+      for (let y = 0; y < ch; y++) {
+        const lRow = y * cw;
+        for (let x = 0; x < cw; x++) {
+          const sid = seedGrid[lRow + x];
+          if (sid > 0) {
+            owner[lRow + x] = sid;
+            q[tail++] = lRow + x;
+          }
+        }
+      }
+      while (head < tail) {
+        const p = q[head++];
+        const lx = p % cw;
+        const ly = (p - lx) / cw;
+        const sid = owner[p];
+        const tryClaim = (nx, ny) => {
+          if (nx < 0 || ny < 0 || nx >= cw || ny >= ch) return;
+          const np = ny * cw + nx;
+          if (owner[np] !== 0) return;
+          const gIdx = (comp.minY + ny) * pw + (comp.minX + nx);
+          if (initLabels[gIdx] !== comp.label) return;
+          owner[np] = sid;
+          q[tail++] = np;
+        };
+        tryClaim(lx - 1, ly);
+        tryClaim(lx + 1, ly);
+        tryClaim(lx, ly - 1);
+        tryClaim(lx, ly + 1);
+      }
+
+      const seamPixels = [];
+      for (let y = 0; y < ch; y++) {
+        const lRow = y * cw;
+        for (let x = 0; x < cw; x++) {
+          const p = lRow + x;
+          const o = owner[p];
+          if (o <= 0) continue;
+          let touchesOther = false;
+          for (let dy = -1; dy <= 1 && !touchesOther; dy++) {
+            const ny = y + dy;
+            if (ny < 0 || ny >= ch) continue;
+            for (let dx = -1; dx <= 1; dx++) {
+              const nx = x + dx;
+              if (nx < 0 || nx >= cw) continue;
+              const no = owner[ny * cw + nx];
+              if (no > 0 && no !== o) {
+                touchesOther = true;
+                break;
+              }
+            }
+          }
+          if (touchesOther) {
+            seamPixels.push((comp.minY + y) * pw + (comp.minX + x));
+          }
+        }
+      }
+      if (seamPixels.length > 0) {
+        splitCount += numSeeds - 1;
+        for (const gp of seamPixels) {
+          binMask[gp] = 0;
+          field[gp] = 0;
+        }
+      }
+    }
+  }
+
+  return { binMask, field, splitCount };
 }
 
 /**
@@ -568,11 +923,15 @@ export function extractSmoothPngAlphaContours(
     detailMode = 'standard',
     smoothLevel = 1,
     perStickerOverrides = {},
-    maxDim = 2400,
+    maxDim = null,
     clampNeighborBleeds = true,
+    autoSplitTouching = false,
   } = {}
 ) {
-  const rgbaObj = readCanvasRgba(srcCanvas, maxDim);
+  const effectiveMaxDim = Number(maxDim) > 0 ? Number(maxDim) : detailMode === 'high' ? 6144 : 4096;
+  const origW = srcCanvas?.width | 0;
+  const origH = srcCanvas?.height | 0;
+  const rgbaObj = readCanvasRgba(srcCanvas, effectiveMaxDim);
   if (!rgbaObj || !(pageWmm > 0) || !(pageHmm > 0)) {
     const empty = [];
     empty.bleedContoursMm = [];
@@ -598,9 +957,28 @@ export function extractSmoothPngAlphaContours(
     if (field[p] >= iso) binMask[p] = 1;
   }
 
-  const { labels, comps } = labelBinaryMask(binMask, pw, ph);
   const pxAreaMm2 = (pageWmm / sw) * (pageHmm / sh);
   const minOuterAreaMm2 = Math.max(1.0, Number(minAreaMm2) || 8.0);
+  const minStickerAreaPx = Math.max(30, Math.round(minOuterAreaMm2 / Math.max(1e-6, pxAreaMm2)));
+
+  let autoSplitCount = 0;
+  if (autoSplitTouching || !fieldRes.hasTransparency) {
+    const splitRes = applySmartAutoSplitOnMaskAndField({
+      binMask,
+      field,
+      rgba: data,
+      sw,
+      sh,
+      pw,
+      ph,
+      pad,
+      hasTransparency: fieldRes.hasTransparency,
+      minStickerAreaPx,
+    });
+    autoSplitCount = splitRes.splitCount;
+  }
+
+  const { labels, comps } = labelBinaryMask(binMask, pw, ph);
   const minSatelliteAreaMm2 = Math.max(0.5, minOuterAreaMm2 * 0.12);
 
   // Filter out microscopic alpha dust while keeping real stickers and potential nearby satellites
@@ -629,8 +1007,20 @@ export function extractSmoothPngAlphaContours(
   if (effMergeGapMm > 0.05 && candidates.length > 1) {
     for (let i = 0; i < candidates.length; i++) {
       const a = candidates[i];
+      const aAreaMm2 = a.area * pxAreaMm2;
       for (let j = i + 1; j < candidates.length; j++) {
         const b = candidates[j];
+        const bAreaMm2 = b.area * pxAreaMm2;
+        const smallerMm2 = Math.min(aAreaMm2, bAreaMm2);
+        const largerMm2 = Math.max(aAreaMm2, bAreaMm2);
+        // Never fuse two independent full-sized stickers via AABB proximity when Auto-Split is active;
+        // only attach small satellite ornaments (hearts, sparkles, accents) to their parent sticker!
+        if (
+          (autoSplitTouching || autoSplitCount > 0) &&
+          smallerMm2 >= Math.max(minOuterAreaMm2 * 1.35, largerMm2 * 0.10)
+        ) {
+          continue;
+        }
         const dxPx = Math.max(0, a.minX - b.maxX, b.minX - a.maxX);
         const dyPx = Math.max(0, a.minY - b.maxY, b.minY - a.maxY);
         const gapMm = Math.hypot(dxPx * mmPerPxX, dyPx * mmPerPxY);
@@ -650,15 +1040,27 @@ export function extractSmoothPngAlphaContours(
   }
 
   const stickerGroups = [];
+  const droppedOrphanDecorations = [];
   for (const grp of groupMap.values()) {
     const totalAreaMm2 = grp.reduce((acc, c) => acc + c.area * pxAreaMm2, 0);
-    if (totalAreaMm2 < minOuterAreaMm2) continue;
     let minX = pw, maxX = 0, minY = ph, maxY = 0;
     for (const c of grp) {
       if (c.minX < minX) minX = c.minX;
       if (c.maxX > maxX) maxX = c.maxX;
       if (c.minY < minY) minY = c.minY;
       if (c.maxY > maxY) maxY = c.maxY;
+    }
+    if (totalAreaMm2 < minOuterAreaMm2) {
+      if (totalAreaMm2 >= Math.max(1.2, minOuterAreaMm2 * 0.2)) {
+        droppedOrphanDecorations.push({
+          areaMm2: Math.round(totalAreaMm2 * 100) / 100,
+          centerMm: [
+            Math.round((((minX + maxX) * 0.5 - pad) * mmPerPxX) * 100) / 100,
+            Math.round((((minY + maxY) * 0.5 - pad) * mmPerPxY) * 100) / 100,
+          ],
+        });
+      }
+      continue;
     }
     stickerGroups.push({ comps: grp, totalAreaMm2, minX, maxX, minY, maxY });
   }
@@ -686,6 +1088,7 @@ export function extractSmoothPngAlphaContours(
   const effBleedMm = Math.max(0, Number(bleedOffsetMm) || 0);
 
   const cutContours = [];
+  const rawBaseContours = [];
 
   for (let gIdx = 0; gIdx < stickerGroups.length; gIdx++) {
     const grp = stickerGroups[gIdx];
@@ -740,6 +1143,7 @@ export function extractSmoothPngAlphaContours(
 
     // Combine multi-part satellite groups smoothly via Clipper2 morphological bridge, or single exact Clipper2 offset
     let cutPoly = null;
+    let rawBasePoly = outerLoops[0];
     if (outerLoops.length === 1) {
       cutPoly = clipper2OffsetContourMm(outerLoops[0], localOffsetMm, {
         joinType: 'round',
@@ -755,6 +1159,7 @@ export function extractSmoothPngAlphaContours(
         cornerAngleDeg,
       });
       if (bridged.length >= 1) {
+        rawBasePoly = bridged[0];
         cutPoly =
           Math.abs(localOffsetMm) > 1e-4
             ? clipper2OffsetContourMm(bridged[0], localOffsetMm, {
@@ -796,21 +1201,32 @@ export function extractSmoothPngAlphaContours(
     cutPoly.compIdx = cutContours.length;
     cutPoly.provenance = 'PNG_ALPHA_CLIPPER2';
     cutPoly.closed = true;
+    rawBaseContours.push(rawBasePoly);
     cutContours.push(cutPoly);
   }
+
+  // Prevent neighbor CutContours from crossing or invading neighbor artwork when offsetMm > 0 on crowded/touching sheets
+  const resolvedCutContours =
+    cutContours.length > 1
+      ? clipper2ResolveNeighborCutOverlapsMm(rawBaseContours, cutContours, {
+          minClearanceMm: 0.06,
+          maxBezierErrorMm: maxBezierErr,
+          cornerAngleDeg,
+        })
+      : cutContours;
 
   // Exact Clipper2 BLEED contours + neighbor CUT clamping (ZERO 16M pixel budget ceiling!)
   let bleedContours = [];
   if (effBleedMm > 0.05) {
-    bleedContours = cutContours.map((c) =>
+    bleedContours = resolvedCutContours.map((c) =>
       clipper2GenerateBleedFromCutMm(c, effBleedMm, {
         arcToleranceMm: 0.008,
         maxBezierErrorMm: maxBezierErr,
         cornerAngleDeg,
       })
     );
-    if (clampNeighborBleeds && cutContours.length > 1) {
-      bleedContours = clipper2ClampBleedsAgainstNeighborCutsMm(cutContours, bleedContours, {
+    if (clampNeighborBleeds && resolvedCutContours.length > 1) {
+      bleedContours = clipper2ClampBleedsAgainstNeighborCutsMm(resolvedCutContours, bleedContours, {
         minClearanceMm: 0.14,
         maxBezierErrorMm: maxBezierErr,
       });
@@ -818,23 +1234,71 @@ export function extractSmoothPngAlphaContours(
   }
 
   const validation = validateContoursGeometry(
-    cutContours,
+    resolvedCutContours,
     bleedContours.filter(Boolean),
     pageWmm,
     pageHmm,
     { targetBleedMm: effBleedMm > 0.05 ? effBleedMm : null }
   );
 
-  const out = [...cutContours];
+  // Detect uncertain / ambiguous objects requiring manual human confirmation (never silently assume 100% certainty)
+  const manualReviewFlags = [];
+  if (autoSplitCount > 0) {
+    manualReviewFlags.push({
+      code: 'AUTO_SPLIT_TOUCHING_SEAM',
+      severity: 'review',
+      message: `Đã tự động tách ${autoSplitCount} vùng tem bị dính/chạm nhau — cần kiểm tra xác nhận đường cắt tại khe tách.`,
+    });
+  }
+  for (let i = 0; i < stickerGroups.length; i++) {
+    const ga = stickerGroups[i];
+    for (let j = i + 1; j < stickerGroups.length; j++) {
+      const gb = stickerGroups[j];
+      const dxMm = Math.max(0, ga.minX - gb.maxX, gb.minX - ga.maxX) * mmPerPxX;
+      const dyMm = Math.max(0, ga.minY - gb.maxY, gb.minY - ga.maxY) * mmPerPxY;
+      const gapMm = Math.hypot(dxMm, dyMm);
+      const smaller = Math.min(ga.totalAreaMm2, gb.totalAreaMm2);
+      const larger = Math.max(ga.totalAreaMm2, gb.totalAreaMm2);
+      if (gapMm > effMergeGapMm && gapMm <= Math.max(1.5, effMergeGapMm * 2.2) && smaller <= larger * 0.28) {
+        const sA = String(i + 1).padStart(2, '0');
+        const sB = String(j + 1).padStart(2, '0');
+        manualReviewFlags.push({
+          code: 'AMBIGUOUS_UNGROUPED_SATELLITE',
+          severity: 'review',
+          stickerIndices: [i + 1, j + 1],
+          gapMm: Math.round(gapMm * 100) / 100,
+          message: `Sticker ${sA} & Sticker ${sB}: Hai vùng artwork cách nhau ${gapMm.toFixed(2)} mm bị tách thành hai đối tượng nhưng chưa được grouping — cần kiểm tra thủ công.`,
+        });
+      }
+    }
+  }
+  for (const drop of droppedOrphanDecorations) {
+    manualReviewFlags.push({
+      code: 'DROPPED_SMALL_ISLAND_CHECK',
+      severity: 'review',
+      areaMm2: drop.areaMm2,
+      centerMm: drop.centerMm,
+      message: `Chi tiết nhỏ rời (${drop.areaMm2} mm² tại x=${drop.centerMm[0]} mm, y=${drop.centerMm[1]} mm) nhỏ hơn ngưỡng tem độc lập (${minOuterAreaMm2} mm²) và nằm xa tem chính — cần kiểm tra thủ công.`,
+    });
+  }
+
+  const out = [...resolvedCutContours];
   out.bleedContoursMm = bleedContours;
   out.validation = validation;
   out.provenance = 'PNG_ALPHA_CLIPPER2';
   out.alphaEngineDiagnostics = {
     version: PNG_ALPHA_ENGINE_VERSION,
-    nativeSizePx: { w: sw, h: sh },
+    nativeSizePx: { w: origW || sw, h: origH || sh },
+    tracedSizePx: { w: sw, h: sh },
+    downscaleFactor: origW > 0 ? Math.round((sw / origW) * 10000) / 10000 : 1,
     hasTransparency: fieldRes.hasTransparency,
-    extractedCount: cutContours.length,
-    totalHoles: cutContours.reduce((acc, c) => acc + (c.holesMm?.length || 0), 0),
+    candidateRegionCount: candidates.length,
+    extractedCount: resolvedCutContours.length,
+    autoSplitCount,
+    droppedOrphanDecorations,
+    needsManualReview: manualReviewFlags.length > 0,
+    manualReviewFlags,
+    totalHoles: resolvedCutContours.reduce((acc, c) => acc + (c.holesMm?.length || 0), 0),
   };
   return out;
 }

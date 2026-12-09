@@ -33,7 +33,13 @@ import {
   unionOverlappingVectorRootsWithClipper2,
 } from '../resources/js/engine/vectorFirstPipeline.js';
 import { validateContoursGeometry } from '../resources/js/engine/bleedContourEngine.js';
-import { analyzeStickerRimColors, computeNearestSeedBleedRgba } from '../resources/js/engine/contourBleedFill.js';
+import {
+  analyzeStickerRimColors,
+  computeNearestSeedBleedRgba,
+  sampleStickerDominantArtColor,
+  buildPaperTransparentCanvas,
+  buildTransparentBleedExportCanvas,
+} from '../resources/js/engine/contourBleedFill.js';
 
 const ROOT = process.cwd();
 const REAL_OUTLINE_BGRA =
@@ -803,4 +809,298 @@ test('C2-07: Flagship PNG Alpha Pro engine (sub-pixel Marching Squares + Taubin 
   const zRim = analyzeStickerRimColors(zSurf, zOut[0], 40, 40, '#ffffff');
   assert.equal(zRim.isWhiteBorder, true, '1px black-outlined white-border PNG must classify as pure white bleed (0 zebra stripes)');
   assert.equal(zRim.medianColor, '#ffffff');
+});
+
+test('C2-08: Per-sticker dominant background/bleed color sampler returns distinct hex per sticker ignoring white moats', () => {
+  const W = 200, H = 100;
+  const rgba = new Uint8ClampedArray(W * H * 4);
+  rgba.fill(255); // white paper moat around stickers
+  // Sticker #1 (left): red heart/bag inside white moat
+  for (let y = 20; y < 80; y++) {
+    for (let x = 20; x < 80; x++) {
+      const i = (y * W + x) * 4;
+      rgba[i] = 220; rgba[i + 1] = 35; rgba[i + 2] = 45; rgba[i + 3] = 255;
+    }
+  }
+  // Sticker #2 (right): deep space blue inside white moat
+  for (let y = 20; y < 80; y++) {
+    for (let x = 120; x < 180; x++) {
+      const i = (y * W + x) * 4;
+      rgba[i] = 15; rgba[i + 1] = 55; rgba[i + 2] = 165; rgba[i + 3] = 255;
+    }
+  }
+  const surf = makeMockCanvas(W, H, rgba);
+  const c1 = makeRectContour(5, 5, 40, 40, 0);   // covers 10..90px (includes white moat!)
+  const c2 = makeRectContour(55, 5, 40, 40, 1);  // covers 110..190px (includes white moat!)
+  const hex1 = sampleStickerDominantArtColor(surf, c1, 100, 50, '#ffffff');
+  const hex2 = sampleStickerDominantArtColor(surf, c2, 100, 50, '#ffffff');
+  assert.match(hex1, /^#[0-9a-f]{6}$/i);
+  assert.match(hex2, /^#[0-9a-f]{6}$/i);
+  assert.notEqual(hex1, '#ffffff');
+  assert.notEqual(hex2, '#ffffff');
+  assert.notEqual(hex1, hex2, 'Each sticker must sample its own distinct dominant artwork color');
+  // Red sticker R >> B; Blue sticker B >> R
+  const r1 = parseInt(hex1.slice(1, 3), 16), b1 = parseInt(hex1.slice(5, 7), 16);
+  const r2 = parseInt(hex2.slice(1, 3), 16), b2 = parseInt(hex2.slice(5, 7), 16);
+  assert.ok(r1 > 180 && b1 < 80, `Expected red-dominant hex for Sticker #1, got ${hex1}`);
+  assert.ok(b2 > 120 && r2 < 60, `Expected blue-dominant hex for Sticker #2, got ${hex2}`);
+});
+
+test('C2-09: Unified PNG Auto-Split (touching alpha & white-bg sheets) + 3-Layer Lineart Bleed & Transparent PNG Export', () => {
+  // 1. Touching Star + Cloud transparent PNG connected by a 6px alpha bridge splits cleanly into 2 stickers
+  const tw = 360, th = 200;
+  const tRgba = new Uint8ClampedArray(tw * th * 4);
+  for (let y = 0; y < th; y++) {
+    for (let x = 0; x < tw; x++) {
+      const d1 = Math.hypot(x - 105, y - 100);
+      const d2 = Math.hypot(x - 255, y - 100);
+      const inBridge = x >= 155 && x <= 205 && Math.abs(y - 100) <= 3;
+      if (d1 <= 62 || d2 <= 62 || inBridge) {
+        const i = (y * tw + x) * 4;
+        tRgba[i] = d1 <= d2 ? 250 : 225;
+        tRgba[i + 1] = d1 <= d2 ? 204 : 242;
+        tRgba[i + 2] = d1 <= d2 ? 21 : 254;
+        tRgba[i + 3] = 255;
+      }
+    }
+  }
+  const touchSurf = makeMockCanvas(tw, th, tRgba);
+  const tWmm = (tw / 300) * 25.4;
+  const tHmm = (th / 300) * 25.4;
+  const unsplit = extractSmoothPngAlphaContours(touchSurf, tWmm, tHmm, {
+    offsetMm: 0,
+    bleedOffsetMm: 1.5,
+    autoSplitTouching: false,
+  });
+  assert.equal(unsplit.length, 1);
+
+  const autoSplit = extractSmoothPngAlphaContours(touchSurf, tWmm, tHmm, {
+    offsetMm: 0,
+    bleedOffsetMm: 1.5,
+    autoSplitTouching: true,
+    clampNeighborBleeds: false,
+  });
+  assert.equal(autoSplit.length, 2, 'Touching 2-sticker PNG must split into exact 2 independent stickers');
+  assert.equal(autoSplit.validation?.errors?.length || 0, 0);
+
+  // 2. Real 7-sticker white-bg black-outlined sheet & real 9-sticker transparent PNG (when scratch BGRAs present)
+  if (fs.existsSync(REAL_OUTLINE_BGRA)) {
+    const raw7 = fs.readFileSync(REAL_OUTLINE_BGRA);
+    const rgba7 = new Uint8ClampedArray(724 * 1024 * 4);
+    for (let i = 0; i < 724 * 1024 * 4; i += 4) {
+      rgba7[i] = raw7[i + 2];
+      rgba7[i + 1] = raw7[i + 1];
+      rgba7[i + 2] = raw7[i];
+      rgba7[i + 3] = raw7[i + 3];
+    }
+    const surf7 = makeMockCanvas(724, 1024, rgba7);
+    const out7 = extractSmoothPngAlphaContours(surf7, (724 / 300) * 25.4, (1024 / 300) * 25.4, {
+      offsetMm: 0.5,
+      bleedOffsetMm: 1.5,
+      autoSplitTouching: true,
+      clampNeighborBleeds: false,
+    });
+    assert.equal(out7.length, 7, 'White-bg 7-sticker touching sheet must auto-split into exact 7 stickers');
+    assert.equal(out7.validation?.errors?.length || 0, 0, 'Neighbor CUT overlap resolver must ensure 0 collisions');
+  }
+
+  if (fs.existsSync(REAL_STRIPPED_PNG_BGRA)) {
+    const raw9 = fs.readFileSync(REAL_STRIPPED_PNG_BGRA);
+    const rgba9 = new Uint8ClampedArray(905 * 1024 * 4);
+    for (let i = 0; i < 905 * 1024 * 4; i += 4) {
+      rgba9[i] = raw9[i + 2];
+      rgba9[i + 1] = raw9[i + 1];
+      rgba9[i + 2] = raw9[i];
+      rgba9[i + 3] = raw9[i + 3];
+    }
+    const surf9 = makeMockCanvas(905, 1024, rgba9);
+    const out9 = extractSmoothPngAlphaContours(surf9, (905 / 300) * 25.4, (1024 / 300) * 25.4, {
+      offsetMm: 0,
+      bleedOffsetMm: 1.75,
+      autoSplitTouching: true,
+      clampNeighborBleeds: false,
+    });
+    assert.equal(out9.length, 9, '9-sticker transparent PNG must keep exact 9 stickers with 0 false splits');
+    assert.equal(out9.reduce((s, c) => s + (c.holesMm?.length || 0), 0), 1);
+  }
+
+  // 3. 3-Layer Production Bleed: White-halo defringe + 3px Black Lineart Penetration + Transparent Bleed PNG Export
+  const prevDoc = globalThis.document;
+  const makeFullRasterCanvas = (w, h, initRgba) => {
+    const buf = initRgba ? new Uint8ClampedArray(initRgba) : new Uint8ClampedArray(w * h * 4);
+    let curPath = [];
+    let clipRings = null;
+    const stack = [];
+    const pointInRing = (px, py, ring) => {
+      let inside = false;
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const xi = ring[i][0], yi = ring[i][1];
+        const xj = ring[j][0], yj = ring[j][1];
+        if (((yi > py) !== (yj > py)) && (px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-12) + xi)) inside = !inside;
+      }
+      return inside;
+    };
+    const ctx = {
+      fillStyle: '#000000',
+      strokeStyle: '#000000',
+      lineWidth: 1,
+      lineJoin: 'round',
+      lineCap: 'round',
+      save() { stack.push({ clipRings: clipRings ? clipRings.map((r) => r.slice()) : null }); },
+      restore() { const s = stack.pop(); if (s) clipRings = s.clipRings; },
+      clearRect(x, y, cw, ch) {
+        for (let py = Math.max(0, y | 0); py < Math.min(h, Math.ceil(y + ch)); py++) {
+          for (let px = Math.max(0, x | 0); px < Math.min(w, Math.ceil(x + cw)); px++) {
+            const i = (py * w + px) * 4;
+            buf[i] = 0; buf[i + 1] = 0; buf[i + 2] = 0; buf[i + 3] = 0;
+          }
+        }
+      },
+      beginPath() { curPath = []; },
+      moveTo(x, y) { curPath.push([[x, y]]); },
+      lineTo(x, y) { if (!curPath.length) curPath.push([[x, y]]); else curPath[curPath.length - 1].push([x, y]); },
+      bezierCurveTo(c1x, c1y, c2x, c2y, x, y) {
+        if (!curPath.length) { curPath.push([[x, y]]); return; }
+        const ring = curPath[curPath.length - 1];
+        const prev = ring[ring.length - 1];
+        for (let s = 1; s <= 5; s++) {
+          const t = s / 5, mt = 1 - t;
+          ring.push([
+            mt ** 3 * prev[0] + 3 * mt ** 2 * t * c1x + 3 * mt * t ** 2 * c2x + t ** 3 * x,
+            mt ** 3 * prev[1] + 3 * mt ** 2 * t * c1y + 3 * mt * t ** 2 * c2y + t ** 3 * y,
+          ]);
+        }
+      },
+      closePath() {},
+      clip() { clipRings = curPath.map((r) => r.slice()); },
+      fill() {},
+      stroke() {},
+      createImageData(iw, ih) { return { width: iw, height: ih, data: new Uint8ClampedArray(iw * ih * 4) }; },
+      getImageData(sx, sy, sw, sh) {
+        const out = new Uint8ClampedArray(sw * sh * 4);
+        for (let py = 0; py < sh; py++) {
+          const yy = sy + py;
+          if (yy < 0 || yy >= h) continue;
+          for (let px = 0; px < sw; px++) {
+            const xx = sx + px;
+            if (xx < 0 || xx >= w) continue;
+            const si = (yy * w + xx) * 4, di = (py * sw + px) * 4;
+            out[di] = buf[si]; out[di + 1] = buf[si + 1]; out[di + 2] = buf[si + 2]; out[di + 3] = buf[si + 3];
+          }
+        }
+        return { width: sw, height: sh, data: out };
+      },
+      putImageData(img, dx, dy) {
+        for (let py = 0; py < img.height; py++) {
+          const yy = dy + py;
+          if (yy < 0 || yy >= h) continue;
+          for (let px = 0; px < img.width; px++) {
+            const xx = dx + px;
+            if (xx < 0 || xx >= w) continue;
+            const si = (py * img.width + px) * 4, di = (yy * w + xx) * 4;
+            buf[di] = img.data[si]; buf[di + 1] = img.data[si + 1]; buf[di + 2] = img.data[si + 2]; buf[di + 3] = img.data[si + 3];
+          }
+        }
+      },
+      drawImage(srcC, ...args) {
+        let sx = 0, sy = 0, sw = srcC.width, sh = srcC.height, dx = 0, dy = 0, dw = srcC.width, dh = srcC.height;
+        if (args.length === 2) [dx, dy] = args;
+        else if (args.length === 4) [dx, dy, dw, dh] = args;
+        else if (args.length === 8) [sx, sy, sw, sh, dx, dy, dw, dh] = args;
+        const sBuf = srcC._buf;
+        for (let py = Math.max(0, Math.floor(dy)); py < Math.min(h, Math.ceil(dy + dh)); py++) {
+          for (let px = Math.max(0, Math.floor(dx)); px < Math.min(w, Math.ceil(dx + dw)); px++) {
+            if (clipRings) {
+              let inClip = false;
+              for (const r of clipRings) if (pointInRing(px + 0.5, py + 0.5, r)) inClip = !inClip;
+              if (!inClip) continue;
+            }
+            const su = Math.min(srcC.width - 1, Math.max(0, Math.floor(((px + 0.5 - dx) / Math.max(1e-6, dw)) * sw + sx)));
+            const sv = Math.min(srcC.height - 1, Math.max(0, Math.floor(((py + 0.5 - dy) / Math.max(1e-6, dh)) * sh + sy)));
+            const si = (sv * srcC.width + su) * 4;
+            const sa = sBuf[si + 3] / 255;
+            if (sa <= 0) continue;
+            const di = (py * w + px) * 4;
+            const da = buf[di + 3] / 255;
+            const oa = sa + da * (1 - sa);
+            if (oa > 0) {
+              buf[di] = Math.round((sBuf[si] * sa + buf[di] * da * (1 - sa)) / oa);
+              buf[di + 1] = Math.round((sBuf[si + 1] * sa + buf[di + 1] * da * (1 - sa)) / oa);
+              buf[di + 2] = Math.round((sBuf[si + 2] * sa + buf[di + 2] * da * (1 - sa)) / oa);
+              buf[di + 3] = Math.round(oa * 255);
+            }
+          }
+        }
+      },
+    };
+    return { width: w, height: h, _buf: buf, getContext: () => ctx };
+  };
+
+  try {
+    globalThis.document = {
+      createElement(tag) {
+        if (tag !== 'canvas') return {};
+        let cw = 1, ch = 1;
+        const c = makeFullRasterCanvas(1, 1);
+        return new Proxy(c, {
+          set(target, prop, val) {
+            if (prop === 'width' || prop === 'height') {
+              if (prop === 'width') cw = val; else ch = val;
+              const nc = makeFullRasterCanvas(cw, ch);
+              target.width = cw; target.height = ch; target._buf = nc._buf; target.getContext = nc.getContext;
+              return true;
+            }
+            target[prop] = val;
+            return true;
+          },
+        });
+      },
+    };
+
+    const aw = 240, ah = 240, cx = 120, cy = 120;
+    const aRgba = new Uint8ClampedArray(aw * ah * 4);
+    for (let y = 0; y < ah; y++) {
+      for (let x = 0; x < aw; x++) {
+        const d = Math.hypot(x - cx, y - cy);
+        const i = (y * aw + x) * 4;
+        if (d <= 67) {
+          aRgba[i] = 43; aRgba[i + 1] = 108; aRgba[i + 2] = 176; aRgba[i + 3] = 255; // blue hood (#2b6cb0)
+        } else if (d <= 70) {
+          aRgba[i] = 24; aRgba[i + 1] = 24; aRgba[i + 2] = 27; aRgba[i + 3] = 255;   // 3px dark ink lineart
+        } else if (d <= 71.5) {
+          aRgba[i] = 225; aRgba[i + 1] = 225; aRgba[i + 2] = 230; aRgba[i + 3] = 110; // white-matted halo fringe
+        }
+      }
+    }
+    const animeCanvas = makeFullRasterCanvas(aw, ah, aRgba);
+    const defringed = buildPaperTransparentCanvas(animeCanvas);
+    const fi = (cy * aw + (cx + 71)) * 4;
+    assert.ok(defringed._buf[fi] < 80, `White-matted halo fringe must be decontaminated (<80), got R=${defringed._buf[fi]}`);
+
+    const aWmm = (aw / 300) * 25.4;
+    const aHmm = (ah / 300) * 25.4;
+    const aContours = extractSmoothPngAlphaContours(animeCanvas, aWmm, aHmm, {
+      offsetMm: 0,
+      bleedOffsetMm: 2.0,
+      autoSplitTouching: true,
+    });
+    const outPng = buildTransparentBleedExportCanvas(
+      animeCanvas,
+      defringed,
+      { w: aWmm, h: aHmm },
+      aContours,
+      { applyBleedFill: true, mode: 'auto', bleedOffsetMm: 2.0 }
+    );
+    assert.equal(outPng._buf[3], 0, 'Transparent PNG export exterior background must stay pure alpha=0');
+    const bx = Math.round(outPng.width / 2 + 80);
+    const by = Math.round(outPng.height / 2);
+    const bi = (by * outPng.width + bx) * 4;
+    assert.equal(outPng._buf[bi + 3], 255, 'Bleed zone at +10px must be opaque');
+    assert.ok(
+      outPng._buf[bi + 2] > 140 && outPng._buf[bi + 2] > outPng._buf[bi] + 60,
+      `Lineart penetration must extend blue hood fill into bleed (not black lineart), got RGB=[${outPng._buf[bi]},${outPng._buf[bi + 1]},${outPng._buf[bi + 2]}]`
+    );
+  } finally {
+    globalThis.document = prevDoc;
+  }
 });
