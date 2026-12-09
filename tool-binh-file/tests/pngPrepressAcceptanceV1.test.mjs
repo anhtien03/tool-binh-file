@@ -749,3 +749,95 @@ test('TC-23: All 17 SHA-256 LOCKED engine files untouched & zero Node-only impor
   assert.ok(!/\bBuffer\.(?:from|alloc|isBuffer|concat)\b|\bnew\s+Buffer\b/.test(codeOnly));
   assert.ok(!/from\s+['"](?:node:)?(?:fs|path|crypto|zlib)['"]/.test(codeOnly));
 });
+
+test('TC-24: White-fur cartoon characters (thin black outline + white face + dark eye patch + red mouth + white paw + floating stars) never split internally or create false chin holes', () => {
+  // 1. Always-on CI synthetic Panda/Cat/Corgi character on opaque white RGB background
+  const w = 420, h = 420;
+  const rgba = new Uint8ClampedArray(w * h * 4).fill(255);
+  const paintDisc = (cx, cy, r, col) => {
+    for (let y = Math.max(0, Math.floor(cy - r)); y <= Math.min(h - 1, Math.ceil(cy + r)); y++) {
+      for (let x = Math.max(0, Math.floor(cx - r)); x <= Math.min(w - 1, Math.ceil(cx + r)); x++) {
+        if (Math.hypot(x - cx, y - cy) <= r) {
+          const i = (y * w + x) * 4;
+          rgba[i] = col[0]; rgba[i + 1] = col[1]; rgba[i + 2] = col[2]; rgba[i + 3] = 255;
+        }
+      }
+    }
+  };
+  // Thick lower dark hoodie/body
+  paintDisc(210, 275, 95, [30, 35, 50]);
+  // Thin 2px black head outline filled with pure white fur (breaks open if eroded by 3px!)
+  paintDisc(210, 155, 86, [20, 20, 25]);
+  paintDisc(210, 155, 84, [255, 255, 255]);
+  // Dark ears
+  paintDisc(142, 92, 28, [25, 25, 30]);
+  paintDisc(278, 92, 28, [25, 25, 30]);
+  // Isolated dark left eye patch + right eye patch + red mouth inside white face
+  paintDisc(174, 148, 23, [25, 25, 30]);
+  paintDisc(246, 148, 23, [25, 25, 30]);
+  paintDisc(210, 188, 16, [225, 50, 70]);
+  // Raised white paw on left with thin 2px black outline + pink paw pad inside
+  paintDisc(105, 245, 38, [20, 20, 25]);
+  paintDisc(105, 245, 36, [255, 255, 255]);
+  paintDisc(105, 245, 16, [244, 114, 182]);
+  // Two floating tiny yellow sparkles ~1.1mm outside head
+  paintDisc(98, 128, 10, [250, 204, 21]);
+  paintDisc(322, 128, 10, [250, 204, 21]);
+
+  const surf = createRasterTestCanvas(w, h, rgba);
+  const wMm = pxToMm(w, 300), hMm = pxToMm(h, 300);
+  const out = extractSmoothPngAlphaContours(surf, wMm, hMm, {
+    offsetMm: 0.25, bleedOffsetMm: 1.5, autoSplitTouching: true, clampNeighborBleeds: false,
+  });
+  assert.equal(out.length, 1, `Expected 1 unified character contour, got ${out.length}`);
+  assert.equal((out[0].holesMm || []).length, 0, 'Must have 0 false diamond holes around mouth/eye patch');
+  const xs = out[0].map((p) => p[0]);
+  assert.ok(Math.min(...xs) <= pxToMm(72, 300), 'CutContour must wrap raised white left paw and left sparkle');
+  assert.ok(Math.max(...xs) >= pxToMm(328, 300), 'CutContour must wrap right sparkle');
+
+  // 2. Real-world high-res 1350x1910 borderless 7-sticker white-bg sheet (if fixture available)
+  if (fs.existsSync(REAL_OUTLINE_BGRA)) {
+    const raw7 = fs.readFileSync(REAL_OUTLINE_BGRA);
+    const W7 = 724, H7 = 1024;
+    const rgba7 = new Uint8ClampedArray(W7 * H7 * 4);
+    for (let i = 0; i < W7 * H7 * 4; i += 4) {
+      rgba7[i] = raw7[i + 2]; rgba7[i + 1] = raw7[i + 1]; rgba7[i + 2] = raw7[i]; rgba7[i + 3] = 255;
+    }
+    const base7 = extractSmoothPngAlphaContours(createRasterTestCanvas(W7, H7, rgba7), pxToMm(W7, 300), pxToMm(H7, 300), {
+      offsetMm: 0, autoSplitTouching: true,
+    });
+    const noLine = new Uint8ClampedArray(rgba7);
+    const w7Mm = pxToMm(W7, 300), h7Mm = pxToMm(H7, 300);
+    for (const poly of base7) {
+      for (const [mx, my] of poly) {
+        const cx = Math.round((mx / w7Mm) * W7), cy = Math.round((my / h7Mm) * H7);
+        for (let dy = -6; dy <= 6; dy++) {
+          for (let dx = -6; dx <= 6; dx++) {
+            if (dx * dx + dy * dy > 36) continue;
+            const x = cx + dx, y = cy + dy;
+            if (x < 0 || y < 0 || x >= W7 || y >= H7) continue;
+            const idx = (y * W7 + x) * 4;
+            if (Math.max(noLine[idx], noLine[idx + 1], noLine[idx + 2]) - Math.min(noLine[idx], noLine[idx + 1], noLine[idx + 2]) < 35) {
+              noLine[idx] = 255; noLine[idx + 1] = 255; noLine[idx + 2] = 255;
+            }
+          }
+        }
+      }
+    }
+    const WH = 1350, HH = 1910;
+    const big = new Uint8ClampedArray(WH * HH * 4);
+    for (let y = 0; y < HH; y++) {
+      for (let x = 0; x < WH; x++) {
+        const sx = Math.min(W7 - 1, Math.floor((x * W7) / WH));
+        const sy = Math.min(H7 - 1, Math.floor((y * H7) / HH));
+        const s = (sy * W7 + sx) * 4, d = (y * WH + x) * 4;
+        big[d] = noLine[s]; big[d + 1] = noLine[s + 1]; big[d + 2] = noLine[s + 2]; big[d + 3] = 255;
+      }
+    }
+    const outHi = extractSmoothPngAlphaContours(createRasterTestCanvas(WH, HH, big), pxToMm(WH, 300), pxToMm(HH, 300), {
+      offsetMm: 0.25, bleedOffsetMm: 1.5, autoSplitTouching: true, clampNeighborBleeds: false,
+    });
+    assert.equal(outHi.length, 7, `Expected 7 intact stickers at 1350x1910, got ${outHi.length}`);
+    assert.equal(outHi.alphaEngineDiagnostics.totalHoles, 0, 'Expected 0 false interior holes across all 7 kawaii stickers');
+  }
+});

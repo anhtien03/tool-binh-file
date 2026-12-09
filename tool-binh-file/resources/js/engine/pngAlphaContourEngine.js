@@ -561,12 +561,153 @@ function applySmartAutoSplitOnMaskAndField({
       }
 
       const seamPixels = [];
+      // Iteratively merge sub-regions that are actually internal features / limbs of the same character
+      // (e.g., Cat's mouth inside white chin -> 0 exterior perimeter; Panda's eye patch -> nested bbox & high wrap;
+      //  Corgi's white paw -> wrapped limb without a narrow pinch waist) BEFORE carving any watershed seam!
+      let activeMerge = true;
+      while (activeMerge) {
+        activeMerge = false;
+        const stats = new Map();
+        for (let y = 0; y < ch; y++) {
+          const lRow = y * cw;
+          for (let x = 0; x < cw; x++) {
+            const p = lRow + x;
+            const o = owner[p];
+            if (o <= 0) continue;
+            let st = stats.get(o);
+            if (!st) {
+              st = {
+                id: o,
+                area: 0,
+                minX: x,
+                maxX: x,
+                minY: y,
+                maxY: y,
+                extPerim: 0,
+                totalSeam: 0,
+                seamByNeighbor: new Map(),
+                moatSeamByNeighbor: new Map(),
+              };
+              stats.set(o, st);
+            }
+            st.area++;
+            if (x < st.minX) st.minX = x;
+            if (x > st.maxX) st.maxX = x;
+            if (y < st.minY) st.minY = y;
+            if (y > st.maxY) st.maxY = y;
+
+            let touchesExt = false;
+            const touchedNeighbors = new Set();
+            for (let dy = -1; dy <= 1; dy++) {
+              const ny = y + dy;
+              for (let dx = -1; dx <= 1; dx++) {
+                if (dx === 0 && dy === 0) continue;
+                const nx = x + dx;
+                if (nx < 0 || ny < 0 || nx >= cw || ny >= ch) {
+                  touchesExt = true;
+                  continue;
+                }
+                const gIdx = (comp.minY + ny) * pw + (comp.minX + nx);
+                if (initLabels[gIdx] !== comp.label) {
+                  touchesExt = true;
+                } else {
+                  const no = owner[ny * cw + nx];
+                  if (no > 0 && no !== o) touchedNeighbors.add(no);
+                }
+              }
+            }
+            if (touchesExt) st.extPerim++;
+            if (touchedNeighbors.size > 0) {
+              st.totalSeam++;
+              let isWhiteMoatPx = false;
+              if (!hasTransparency) {
+                const sx = comp.minX + x - pad;
+                const sy = comp.minY + y - pad;
+                if (sx >= 0 && sy >= 0 && sx < sw && sy < sh) {
+                  const ri = (sy * sw + sx) * 4;
+                  const r = rgba[ri], g = rgba[ri + 1], b = rgba[ri + 2];
+                  const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+                  const sat = Math.max(r, g, b) - Math.min(r, g, b);
+                  if (lum >= 220 && sat <= 26) isWhiteMoatPx = true;
+                }
+              }
+              for (const no of touchedNeighbors) {
+                st.seamByNeighbor.set(no, (st.seamByNeighbor.get(no) || 0) + 1);
+                if (isWhiteMoatPx) {
+                  st.moatSeamByNeighbor.set(no, (st.moatSeamByNeighbor.get(no) || 0) + 1);
+                }
+              }
+            }
+          }
+        }
+
+        if (stats.size < 2) break;
+        const regions = Array.from(stats.values()).sort((a, b) => a.area - b.area);
+        let mergeFrom = 0;
+        let mergeInto = 0;
+
+        for (const st of regions) {
+          if (st.seamByNeighbor.size === 0) continue;
+          const totalPerim = Math.max(1, st.extPerim + st.totalSeam);
+          const boxArea = Math.max(1, (st.maxX - st.minX + 1) * (st.maxY - st.minY + 1));
+
+          // 1. Landlocked / nearly-landlocked interior island (e.g. Cat's mouth inside white muzzle -> prevents false diamond hole!)
+          if (st.extPerim <= Math.max(3, totalPerim * 0.16)) {
+            let bestNb = 0, bestSeam = -1;
+            for (const [nb, sc] of st.seamByNeighbor.entries()) {
+              if (sc > bestSeam) { bestSeam = sc; bestNb = nb; }
+            }
+            if (bestNb > 0) { mergeFrom = st.id; mergeInto = bestNb; break; }
+          }
+
+          for (const [nbId, seamCnt] of st.seamByNeighbor.entries()) {
+            const nb = stats.get(nbId);
+            if (!nb || nb.area < st.area) continue;
+
+            const singleWrapRatio = seamCnt / totalPerim;
+            const ix0 = Math.max(st.minX, nb.minX);
+            const iy0 = Math.max(st.minY, nb.minY);
+            const ix1 = Math.min(st.maxX, nb.maxX);
+            const iy1 = Math.min(st.maxY, nb.maxY);
+            const bboxOverlapRatio =
+              ix1 >= ix0 && iy1 >= iy0 ? ((ix1 - ix0 + 1) * (iy1 - iy0 + 1)) / boxArea : 0;
+
+            const pinchSpanRatio = seamCnt / Math.max(1, Math.sqrt(st.area));
+            const moatRatio = (st.moatSeamByNeighbor.get(nbId) || 0) / Math.max(1, seamCnt);
+
+            // 2. Small sub-part, wrapped limb/feature (>34% perimeter shared with one neighbor),
+            //    nested bounding box (>52% inside neighbor bbox, e.g. Panda's eye patch / Corgi's paw),
+            //    or wide non-pinched cut across a borderless character with no white moat!
+            const isTooSmallPart = st.area < Math.max(minStickerAreaPx * 2.0, nb.area * 0.18);
+            const isWrappedFeature = singleWrapRatio > 0.34;
+            const isNestedInNeighbor = bboxOverlapRatio > 0.54;
+            const isWideBorderlessCut = !hasTransparency && moatRatio < 0.25 && pinchSpanRatio > 0.52;
+
+            if (isTooSmallPart || isWrappedFeature || isNestedInNeighbor || isWideBorderlessCut) {
+              mergeFrom = st.id;
+              mergeInto = nbId;
+              break;
+            }
+          }
+          if (mergeFrom > 0) break;
+        }
+
+        if (mergeFrom > 0 && mergeInto > 0) {
+          for (let p = 0; p < cw * ch; p++) {
+            if (owner[p] === mergeFrom) owner[p] = mergeInto;
+          }
+          activeMerge = true;
+        }
+      }
+
+      const finalRegionIds = new Set();
       for (let y = 0; y < ch; y++) {
         const lRow = y * cw;
         for (let x = 0; x < cw; x++) {
           const p = lRow + x;
           const o = owner[p];
           if (o <= 0) continue;
+          finalRegionIds.add(o);
           let touchesOther = false;
           for (let dy = -1; dy <= 1 && !touchesOther; dy++) {
             const ny = y + dy;
@@ -586,8 +727,8 @@ function applySmartAutoSplitOnMaskAndField({
           }
         }
       }
-      if (seamPixels.length > 0) {
-        splitCount += numSeeds - 1;
+      if (seamPixels.length > 0 && finalRegionIds.size >= 2) {
+        splitCount += finalRegionIds.size - 1;
         for (const gp of seamPixels) {
           binMask[gp] = 0;
           field[gp] = 0;
@@ -997,36 +1138,73 @@ export function extractSmoothPngAlphaContours(
   const mmPerPxY = pageHmm / sh;
 
   const parent = candidates.map((_, idx) => idx);
+  const groupAreaMm2 = candidates.map((c) => c.area * pxAreaMm2);
+  const maxCandAreaMm2 = groupAreaMm2.reduce((m, v) => (v > m ? v : m), 0);
+  const majorStickerFloorMm2 = Math.max(minOuterAreaMm2 * 1.35, maxCandAreaMm2 * 0.08);
+  const groupHasMajor = groupAreaMm2.map((a) => a >= majorStickerFloorMm2);
+
   const find = (x) => (parent[x] === x ? x : (parent[x] = find(parent[x])));
   const unite = (a, b) => {
     const ra = find(a);
     const rb = find(b);
-    if (ra !== rb) parent[rb] = ra;
+    if (ra === rb) return false;
+    // Never transitively fuse two groups that EACH already contain a full-sized sticker when Auto-Split is active!
+    if ((autoSplitTouching || autoSplitCount > 0) && groupHasMajor[ra] && groupHasMajor[rb]) {
+      return false;
+    }
+    parent[rb] = ra;
+    groupAreaMm2[ra] += groupAreaMm2[rb];
+    groupHasMajor[ra] = groupHasMajor[ra] || groupHasMajor[rb];
+    return true;
   };
 
+  const groupMaxBridgeMm = new Float64Array(candidates.length);
   if (effMergeGapMm > 0.05 && candidates.length > 1) {
+    // Collect and sort all valid proximity pairs by ascending physical distance so each small satellite
+    // (heart, sparkle, accent) attaches strictly to its SINGLE nearest parent sticker without chaining neighbors!
+    // Tiny decorative ornaments (<= 3.5% of parent sticker area, e.g. floating hearts/sparkles on high-res sheets)
+    // scale their capture radius proportionally up to 4.5% of parent diameter (capped at 2.4 mm).
+    const pairs = [];
     for (let i = 0; i < candidates.length; i++) {
       const a = candidates[i];
-      const aAreaMm2 = a.area * pxAreaMm2;
+      const aMm2 = groupAreaMm2[i];
       for (let j = i + 1; j < candidates.length; j++) {
         const b = candidates[j];
-        const bAreaMm2 = b.area * pxAreaMm2;
-        const smallerMm2 = Math.min(aAreaMm2, bAreaMm2);
-        const largerMm2 = Math.max(aAreaMm2, bAreaMm2);
-        // Never fuse two independent full-sized stickers via AABB proximity when Auto-Split is active;
-        // only attach small satellite ornaments (hearts, sparkles, accents) to their parent sticker!
-        if (
-          (autoSplitTouching || autoSplitCount > 0) &&
-          smallerMm2 >= Math.max(minOuterAreaMm2 * 1.35, largerMm2 * 0.10)
-        ) {
-          continue;
-        }
+        const bMm2 = groupAreaMm2[j];
+        const sm = Math.min(aMm2, bMm2);
+        const lg = Math.max(aMm2, bMm2);
+        const isTinyOrnament = sm <= lg * 0.035;
+        const allowedGapMm = isTinyOrnament
+          ? Math.max(effMergeGapMm, Math.min(2.4, Math.sqrt(lg) * 0.045))
+          : effMergeGapMm;
         const dxPx = Math.max(0, a.minX - b.maxX, b.minX - a.maxX);
         const dyPx = Math.max(0, a.minY - b.maxY, b.minY - a.maxY);
         const gapMm = Math.hypot(dxPx * mmPerPxX, dyPx * mmPerPxY);
-        if (gapMm <= effMergeGapMm) {
-          unite(i, j);
+        if (gapMm <= allowedGapMm) {
+          pairs.push({ i, j, gapMm, isTinyOrnament, lg });
         }
+      }
+    }
+    pairs.sort((p, q) => p.gapMm - q.gapMm);
+    for (const { i, j, gapMm, isTinyOrnament, lg } of pairs) {
+      const ra = find(i);
+      const rb = find(j);
+      if (ra === rb) continue;
+      const smallerGrpMm2 = Math.min(groupAreaMm2[ra], groupAreaMm2[rb]);
+      const largerGrpMm2 = Math.max(groupAreaMm2[ra], groupAreaMm2[rb]);
+      if (
+        (autoSplitTouching || autoSplitCount > 0) &&
+        smallerGrpMm2 >= Math.max(minOuterAreaMm2 * 1.35, largerGrpMm2 * 0.10)
+      ) {
+        continue;
+      }
+      const prevMaxBridge = Math.max(groupMaxBridgeMm[ra], groupMaxBridgeMm[rb]);
+      if (unite(ra, rb)) {
+        const root = find(ra);
+        const neededBridge = isTinyOrnament
+          ? Math.max(gapMm + 1.35, Math.min(2.6, Math.sqrt(lg) * 0.048))
+          : gapMm + 0.55;
+        groupMaxBridgeMm[root] = Math.max(prevMaxBridge, neededBridge);
       }
     }
   }
@@ -1041,7 +1219,7 @@ export function extractSmoothPngAlphaContours(
 
   const stickerGroups = [];
   const droppedOrphanDecorations = [];
-  for (const grp of groupMap.values()) {
+  for (const [rootIdx, grp] of groupMap.entries()) {
     const totalAreaMm2 = grp.reduce((acc, c) => acc + c.area * pxAreaMm2, 0);
     let minX = pw, maxX = 0, minY = ph, maxY = 0;
     for (const c of grp) {
@@ -1062,7 +1240,15 @@ export function extractSmoothPngAlphaContours(
       }
       continue;
     }
-    stickerGroups.push({ comps: grp, totalAreaMm2, minX, maxX, minY, maxY });
+    stickerGroups.push({
+      comps: grp,
+      totalAreaMm2,
+      minX,
+      maxX,
+      minY,
+      maxY,
+      bridgeGapMm: groupMaxBridgeMm[rootIdx] || 0,
+    });
   }
 
   // Reading order sort (top-to-bottom bands, left-to-right)
@@ -1142,38 +1328,52 @@ export function extractSmoothPngAlphaContours(
     if (outerLoops.length === 0) continue;
 
     // Combine multi-part satellite groups smoothly via Clipper2 morphological bridge, or single exact Clipper2 offset
-    let cutPoly = null;
-    let rawBasePoly = outerLoops[0];
+    const emittedPairs = [];
     if (outerLoops.length === 1) {
-      cutPoly = clipper2OffsetContourMm(outerLoops[0], localOffsetMm, {
+      const singleCut = clipper2OffsetContourMm(outerLoops[0], localOffsetMm, {
         joinType: 'round',
         arcToleranceMm: 0.008,
         maxBezierErrorMm: maxBezierErr,
         cornerAngleDeg,
         offsetHoles: false,
       });
+      if (singleCut && singleCut.length >= 3) {
+        emittedPairs.push({ rawBasePoly: outerLoops[0], cutPoly: singleCut, attachHoles: true });
+      }
     } else {
       const bridged = clipper2UnionContoursMm(outerLoops, {
-        bridgeGapMm: Math.max(0.5, effMergeGapMm * 1.15),
+        bridgeGapMm: Math.max(0.65, effMergeGapMm * 1.45, grp.bridgeGapMm || 0),
         maxBezierErrorMm: maxBezierErr,
         cornerAngleDeg,
       });
-      if (bridged.length >= 1) {
-        rawBasePoly = bridged[0];
-        cutPoly =
+      for (let bIdx = 0; bIdx < bridged.length; bIdx++) {
+        const bBase = bridged[bIdx];
+        if (!bBase || bBase.length < 3) continue;
+        if (bIdx > 0) {
+          // Never silently drop a secondary full-sized sticker polygon if unbridged; skip only tiny unbridged dust
+          let area2 = 0;
+          for (let k = 0, j = bBase.length - 1; k < bBase.length; j = k++) {
+            area2 += bBase[j][0] * bBase[k][1] - bBase[k][0] * bBase[j][1];
+          }
+          if (Math.abs(area2) * 0.5 < minOuterAreaMm2) continue;
+        }
+        const bCut =
           Math.abs(localOffsetMm) > 1e-4
-            ? clipper2OffsetContourMm(bridged[0], localOffsetMm, {
+            ? clipper2OffsetContourMm(bBase, localOffsetMm, {
                 joinType: 'round',
                 arcToleranceMm: 0.008,
                 maxBezierErrorMm: maxBezierErr,
                 cornerAngleDeg,
                 offsetHoles: false,
               })
-            : bridged[0];
+            : bBase;
+        if (bCut && bCut.length >= 3) {
+          emittedPairs.push({ rawBasePoly: bBase, cutPoly: bCut, attachHoles: bIdx === 0 });
+        }
       }
     }
 
-    if (!cutPoly || cutPoly.length < 3) continue;
+    if (emittedPairs.length === 0) continue;
 
     // Offset interior holes inward by `-localOffsetMm` (matching Illustrator Offset Path) & enforce CCW winding
     const builtHoles = [];
@@ -1192,17 +1392,21 @@ export function extractSmoothPngAlphaContours(
         builtHoles.push(ccwHole);
       }
     }
-    cutPoly.holesMm = builtHoles;
 
-    if (localShape && localShape !== 'auto') {
-      cutPoly = snapContourToGeometricShape(cutPoly, localShape, localOffsetMm);
+    for (const pair of emittedPairs) {
+      let cutPoly = pair.cutPoly;
+      cutPoly.holesMm = pair.attachHoles ? builtHoles : [];
+
+      if (localShape && localShape !== 'auto') {
+        cutPoly = snapContourToGeometricShape(cutPoly, localShape, localOffsetMm);
+      }
+
+      cutPoly.compIdx = cutContours.length;
+      cutPoly.provenance = 'PNG_ALPHA_CLIPPER2';
+      cutPoly.closed = true;
+      rawBaseContours.push(pair.rawBasePoly);
+      cutContours.push(cutPoly);
     }
-
-    cutPoly.compIdx = cutContours.length;
-    cutPoly.provenance = 'PNG_ALPHA_CLIPPER2';
-    cutPoly.closed = true;
-    rawBaseContours.push(rawBasePoly);
-    cutContours.push(cutPoly);
   }
 
   // Prevent neighbor CutContours from crossing or invading neighbor artwork when offsetMm > 0 on crowded/touching sheets
