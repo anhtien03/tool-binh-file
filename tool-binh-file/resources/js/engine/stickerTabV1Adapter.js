@@ -1708,7 +1708,7 @@ export async function buildV1StickerTabPlan({
           ? 'balanced'
           : 'set';
       const allowBleedOverlapNow =
-        bleedPolicy === 'allow_overlap' || (maxBleedOutset > 0 && cutGapMm < maxBleedOutset * 2 + 0.35);
+        bleedPolicy === 'allow_overlap' && bleedOverlapConfirmed;
 
       const multiRes = await runMultiShapeTrueNestAsync(
         {
@@ -1738,11 +1738,11 @@ export async function buildV1StickerTabPlan({
         throw createComputeAbortError();
       }
 
-      if (multiRes?.unplacedItems?.length > 0 && (!multiRes.sheets || multiRes.sheets.length === 0)) {
+      if (multiRes?.unplacedItems?.length > 0) {
         return {
           supported: false,
           unsupportedReasons: [
-            `Khổ giấy ${sheetWidthMm}×${sheetHeightMm}mm không đủ vùng an toàn để xếp mẫu lớn nhất (${multiRes.unplacedItems[0]}). Hãy chọn khổ giấy lớn hơn.`,
+            `Khổ giấy ${sheetWidthMm}×${sheetHeightMm}mm không đủ vùng an toàn để xếp ${multiRes.unplacedItems.length} mẫu (${multiRes.unplacedItems.join(', ')}). Hãy chọn khổ giấy lớn hơn.`,
           ],
           warnings: compat.warnings,
           checkpoint: null,
@@ -1820,14 +1820,6 @@ export async function buildV1StickerTabPlan({
             allJobs.push(adjusted);
           }
           allAssets.push(...entry.assets);
-        }
-
-        if (multiRes.requiresBleedOverlap) {
-          effectiveBleedPolicy = 'allow_overlap';
-          effectiveBleedOverlapConfirmed = true;
-          effectiveBleedOverlapJustification =
-            effectiveBleedOverlapJustification ||
-            'Lồng ghép hình thật đa mẫu (Multi-Shape True-Nest): khe dao an toàn, chỉ giao nhẹ vành Bleed trong vùng đề-xê';
         }
 
         const firstSheetPlaced = multiRes.sheets[0]?.count || 0;

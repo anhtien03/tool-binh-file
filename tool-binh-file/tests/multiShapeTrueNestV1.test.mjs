@@ -182,6 +182,10 @@ test('MSN-01 & MSN-03: Multi-Shape True-Shape Nesting rescues mixed-size sheets,
   assert.ok(plan.multiShapeNestMeta?.active, 'Expected multiShapeNestMeta.active === true');
   assert.equal(plan.multiShapeNestMeta.sheetCount, 1);
   assert.ok(
+    !plan.warnings.some((warning) => /BLEED overlap pair/i.test(warning)),
+    'Strict True-Nest must keep bleed regions apart even when the configured CUT gap is small'
+  );
+  assert.ok(
     plan.multiShapeNestMeta.placedOnFirstSheet >= 26,
     `Expected >= 2 sets (26+ items) tucked onto 330x390 sheet, got ${plan.multiShapeNestMeta.placedOnFirstSheet}`
   );

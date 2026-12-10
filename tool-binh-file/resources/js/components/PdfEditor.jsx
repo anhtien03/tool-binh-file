@@ -3690,7 +3690,7 @@ export default function PdfEditor() {
               }
               setV1PageRunCounts(initRuns);
               setStickerQtyInput('');
-              setStickerAutoFillSheet(true);
+              setStickerAutoFillSheet(isSinglePageSingleSkuHandoff);
               setMarginIncludesMarks(true);
               const is320x330 =
                 Math.abs((payload?.sourceSizeMm?.w || 0) - 320) < 3 &&
@@ -3731,9 +3731,12 @@ export default function PdfEditor() {
                 setMarginRight(12.5);
                 setPontMarginMm(sopMachineId === 'avitech_sop' ? 7 : 8);
                 setPontSizeMm(5);
-                setGutterX(2.4);
-                setGutterY(2.4);
-                if ((payload?.bleedOffsetMm || 0) > 1.1) {
+                const gapMm = isSinglePageSingleSkuHandoff
+                  ? 2.4
+                  : Math.max(2.4, Number(((Number(payload?.bleedOffsetMm) || 0) * 2 + 0.2).toFixed(1)));
+                setGutterX(gapMm);
+                setGutterY(gapMm);
+                if (isSinglePageSingleSkuHandoff && (payload?.bleedOffsetMm || 0) > 1.1) {
                   setV1BleedPolicy('allow_overlap');
                   setV1BleedOverlapConfirmed(true);
                   setV1BleedOverlapJustification('Các tem dùng cùng màu nền tràn viền, chỉ chồng BLEED trong vùng rác');
@@ -3761,7 +3764,11 @@ export default function PdfEditor() {
               setStickerUnit('single');
               setStickerShape('pdfContour');
               setStickerLayout(wantFreeformNest ? 'nesting' : 'optimal');
-              if (wantFreeformNest) {
+              if (!isSinglePageSingleSkuHandoff) {
+                setV1FillSpareSlots(false);
+                setV1BleedOverlapConfirmed(false);
+                setV1BleedOverlapJustification('');
+              } else if (wantFreeformNest) {
                 setGutterX(2.0);
                 setGutterY(2.0);
                 setV1FillSpareSlots(true);
