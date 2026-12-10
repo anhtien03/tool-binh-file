@@ -28,13 +28,65 @@ import {
   clipper2GenerateBleedFromCutMm,
   clipper2ClampBleedsAgainstNeighborCutsMm,
   clipper2ResolveNeighborCutOverlapsMm,
+  clipper2ContoursOverlapMm,
   fitSchneiderBeziersMm,
 } from '../clipper2GeometryEngine.js';
+import { tessellateAndVerifyContourMm } from '../productionBleedSafetyH22.js';
 import {
   signedAreaMm2,
   computePolyBboxMm,
   pointInPolygonMm,
 } from './outerContourExtractor.js';
+
+function distanceToCutSegmentMm(point, start, end) {
+  const dx = end[0] - start[0];
+  const dy = end[1] - start[1];
+  const lengthSq = dx * dx + dy * dy;
+  const t = lengthSq > 0
+    ? Math.max(0, Math.min(1, ((point[0] - start[0]) * dx + (point[1] - start[1]) * dy) / lengthSq))
+    : 0;
+  return Math.hypot(point[0] - start[0] - t * dx, point[1] - start[1] - t * dy);
+}
+
+function isShortCutBacktrack(point, index, ring) {
+  const previous = ring[(index + ring.length - 1) % ring.length];
+  const next = ring[(index + 1) % ring.length];
+  const ux = point[0] - previous[0], uy = point[1] - previous[1];
+  const vx = next[0] - point[0], vy = next[1] - point[1];
+  const before = Math.hypot(ux, uy), after = Math.hypot(vx, vy);
+  return Math.min(before, after) <= 0.12 && ux * vx + uy * vy < -0.8 * before * after &&
+    distanceToCutSegmentMm(point, previous, next) <= 0.1;
+}
+
+function regularizeRasterCutBacktracks(cut, cornerAngleDeg) {
+  const commands = cut?.beziersMm;
+  if (!commands?.some((command, index) => index > 0 && command.to && commands[index - 1].to &&
+      Math.hypot(command.to[0] - commands[index - 1].to[0], command.to[1] - commands[index - 1].to[1]) <= 0.14)) {
+    return cut;
+  }
+  const tessellation = { flatnessMm: 0.008 };
+  const source = tessellateAndVerifyContourMm(cut, tessellation);
+  if (!source.valid || !source.poly.some(isShortCutBacktrack)) return cut;
+
+  let cleaned = source.poly;
+  for (let pass = 0; pass < 3; pass++) {
+    const next = cleaned.filter((point, index, ring) => !isShortCutBacktrack(point, index, ring));
+    if (next.length < 3 || next.length === cleaned.length) break;
+    cleaned = next;
+  }
+  const beziersMm = fitSchneiderBeziersMm(cleaned, { maxErrorMm: 0.02, cornerAngleDeg, illustratorLowNode: true });
+  const fitted = tessellateAndVerifyContourMm({ beziersMm, closed: true }, tessellation);
+  if (!fitted.valid || fitted.poly.filter(isShortCutBacktrack).length >= source.poly.filter(isShortCutBacktrack).length) {
+    return cut;
+  }
+  const withinTolerance = (samples, ring) => samples.every((point) => ring.some((start, index) =>
+    distanceToCutSegmentMm(point, start, ring[(index + 1) % ring.length]) <= 0.12));
+  if (!withinTolerance(source.poly, fitted.poly) || !withinTolerance(fitted.poly, source.poly)) return cut;
+
+  const out = Object.assign(cut.slice(), cut, { beziersMm });
+  out.splice(0, out.length, ...fitted.poly);
+  return out;
+}
 
 /**
  * Reverse a Studio contour (and its Bezier commands) to enforce CCW winding (`signedArea < 0`) for interior holes.
@@ -538,6 +590,15 @@ export function generateOffsetAndBleedFromModels(detectedModels, pageWmm, pageHm
       rc.closed = true;
       rc.winding = 'CW';
     }
+  }
+
+  for (let i = 0; i < resolvedCutContours.length; i++) {
+    const cut = resolvedCutContours[i];
+    const rounded = regularizeRasterCutBacktracks(cut, cornerAngleDeg);
+    if (rounded === cut) continue;
+    const crossesCut = resolvedCutContours.some((neighbor, index) => neighbor && index !== i &&
+      clipper2ContoursOverlapMm(rounded, neighbor).overlaps && !clipper2ContoursOverlapMm(cut, neighbor).overlaps);
+    if (!crossesCut) resolvedCutContours[i] = rounded;
   }
 
   // Generate exact Clipper2 BLEED contours + neighbor CUT clamping

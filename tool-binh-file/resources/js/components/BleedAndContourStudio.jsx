@@ -2619,6 +2619,7 @@ export default function BleedAndContourStudio({
         bytes = await exportIsolatedSplitStickersPdf(baseExportCanvas, sizeMm.w, sizeMm.h, contoursMm, padMm, {
           applyBleedFill,
           mode: contourBleedFillMode,
+          bleedOffsetMm: showBleedContour ? bleedOffsetMm : 0,
           solidColorHex: contourBleedColorHex,
           perStickerColors: resolvedPerStickerColors,
           includeBleedContour: showBleedContour && bleedOffsetMm > 0,

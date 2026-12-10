@@ -9,6 +9,8 @@
  */
 
 import { PDFDocument, cmyk, pushGraphicsState, popGraphicsState, moveTo, lineTo, appendBezierCurve, closePath, stroke, setStrokingColor, setLineWidth } from 'pdf-lib';
+import { clipper2GenerateBleedFromCutMm, flattenContourToPointsMm } from './clipper2GeometryEngine.js';
+import { exactDisjointPolygonDistanceMm, tessellateAndVerifyContourMm } from './productionBleedSafetyH22.js';
 
 const SPLIT_MM_TO_PT = 72 / 25.4;
 const SPLIT_PX_PER_MM_300DPI = 300 / 25.4;
@@ -3624,6 +3626,28 @@ function paintStickerBleedZone(
                 page.pushOperators(...ops);
               }
 
+              function resolveIsolatedRasterBleed(cut, originalBleed, targetMm) {
+                if (cut?.provenance !== 'PNG_ALPHA_CLIPPER2' || !originalBleed || !(targetMm > 0.05)) return originalBleed;
+                const tessellation = { flatnessMm: 0.003 };
+                const base = tessellateAndVerifyContourMm(cut, tessellation);
+                const original = tessellateAndVerifyContourMm(originalBleed, tessellation);
+                if (!base.valid || (original.valid && exactDisjointPolygonDistanceMm(base.poly, original.poly) >= targetMm)) {
+                  return originalBleed;
+                }
+
+                for (const marginMm of [0.02, 0.04]) {
+                  const precise = clipper2GenerateBleedFromCutMm(cut, targetMm + marginMm, {
+                    flatnessMm: 0.002, arcToleranceMm: 0.003, maxBezierErrorMm: 0.006, cornerAngleDeg: 125, offsetHoles: false,
+                  });
+                  const fitted = tessellateAndVerifyContourMm(precise, tessellation);
+                  if (fitted.valid && exactDisjointPolygonDistanceMm(base.poly, fitted.poly) >= targetMm + 0.003) {
+                    precise.holesMm = originalBleed.holesMm ?? precise.holesMm;
+                    return precise;
+                  }
+                }
+                return originalBleed;
+              }
+
               /**
                * Neighbor-Isolated Multi-Page Split Sticker PDF Exporter:
                * Exports 1 clean production page per sticker (`Tach_NTem_*.pdf`) where EVERY page contains:
@@ -3644,6 +3668,7 @@ function paintStickerBleedZone(
                   solidColorHex = '#ffffff',
                   perStickerColors = null,
                   includeBleedContour = true,
+                  bleedOffsetMm = null,
                 } = {}
               ) {
                 if (!rawCanvas || !Array.isArray(contoursMm) || contoursMm.length === 0) {
@@ -3658,24 +3683,13 @@ function paintStickerBleedZone(
 
                 const boundsOf = (poly) => {
                   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-                  const pts = Array.isArray(poly) ? poly : [];
+                  const pts = flattenContourToPointsMm(poly, 0.001);
                   for (const p of pts) {
                     if (!Array.isArray(p) || !Number.isFinite(p[0]) || !Number.isFinite(p[1])) continue;
                     if (p[0] < minX) minX = p[0];
                     if (p[0] > maxX) maxX = p[0];
                     if (p[1] < minY) minY = p[1];
                     if (p[1] > maxY) maxY = p[1];
-                  }
-                  if (Array.isArray(poly?.beziersMm)) {
-                    for (const cmd of poly.beziersMm) {
-                      for (const pt of [cmd.to, cmd.c1, cmd.c2]) {
-                        if (!pt) continue;
-                        if (pt[0] < minX) minX = pt[0];
-                        if (pt[0] > maxX) maxX = pt[0];
-                        if (pt[1] < minY) minY = pt[1];
-                        if (pt[1] > maxY) maxY = pt[1];
-                      }
-                    }
                   }
                   return { minX, maxX, minY, maxY, width: maxX - minX, height: maxY - minY, valid: Number.isFinite(minX) && maxX > minX && maxY > minY };
                 };
@@ -3687,7 +3701,8 @@ function paintStickerBleedZone(
                 for (let idx = 0; idx < contoursMm.length; idx++) {
                   const poly = contoursMm[idx];
                   if (!poly || (poly.length < 3 && !poly.beziersMm?.length)) continue;
-                  const bleedPoly = bleedList[idx] && !bleedList[idx].invalid ? bleedList[idx] : null;
+                  const tracedBleed = bleedList[idx] && !bleedList[idx].invalid ? bleedList[idx] : null;
+                  const bleedPoly = resolveIsolatedRasterBleed(poly, tracedBleed, Number(bleedOffsetMm));
                   const clipPoly = bleedPoly || poly;
                   const cutB = boundsOf(poly);
                   const clipB = boundsOf(clipPoly);
