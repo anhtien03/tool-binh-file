@@ -55,6 +55,7 @@ import {
   exportStandaloneCutSvg,
   verifyExportedPrintAndCutFiles,
 } from '../resources/js/engine/pngPrepressPrintCutPipeline.js';
+import { buildBleedFilledExportCanvas } from '../resources/js/engine/contourBleedFill.js';
 import { signedAreaMm2, computePolyBboxMm } from '../resources/js/engine/stickerPipeline/outerContourExtractor.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -450,4 +451,71 @@ test('IPW-06: Canonical Rounded-Rect Master Die harmonization, Sheet Spread (> 4
     const actualHash = crypto.createHash('sha256').update(fs.readFileSync(path.join(ENGINE_DIR, file))).digest('hex');
     assert.equal(actualHash, expectedHash, `LOCKED file modified: ${file}`);
   }
+});
+
+test('IPW-07: Transparent (0,0,0,0) pixels inside expanded artMask fill with sticker bleed hex (ZERO solid black artifacts) & Studio purges v1 stale localStorage frame', () => {
+  // 120x120 RGBA canvas (30x30mm) where only left half (x < 50) has cream ink [254, 241, 220, 255] and right half is transparent [0,0,0,0]
+  const w = 120, h = 120;
+  const raw = createMockRgbaCanvas(w, h, [0, 0, 0, 0]);
+  for (let y = 20; y < 100; y++) {
+    for (let x = 15; x < 55; x++) {
+      const i = (y * w + x) * 4;
+      raw.data[i] = 254;
+      raw.data[i + 1] = 241;
+      raw.data[i + 2] = 220;
+      raw.data[i + 3] = 255;
+    }
+  }
+
+  let lastPutImg = null;
+  globalThis.document = {
+    createElement(tag) {
+      if (tag === 'canvas') {
+        const c = createMockRgbaCanvas(w, h, [0, 0, 0, 0]);
+        const origGetCtx = c.getContext.bind(c);
+        c.getContext = () => {
+          const ctx = origGetCtx();
+          const origPut = ctx.putImageData.bind(ctx);
+          ctx.putImageData = (img, dx, dy) => {
+            lastPutImg = img;
+            origPut(img, dx, dy);
+          };
+          return ctx;
+        };
+        return c;
+      }
+      return {};
+    },
+  };
+
+  // Contour covers x=4..26mm (including transparent right half x=14..26mm where alpha=0, RGB=0,0,0!)
+  const cut = buildExactRoundedRectContourMm(15, 15, 22, 20, 2.5);
+  cut.compIdx = 0;
+  cut.baseLoopsMm = [cut.map(([x, y]) => [x, y])];
+  const contours = [cut];
+  contours.bleedContoursMm = [buildExactRoundedRectContourMm(15, 15, 26, 24, 4.5)];
+
+  buildBleedFilledExportCanvas(raw, raw, { w: 30, h: 30 }, contours, {
+    mode: 'per_sticker',
+    perStickerColors: { 0: '#fef1dc' },
+  });
+
+  assert.ok(lastPutImg && lastPutImg.data.length > 0, 'Patch ImageData must be generated');
+  let blackOpaquePixels = 0;
+  let creamOpaquePixels = 0;
+  for (let i = 0; i < lastPutImg.data.length; i += 4) {
+    const r = lastPutImg.data[i], g = lastPutImg.data[i + 1], b = lastPutImg.data[i + 2], a = lastPutImg.data[i + 3];
+    if (a > 200 && r < 15 && g < 15 && b < 15) blackOpaquePixels++;
+    if (a > 200 && r > 240 && g > 225 && b > 200) creamOpaquePixels++;
+  }
+  assert.equal(blackOpaquePixels, 0, `Transparent (0,0,0,0) pixels inside contour must NEVER turn solid black (got ${blackOpaquePixels})`);
+  assert.ok(creamOpaquePixels > 1000, 'Transparent interior + bleed must fill cleanly with cream #fef1dc');
+
+  // Verify BleedAndContourStudio.jsx purges stale v1 localStorage keys & validates v2 coordinate frame
+  const studioSrc = fs.readFileSync(
+    path.resolve(__dirname, '../resources/js/components/BleedAndContourStudio.jsx'),
+    'utf8'
+  );
+  assert.ok(studioSrc.includes("k.startsWith('pk_approved_cuts_v1_')"), 'Studio must auto-purge v1 stale localStorage keys on mount');
+  assert.ok(studioSrc.includes('pk_approved_cuts_v2_'), 'Studio must bind v2 custom cuts to canvasW/canvasH/sizeW/sizeH frame');
 });

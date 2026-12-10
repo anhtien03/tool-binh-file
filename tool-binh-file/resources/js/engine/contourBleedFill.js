@@ -2912,7 +2912,9 @@ function paintStickerBleedZone(
 
                 const curSeed = new Uint8Array(total);
                 for (let p = 0; p < total; p++) {
-                  if (artMask[p] && haloDist[p] === 0) curSeed[p] = 1;
+                  if (artMask[p] && haloDist[p] === 0 && srcData[p * 4 + 3] >= 246) {
+                    curSeed[p] = 1;
+                  }
                 }
 
                 // Rasterize outer bleed polygon (bPoly / clipPolyMm) with anti-aliased Canvas2D vector fill
@@ -3010,7 +3012,7 @@ function paintStickerBleedZone(
                     outRgba[i4 + 2] = srcData[i4 + 2];
                     outRgba[i4 + 3] = covA;
                   } else if (artMask[p]) {
-                    if (hasAlphaPixels && srcData[i4 + 3] < 246) {
+                    if (srcData[i4 + 3] < 246) {
                       const sa = srcData[i4 + 3] / 255;
                       const tr = transData ? transData[i4] : srcData[i4];
                       const tg = transData ? transData[i4 + 1] : srcData[i4 + 1];

@@ -192,6 +192,21 @@ export default function BleedAndContourStudio({
   const [mergedGroups, setMergedGroups] = useState([]);
   const [selectedStickerIndices, setSelectedStickerIndices] = useState([]);
   const [approvedCustomCuts, setApprovedCustomCuts] = useState({}); // { [compIdx]: serializedCut | serializedCut[] }
+
+  // Auto-purge legacy v1 localStorage cut caches that lacked canvas/sheet coordinate-frame validation
+  useEffect(() => {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      const staleKeys = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('pk_approved_cuts_v1_')) staleKeys.push(k);
+      }
+      for (const k of staleKeys) localStorage.removeItem(k);
+    } catch {
+      // Ignore storage access errors
+    }
+  }, []);
   const [bezierDraft, setBezierDraft] = useState(null); // { compIdx, nodes, selectedAnchorIdx, baseContour }
   const [spanReplaceDraft, setSpanReplaceDraft] = useState(null); // { compIdx, pointAMm, pointBMm, preferLongArc, drawnCurveMm, previewContour }
   const [regionBoolDraft, setRegionBoolDraft] = useState(null); // { mode: 'union'|'difference', compIdx, pointsMm, previewContours }
@@ -890,8 +905,19 @@ export default function BleedAndContourStudio({
       if (Array.isArray(saved.splitStrokesMm)) setSplitStrokesMm(saved.splitStrokesMm);
       if (saved.perStickerOverrides) setPerStickerOverrides(saved.perStickerOverrides);
       if (saved.perStickerBleedColors) setPerStickerBleedColors(saved.perStickerBleedColors);
-      if (saved.approvedCustomCuts && typeof saved.approvedCustomCuts === 'object') {
+      if (
+        saved.approvedCustomCuts &&
+        typeof saved.approvedCustomCuts === 'object' &&
+        (!saved.approvedCutsFrame ||
+          !cachedBleed?.canvas ||
+          (saved.approvedCutsFrame.canvasW === cachedBleed.canvas.width &&
+            saved.approvedCutsFrame.canvasH === cachedBleed.canvas.height &&
+            Math.abs(saved.approvedCutsFrame.sizeW - (saved.sizeMm?.w ?? cachedBleed.sizeMm?.w ?? 0)) <= 0.15 &&
+            Math.abs(saved.approvedCutsFrame.sizeH - (saved.sizeMm?.h ?? cachedBleed.sizeMm?.h ?? 0)) <= 0.15))
+      ) {
         setApprovedCustomCuts(saved.approvedCustomCuts);
+      } else {
+        setApprovedCustomCuts({});
       }
       if (saved.manualMaskCanvas) {
         const cloned = document.createElement('canvas');
@@ -958,19 +984,33 @@ export default function BleedAndContourStudio({
     setRegionBoolDraft(null);
     setVectorSplitDraft(null);
 
-    // Restore persisted approved CUT paths for this exact file if saved in localStorage
-    try {
-      const storageKey = `pk_approved_cuts_v1_${file.name}_${file.size}`;
-      const rawSaved = typeof localStorage !== 'undefined' ? localStorage.getItem(storageKey) : null;
-      if (rawSaved) {
-        const parsedCuts = JSON.parse(rawSaved);
-        if (parsedCuts && typeof parsedCuts === 'object') {
-          setApprovedCustomCuts(parsedCuts);
+    const tryRestoreFrameVerifiedCustomCuts = (fileObj, canvasW, canvasH, targetSizeMm) => {
+      try {
+        if (typeof localStorage === 'undefined' || !fileObj?.name) return;
+        localStorage.removeItem(`pk_approved_cuts_v1_${fileObj.name}_${fileObj.size}`);
+        const storageKey = `pk_approved_cuts_v2_${fileObj.name}_${fileObj.size}`;
+        const rawSaved = localStorage.getItem(storageKey);
+        if (!rawSaved) return;
+        const payload = JSON.parse(rawSaved);
+        if (
+          payload &&
+          payload.version === 2 &&
+          payload.cuts &&
+          typeof payload.cuts === 'object' &&
+          payload.canvasW === canvasW &&
+          payload.canvasH === canvasH &&
+          Math.abs(Number(payload.sizeW) - Number(targetSizeMm.w)) <= 0.15 &&
+          Math.abs(Number(payload.sizeH) - Number(targetSizeMm.h)) <= 0.15
+        ) {
+          setApprovedCustomCuts(payload.cuts);
+        } else {
+          // Mismatched coordinate frame (e.g. saved after Dàn Bài spread vs freshly uploaded raw PNG) -> discard stale frame!
+          localStorage.removeItem(storageKey);
         }
+      } catch {
+        // Ignore storage quota/JSON errors
       }
-    } catch {
-      // Ignore storage quota/JSON errors
-    }
+    };
 
     setLoading(true);
     try {
@@ -1045,6 +1085,7 @@ export default function BleedAndContourStudio({
         setDielineMode(DIELINE_MODES.PNG_ALPHA);
         setOffsetMm(0);
         setRenderedCanvas(c);
+        tryRestoreFrameVerifiedCustomCuts(file, c.width, c.height, resolvedSize);
         setCachedBleedStudioDoc(file, {
           sourceType: 'image',
           canvas: c,
@@ -1078,8 +1119,17 @@ export default function BleedAndContourStudio({
       cachedBleed.pageStates = pageStates;
     }
     if (sourceType === 'image' && cachedBleed.sourceType === 'image') {
+      if (renderedCanvas) cachedBleed.canvas = renderedCanvas;
       cachedBleed.sizeMm = sizeMm;
     }
+    const currentCutsFrame = renderedCanvas
+      ? {
+          canvasW: renderedCanvas.width,
+          canvasH: renderedCanvas.height,
+          sizeW: Math.round(Number(sizeMm.w || 0) * 100) / 100,
+          sizeH: Math.round(Number(sizeMm.h || 0) * 100) / 100,
+        }
+      : null;
     cachedBleed.savedStudioState = {
       sizeMm,
       inputMode,
@@ -1102,14 +1152,23 @@ export default function BleedAndContourStudio({
       perStickerOverrides,
       perStickerBleedColors,
       approvedCustomCuts,
+      approvedCutsFrame: currentCutsFrame,
       manualMaskCanvas: manualMaskCanvasRef.current,
       brushStrokeCount,
     };
     try {
-      if (sourceFile?.name && typeof localStorage !== 'undefined') {
-        const storageKey = `pk_approved_cuts_v1_${sourceFile.name}_${sourceFile.size}`;
+      if (sourceFile?.name && typeof localStorage !== 'undefined' && currentCutsFrame) {
+        localStorage.removeItem(`pk_approved_cuts_v1_${sourceFile.name}_${sourceFile.size}`);
+        const storageKey = `pk_approved_cuts_v2_${sourceFile.name}_${sourceFile.size}`;
         if (approvedCustomCuts && Object.keys(approvedCustomCuts).length > 0) {
-          localStorage.setItem(storageKey, JSON.stringify(approvedCustomCuts));
+          localStorage.setItem(
+            storageKey,
+            JSON.stringify({
+              version: 2,
+              ...currentCutsFrame,
+              cuts: approvedCustomCuts,
+            })
+          );
         } else {
           localStorage.removeItem(storageKey);
         }
@@ -1120,6 +1179,7 @@ export default function BleedAndContourStudio({
   }, [
     sourceFile,
     sourceType,
+    renderedCanvas,
     activePdfPage,
     pageStates,
     sizeMm,
@@ -3190,12 +3250,23 @@ export default function BleedAndContourStudio({
       }
     );
     if (spread?.canvas && spread?.sizeMm && Array.isArray(spread?.contoursMm)) {
+      // Only carry over stickers that ACTUALLY had user-edited custom Bezier CUT paths before spreading;
+      // let untouched stickers trace 1:1 directly from `spread.canvas` so artwork & contours never drift out of frame!
+      const prevCustomKeys = Object.keys(approvedCustomCuts || {});
       const nextApproved = {};
-      spread.contoursMm.forEach((poly, idx) => {
-        const key = poly.compIdx !== undefined ? poly.compIdx : idx;
-        const ser = serializeApprovedCustomCut(poly);
-        if (ser) nextApproved[key] = ser;
-      });
+      if (prevCustomKeys.length > 0) {
+        spread.contoursMm.forEach((poly, idx) => {
+          const key = poly.compIdx !== undefined ? poly.compIdx : idx;
+          if (approvedCustomCuts[key]) {
+            const ser = serializeApprovedCustomCut(poly);
+            if (ser) nextApproved[key] = ser;
+          }
+        });
+      }
+      manualMaskCanvasRef.current = null;
+      setBrushStrokeCount(0);
+      setSplitStrokesMm([]);
+      setMergedGroups([]);
       setApprovedCustomCuts(nextApproved);
       setSizeDraft({ w: null, h: null });
       setSizeMm(spread.sizeMm);
