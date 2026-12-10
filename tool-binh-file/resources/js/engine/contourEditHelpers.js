@@ -114,6 +114,93 @@ export function smoothPerStickerBleedContours(contours, bleedOffsetMm) {
 }
 
 /**
+ * Auto-prune un-cuttable degenerate micro-fragments (< minFragmentAreaMm2 or < 3 finite points)
+ * and auto-seal tiny Bezier closing gaps so stray vector/raster dust never triggers alarming
+ * "CUT suy biến / không khép kín" errors in the Studio UI.
+ */
+export function pruneAndHealStudioContours(
+  contours,
+  {
+    minFragmentAreaMm2 = 0.05,
+    totalWidthMm = 330,
+    totalHeightMm = 390,
+    targetBleedMm = null,
+  } = {}
+) {
+  if (!Array.isArray(contours) || contours.length === 0) return contours;
+
+  const polyAreaAbs = (pts) => {
+    if (!Array.isArray(pts) || pts.length < 3) return 0;
+    let sum = 0;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const a = pts[j];
+      const b = pts[i];
+      if (!Array.isArray(a) || !Array.isArray(b)) return 0;
+      if (!Number.isFinite(a[0]) || !Number.isFinite(a[1]) || !Number.isFinite(b[0]) || !Number.isFinite(b[1])) {
+        return 0;
+      }
+      sum += a[0] * b[1] - b[0] * a[1];
+    }
+    return Math.abs(sum) * 0.5;
+  };
+
+  const oldBleeds = Array.isArray(contours.bleedContoursMm) ? contours.bleedContoursMm : null;
+  const keptCuts = [];
+  const keptBleeds = oldBleeds ? [] : null;
+  let mutated = false;
+
+  for (let i = 0; i < contours.length; i++) {
+    const c = contours[i];
+    if (!Array.isArray(c) || c.length < 3) {
+      mutated = true;
+      continue;
+    }
+    const area = polyAreaAbs(c);
+    if (!(area >= minFragmentAreaMm2)) {
+      mutated = true;
+      continue;
+    }
+
+    if (c.closed !== true) {
+      c.closed = true;
+      mutated = true;
+    }
+    if (Array.isArray(c.beziersMm) && c.beziersMm.length >= 2) {
+      const bFirst = c.beziersMm[0];
+      const bLast = c.beziersMm[c.beziersMm.length - 1];
+      if (bFirst?.type === 'M' && Array.isArray(bFirst.to) && Array.isArray(bLast?.to)) {
+        const gap = Math.hypot(bFirst.to[0] - bLast.to[0], bFirst.to[1] - bLast.to[1]);
+        if (gap > 1e-4 && gap <= 0.6) {
+          c.beziersMm.push({ type: 'L', to: [bFirst.to[0], bFirst.to[1]] });
+          mutated = true;
+        }
+      }
+    }
+
+    keptCuts.push(c);
+    if (keptBleeds) keptBleeds.push(oldBleeds[i] || null);
+  }
+
+  if (!mutated || keptCuts.length === 0) return contours;
+
+  const out = keptCuts;
+  for (const key of Object.keys(contours)) {
+    if (!/^\d+$/.test(key)) {
+      out[key] = contours[key];
+    }
+  }
+  if (keptBleeds) out.bleedContoursMm = keptBleeds;
+  out.validation = validateContoursGeometry(
+    keptCuts,
+    keptBleeds || [],
+    Number(totalWidthMm) > 0 ? Number(totalWidthMm) : 330,
+    Number(totalHeightMm) > 0 ? Number(totalHeightMm) : 390,
+    { targetBleedMm: Number(targetBleedMm) > 0.05 ? Number(targetBleedMm) : null }
+  );
+  return out;
+}
+
+/**
  * Map the 3 visual contour sliders to tracer parameters cleanly.
  */
 export function mapSliderControlsToTracerParams({

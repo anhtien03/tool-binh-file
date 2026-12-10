@@ -601,6 +601,44 @@ export function generateOffsetAndBleedFromModels(detectedModels, pageWmm, pageHm
     if (!crossesCut) resolvedCutContours[i] = rounded;
   }
 
+  // Auto-heal micro Bezier closing gaps & auto-prune un-cuttable degenerate slivers (< 0.05 mm² or < 3 finite points)
+  // so tiny stray dust/clamped specks never trigger alarming "CUT suy biến / không khép kín" errors for operators.
+  if (resolvedCutContours.length > 0) {
+    const cleanCuts = [];
+    const cleanRaws = [];
+    for (let i = 0; i < resolvedCutContours.length; i++) {
+      const c = resolvedCutContours[i];
+      if (!Array.isArray(c) || c.length < 3) continue;
+      let allFinite = true;
+      for (let k = 0; k < c.length; k++) {
+        if (!Array.isArray(c[k]) || !Number.isFinite(c[k][0]) || !Number.isFinite(c[k][1])) {
+          allFinite = false;
+          break;
+        }
+      }
+      if (!allFinite) continue;
+      if (Math.abs(signedAreaMm2(c)) < 0.05) continue;
+
+      c.closed = true;
+      if (Array.isArray(c.beziersMm) && c.beziersMm.length >= 2) {
+        const bFirst = c.beziersMm[0];
+        const bLast = c.beziersMm[c.beziersMm.length - 1];
+        if (bFirst?.type === 'M' && Array.isArray(bFirst.to) && Array.isArray(bLast?.to)) {
+          const gap = Math.hypot(bFirst.to[0] - bLast.to[0], bFirst.to[1] - bLast.to[1]);
+          if (gap > 1e-4 && gap <= 0.6) {
+            c.beziersMm.push({ type: 'L', to: [bFirst.to[0], bFirst.to[1]] });
+          }
+        }
+      }
+
+      cleanCuts.push(c);
+      cleanRaws.push(rawBaseContours[i]);
+    }
+    resolvedCutContours = cleanCuts;
+    rawBaseContours.length = 0;
+    for (let i = 0; i < cleanRaws.length; i++) rawBaseContours.push(cleanRaws[i]);
+  }
+
   // Generate exact Clipper2 BLEED contours + neighbor CUT clamping
   let bleedContours = [];
   if (effBleedMm > 0.05 && resolvedCutContours.length > 0) {

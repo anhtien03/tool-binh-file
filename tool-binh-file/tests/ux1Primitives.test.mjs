@@ -5,7 +5,10 @@ import path from 'node:path';
 import {
   humanizePrintKitMessage,
   formatFriendlyStatusBadge,
+  humanizeContourValidationIssue,
+  dedupeAndHumanizeContourErrors,
 } from '../resources/js/engine/humanizePrintKitError.js';
+import { pruneAndHealStudioContours } from '../resources/js/engine/contourEditHelpers.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -169,4 +172,66 @@ test('BleedAndContourStudio.jsx uses non-blocking OptimizationProgressCard and h
     false,
     'Raw "BLEED Ready)" operator label should be replaced with friendly Vietnamese'
   );
+});
+
+test('Degenerate fragment auto-pruning & friendly Vietnamese contour error deduplication (no raw CUT suy biến / pHYs jargon)', () => {
+  // 1. Multiple technical errors on Tem #14 collapse into 1 plain-Vietnamese item with 1-click hide action
+  const deduped = dedupeAndHumanizeContourErrors([
+    'Tem #14: CUT suy biến',
+    'Tem #14: CUT hoặc BLEED suy biến (< 3 điểm hợp lệ)',
+    'Tem #14: Đường CUT không khép kín (dist(first,last) > 1e-4 và closed !== true)',
+    'File PNG (1536×1024 px) không chứa metadata pHYs DPI. Tạm tính theo 300 DPI.',
+  ]);
+  assert.equal(deduped.length, 1, '3 duplicate errors on Tem #14 + pHYs notice must collapse to 1 item');
+  assert.equal(deduped[0].stickerNum, 14);
+  assert.equal(deduped[0].actionKind, 'hide_sticker');
+  assert.equal(deduped[0].text.includes('CUT suy biến'), false);
+  assert.equal(deduped[0].text.includes('dist(first,last)'), false);
+
+  const dpiItem = humanizeContourValidationIssue(
+    'File PNG (1536×1024 px) không chứa metadata pHYs DPI. Tạm tính theo 300 DPI (130.0×86.7 mm).'
+  );
+  assert.equal(dpiItem.hideFromAlertBanner, true);
+
+  // 2. pruneAndHealStudioContours drops un-cuttable < 0.05 mm² specks & heals open Bezier closing gaps
+  const validRect = [
+    [10, 10],
+    [40, 10],
+    [40, 35],
+    [10, 35],
+  ];
+  validRect.compIdx = 0;
+  validRect.beziersMm = [
+    { type: 'M', to: [10, 10] },
+    { type: 'L', to: [40, 10] },
+    { type: 'L', to: [40, 35] },
+    { type: 'L', to: [10, 35] },
+    { type: 'L', to: [10.02, 10.01] }, // 0.022mm micro closing gap
+  ];
+  const degenerateSpeck = [
+    [50, 50],
+    [50.05, 50],
+  ]; // < 3 points -> degenerate
+  const inputList = [validRect, degenerateSpeck];
+  inputList.bleedContoursMm = [
+    [
+      [8, 8],
+      [42, 8],
+      [42, 37],
+      [8, 37],
+    ],
+    [[50, 50]],
+  ];
+
+  const cleaned = pruneAndHealStudioContours(inputList, {
+    minFragmentAreaMm2: 0.05,
+    totalWidthMm: 130,
+    totalHeightMm: 86.7,
+    targetBleedMm: 2.0,
+  });
+  assert.equal(cleaned.length, 1, 'Degenerate speck must be auto-pruned');
+  assert.equal(cleaned.bleedContoursMm.length, 1, 'bleedContoursMm must stay in 1:1 lockstep');
+  assert.equal(cleaned[0].closed, true);
+  assert.deepEqual(cleaned[0].beziersMm.at(-1).to, [10, 10], 'Micro Bezier closing gap must be sealed');
+  assert.equal(cleaned.validation.errors.length, 0, 'Cleaned contour set must have 0 validation errors');
 });

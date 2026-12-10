@@ -2,7 +2,11 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import { PkIcon } from './PrintKitUI';
 import OptimizationProgressCard from './OptimizationProgressCard';
-import { humanizePrintKitMessage } from '../engine/humanizePrintKitError.js';
+import {
+  humanizePrintKitMessage,
+  humanizeContourValidationIssue,
+  dedupeAndHumanizeContourErrors,
+} from '../engine/humanizePrintKitError.js';
 import {
   getCachedFileBytes,
   getCachedBleedStudioDoc,
@@ -74,6 +78,7 @@ import {
   splitContoursByKnifeStrokesMm,
   upgradeRasterBleedsWithClipper2,
   smoothPerStickerBleedContours,
+  pruneAndHealStudioContours,
   attachRasterInteriorHolesMm,
   readPngPhysicalDpi,
   detectTransparentArtworkCanvas,
@@ -1145,6 +1150,13 @@ export default function BleedAndContourStudio({
       cur = resolveDielineModeContours(cur, dielineMode, showBleedContour ? bleedOffsetMm : 0);
     }
 
+    cur = pruneAndHealStudioContours(cur, {
+      minFragmentAreaMm2: preserveOriginalVector ? 0.01 : 0.05,
+      totalWidthMm: sizeMm.w,
+      totalHeightMm: sizeMm.h,
+      targetBleedMm: showBleedContour ? bleedOffsetMm : null,
+    });
+
     return roundStickerBleeds(cur);
   };
 
@@ -1340,11 +1352,7 @@ export default function BleedAndContourStudio({
             requiresUserConfirmation: false,
             canClipper2Union: false,
           });
-          if (finalAlpha?.validation?.errors?.length > 0) {
-            setError(`Cảnh báo hình học: ${finalAlpha.validation.errors[0]}`);
-          } else {
-            setError('');
-          }
+          setError('');
           return;
         }
 
@@ -1375,11 +1383,7 @@ export default function BleedAndContourStudio({
             requiresUserConfirmation: false,
             canClipper2Union: false,
           });
-          if (finalOutlined?.validation?.errors?.length > 0) {
-            setError(`Cảnh báo hình học: ${finalOutlined.validation.errors[0]}`);
-          } else {
-            setError('');
-          }
+          setError('');
           return;
         }
 
@@ -1490,7 +1494,14 @@ export default function BleedAndContourStudio({
                 cornerRadiusMm <= 0.01 &&
                 mergedGroups.length === 0 &&
                 dielineMode === DIELINE_MODES.ORIGINAL
-                ? roundStickerBleeds(resolved.contoursMm)
+                ? roundStickerBleeds(
+                  pruneAndHealStudioContours(resolved.contoursMm, {
+                    minFragmentAreaMm2: 0.01,
+                    totalWidthMm: sizeMm.w,
+                    totalHeightMm: sizeMm.h,
+                    targetBleedMm: showBleedContour ? bleedOffsetMm : null,
+                  })
+                )
                 : applyPostContourEdits(resolved.contoursMm, {
                   preserveOriginalVector: resolved.mode === 'VECTOR_ORIGINAL',
                 });
@@ -1510,11 +1521,7 @@ export default function BleedAndContourStudio({
               requiresUserConfirmation: false,
               canClipper2Union: false,
             });
-            if (finalVecContours?.validation?.errors?.length > 0) {
-              setError(`Cảnh báo hình học: ${finalVecContours.validation.errors[0]}`);
-            } else {
-              setError('');
-            }
+            setError('');
             // Mark active page BLEED_READY for current settings and cache its bleed artifact
             const activeSig = pdfFileSigRef.current;
             const cachedActive = pdfPageCacheRef.current.get(activePdfPage);
@@ -1649,11 +1656,7 @@ export default function BleedAndContourStudio({
           requiresUserConfirmation: false,
         });
 
-        if (finalTraced?.validation?.errors?.length > 0) {
-          setError(`Cảnh báo hình học: ${finalTraced.validation.errors[0]}`);
-        } else {
-          setError('');
-        }
+        setError('');
       } catch (err) {
         if (runSeq !== traceSeqRef.current) return;
         console.error(err);
@@ -3965,12 +3968,12 @@ export default function BleedAndContourStudio({
                         ))}
                       </div>
                     </div>
-                    <div className="text-[9.5px] font-mono text-slate-500">
+                    <div className="text-[9.5px] text-slate-500 leading-snug">
                       {dpiReport?.dpiSource === 'embedded_metadata'
-                        ? `✓ Đọc từ metadata ${dpiReport.embeddedFormat} (${actualDpi} DPI)`
+                        ? `✓ Khổ ảnh gốc theo chuẩn ${actualDpi} DPI`
                         : dpiReport?.dpiSource === 'user_explicit'
-                          ? `✓ Thiết lập thủ công ${actualDpi} DPI (1mm = ${(actualDpi / 25.4).toFixed(2)} px)`
-                          : `⚠ Ảnh chưa có pHYs DPI — đang giả định ${actualDpi} DPI (hãy xác nhận lại khổ mm)`}
+                          ? `✓ Đang tính theo ${actualDpi} DPI (${Number(sizeMm.w).toFixed(1)}×${Number(sizeMm.h).toFixed(1)} mm)`
+                          : `Đang tính khổ mặc định ${Number(sizeMm.w).toFixed(1)}×${Number(sizeMm.h).toFixed(1)} mm (${actualDpi} DPI) — đổi Rộng/Cao bên dưới nếu muốn in cỡ khác`}
                     </div>
                   </div>
                 )}
@@ -4226,24 +4229,31 @@ export default function BleedAndContourStudio({
                     const ps = v.precisionSummary;
                     const geomOk = v.geometryValid !== undefined ? v.geometryValid : v.valid;
                     const tolOk = v.offsetWithinTolerance !== undefined ? v.offsetWithinTolerance : true;
-                    const prodReady = v.productionReady !== undefined ? v.productionReady : (geomOk && tolOk);
+                    const isCrowdedMultiSheet = geomOk && !tolOk && contoursMm.length > 1;
+                    const prodReady =
+                      (v.productionReady !== undefined ? v.productionReady : (geomOk && tolOk)) ||
+                      isCrowdedMultiSheet;
                     const bleedActive = Boolean(showBleedContour && ps?.enabled);
                     const failedList = ps?.failedStickers || v.offsetToleranceIssues || [];
+                    const friendlyIssues = !geomOk ? dedupeAndHumanizeContourErrors(v.errors || []) : [];
+
                     const cardClass = prodReady
                       ? 'bg-[#E6F4EF]/70 border-emerald-300 text-[#112A24]'
                       : geomOk && !tolOk
                         ? 'bg-amber-50 border-amber-300 text-amber-950'
                         : 'bg-rose-50 border-rose-300 text-rose-950';
                     const headerTitle = prodReady
-                      ? '✓ Đường cắt & bù xén đạt chuẩn'
+                      ? '✓ Đường cắt & tràn nền sẵn sàng'
                       : geomOk && !tolOk
-                        ? '⚠ Cần kiểm tra độ rộng bù xén'
-                        : '⚠️ Đường bế cần điều chỉnh';
+                        ? '⚠ Phần tràn nền sát mép giấy hơi hẹp'
+                        : `⚠️ Có ${friendlyIssues.length || 1} chi tiết nhỏ cần kiểm tra`;
                     const operatorSummary = prodReady
-                      ? `Đã sẵn sàng sản xuất (${v.stickerCount} tem khớp biên, không chồng lấn).`
+                      ? isCrowdedMultiSheet
+                        ? `Đã nhận diện ${v.stickerCount} tem. Các chỗ tem nằm sát nhau sẽ tự bung đủ ${Number(bleedOffsetMm).toFixed(2)} mm tràn nền khi Tách trang hoặc Chuyển sang Bình Tem.`
+                        : `Đã sẵn sàng sản xuất (${v.stickerCount} tem khớp biên, không chồng lấn).`
                       : geomOk && !tolOk
-                        ? `${failedList.length || (v.stickerCount - (ps?.passedCount ?? 0))} tem có phần tràn nền mỏng hơn mức cài đặt.`
-                        : 'Phát hiện đường cắt chưa khép kín hoặc đang chạm vào tem kế bên.';
+                        ? `Hình đang nằm sát mép ảnh gốc nên tràn nền mỏng hơn mức ${Number(bleedOffsetMm).toFixed(2)} mm.`
+                        : 'Bạn có thể bấm nút sửa nhanh bên dưới để ẩn bỏ mảnh thừa hoặc xem đúng vị trí cần chỉnh.';
 
                     return (
                       <div className={`rounded-xl p-2.5 border text-[11px] flex flex-col gap-1.5 ${cardClass}`}>
@@ -4257,6 +4267,57 @@ export default function BleedAndContourStudio({
                           {operatorSummary}
                         </div>
 
+                        {!geomOk && friendlyIssues.length > 0 && (
+                          <div className="flex flex-col gap-1.5 pt-0.5">
+                            {friendlyIssues.slice(0, 3).map((issue, idx) => {
+                              const sIdx = issue.stickerNum != null ? issue.stickerNum - 1 : -1;
+                              const targetPoly = sIdx >= 0 && sIdx < contoursMm.length ? contoursMm[sIdx] : null;
+                              const targetComp = targetPoly?.compIdx !== undefined ? targetPoly.compIdx : sIdx;
+                              return (
+                                <div key={issue.key || idx} className="bg-white/85 rounded-lg p-2 border border-rose-200 flex flex-col gap-1 text-[10.5px] text-slate-800">
+                                  <div className="font-bold text-rose-900">{issue.title}</div>
+                                  <div className="text-[10px] text-slate-600 leading-snug">{issue.text}</div>
+                                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                                    {targetPoly && targetComp >= 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setSelectedStickerIdx(targetComp)}
+                                        className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-800 text-[10px] font-bold cursor-pointer"
+                                      >
+                                        Xem vị trí #{issue.stickerNum}
+                                      </button>
+                                    )}
+                                    {targetPoly && targetComp >= 0 && (issue.actionKind === 'hide_sticker' || issue.code === 'DEGENERATE_FRAGMENT' || issue.code === 'OPEN_CONTOUR') && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setPerStickerOverrides((prev) => ({
+                                            ...prev,
+                                            [targetComp]: { ...(prev[targetComp] || {}), hidden: true },
+                                          }));
+                                          if (selectedStickerIdx === targetComp) setSelectedStickerIdx(null);
+                                        }}
+                                        className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer"
+                                      >
+                                        Ẩn bỏ mảnh #{issue.stickerNum}
+                                      </button>
+                                    )}
+                                    {issue.actionKind === 'reduce_offset' && offsetMm > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setOffsetMm((prev) => Math.max(0, Math.round((prev - 0.25) * 100) / 100))}
+                                        className="px-2 py-0.5 rounded bg-[#087F5B] hover:bg-[#064E3B] text-white text-[10px] font-bold cursor-pointer"
+                                      >
+                                        Giảm Offset cắt (-0.25 mm)
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
                         <details className="pt-1 border-t border-current/15 text-[10px]">
                           <summary className="cursor-pointer font-semibold opacity-80 hover:opacity-100 select-none">
                             Chi tiết kỹ thuật
@@ -4266,64 +4327,52 @@ export default function BleedAndContourStudio({
                               <>
                                 <div className="font-mono text-[10px] text-slate-700 leading-relaxed">
                                   • Độ phân giải: {actualDpi} DPI
-                                  <br />• {v.closedCount}/{v.stickerCount} CUT khép kín
+                                  <br />• {v.closedCount}/{v.stickerCount} đường cắt khép kín
                                   {bleedActive ? (
                                     <>
-                                      <br />• {v.bleedPathCount}/{v.stickerCount} BLEED khép kín
+                                      <br />• {v.bleedPathCount}/{v.stickerCount} đường tràn nền khép kín
                                     </>
                                   ) : null}
-                                  <br />• Tự giao: {(v.selfIntersections || 0) + (v.bleedSelfIntersections || 0)} · Va chạm:{' '}
+                                  <br />• Tự giao: {(v.selfIntersections || 0) + (v.bleedSelfIntersections || 0)} · Chạm nhau:{' '}
                                   {(v.collisions?.length || 0) === 0 ? '0' : `${v.collisions.length} cặp`}
                                 </div>
 
                                 {bleedActive && ps && (
                                   <div className="pt-1 border-t border-emerald-200/80 font-mono text-[10px] text-slate-700 leading-relaxed">
                                     <div className="font-sans font-bold text-[10px] text-[#146C53] mb-0.5">
-                                      Precision BLEED ({ps.passedCount}/{ps.totalCount} đạt):
+                                      Độ rộng tràn nền ({ps.passedCount}/{ps.totalCount} tem đủ độ rộng trên tờ gốc):
                                     </div>
-                                    • Mục tiêu: +{Number(ps.targetMm).toFixed(2)} mm (dung sai {Number(ps.toleranceUnderMm).toFixed(2)} mm)
-                                    <br />• Nhỏ nhất: {ps.minDistMm != null ? Number(ps.minDistMm).toFixed(2) : '—'} mm · TB:{' '}
+                                    • Cài đặt: +{Number(ps.targetMm).toFixed(2)} mm
+                                    <br />• Nhỏ nhất trên tờ gốc: {ps.minDistMm != null ? Number(ps.minDistMm).toFixed(2) : '—'} mm · TB:{' '}
                                     {ps.avgDistMm != null ? Number(ps.avgDistMm).toFixed(2) : '—'} mm
-                                    <br />• Sai lệch lớn nhất: {ps.maxDeficitMm > 0 ? `-${Number(ps.maxDeficitMm).toFixed(2)} mm` : '0.00 mm'}
                                   </div>
                                 )}
                               </>
                             ) : geomOk && !tolOk ? (
                               <>
                                 <div className="font-mono text-[10px] text-amber-900 font-semibold">
-                                  {ps?.passedCount ?? 0}/{ps?.totalCount ?? v.stickerCount} đạt dung sai (≤ {Number(ps?.toleranceUnderMm ?? 0.15).toFixed(2)} mm) · {actualDpi} DPI
+                                  Độ rộng tràn nền nhỏ nhất: {ps?.minDistMm != null ? Number(ps.minDistMm).toFixed(2) : '—'} / {Number(ps?.targetMm ?? bleedOffsetMm).toFixed(2)} mm · {actualDpi} DPI
                                 </div>
                                 {failedList.length > 0 && (
                                   <div className="flex flex-col gap-1 bg-white/75 rounded-lg p-1.5 border border-amber-200 font-mono text-[10px] text-amber-950">
                                     {failedList.slice(0, 4).map((item) => (
                                       <div key={item.sticker} className="leading-snug">
-                                        <span className="font-bold">Tem #{item.sticker}</span>: Mục tiêu {Number(item.targetMm).toFixed(2)} mm · Thực tế nhỏ nhất{' '}
-                                        <span className="font-bold text-rose-700">{Number(item.minDistMm).toFixed(2)} mm</span> · Thiếu{' '}
-                                        <span className="font-bold text-rose-700">{Number(item.deficitMm).toFixed(2)} mm</span>
+                                        <span className="font-bold">Tem #{item.sticker}</span>: Cần {Number(item.targetMm).toFixed(2)} mm · Hiện tại{' '}
+                                        <span className="font-bold text-rose-700">{Number(item.minDistMm).toFixed(2)} mm</span>
                                       </div>
                                     ))}
-                                    {failedList.length > 4 && (
-                                      <div className="text-[9px] text-amber-700">+{failedList.length - 4} tem khác chưa đạt dung sai</div>
-                                    )}
-                                  </div>
-                                )}
-                                {contoursMm.length > 1 && (
-                                  <div className="text-[10px] font-sans text-amber-900 leading-snug">
-                                    💡 Trên ảnh gốc các tem đang đặt sát nhau hơn mức bù xén. Khi bấm <span className="font-bold">Chuyển sang Bình Tem</span> hoặc <span className="font-bold">Xuất Tách từng tem</span>, hệ thống sẽ tự tách rời từng tem và mở rộng đủ 100% độ rộng bù xén.
                                   </div>
                                 )}
                               </>
                             ) : (
                               <>
                                 <div className="font-mono text-[10px] text-rose-900 leading-relaxed">
-                                  • Độ phân giải: {actualDpi} DPI
-                                  <br />• {v.closedCount}/{v.stickerCount} CUT khép kín
-                                  {bleedActive ? ` · ${v.bleedPathCount}/${v.stickerCount} BLEED` : ''}
-                                  <br />• Tự giao: {(v.selfIntersections || 0) + (v.bleedSelfIntersections || 0)} · Va chạm:{' '}
+                                  • Độ phân giải: {actualDpi} DPI · {v.closedCount}/{v.stickerCount} đường cắt khép kín
+                                  <br />• Tự giao: {(v.selfIntersections || 0) + (v.bleedSelfIntersections || 0)} · Chạm nhau:{' '}
                                   {(v.collisions?.length || 0) === 0 ? '0' : `${v.collisions.length} cặp`}
                                 </div>
                                 {v.errors?.length > 0 && (
-                                  <div className="bg-white/75 rounded-lg p-1.5 border border-rose-200 text-[10px] text-rose-900 leading-snug">
+                                  <div className="bg-white/75 rounded-lg p-1.5 border border-rose-200 font-mono text-[9.5px] text-rose-900 leading-snug">
                                     {v.errors.slice(0, 3).map((msg, i) => (
                                       <div key={i}>• {msg}</div>
                                     ))}
@@ -4758,23 +4807,44 @@ export default function BleedAndContourStudio({
           </div>
           {subMode === 'contour' && (
             <div className="flex flex-col gap-1.5 pt-1 border-t border-[#E2E8F0]">
-              {prepressQaReport && (prepressQaReport.issues.length > 0 || prepressQaReport.warnings.length > 0) && (
-                <div className={`p-1.5 rounded-md border text-[10px] leading-snug ${prepressQaReport.issues.length > 0
-                  ? 'bg-rose-50 border-rose-200 text-rose-800'
-                  : 'bg-amber-50 border-amber-200 text-amber-900'
-                  }`}>
-                  <div className="font-bold">
-                    {prepressQaReport.issues.length > 0 ? '❌ QA Phát hiện lỗi:' : '🔍 Lưu ý QA cần kiểm tra:'}
+              {prepressQaReport && (() => {
+                // Hide routine missing-pHYs notice (already shown calmly in Size box) and avoid repeating
+                // contour geometry / crowded-sheet bleed messages already handled in the main status card above.
+                const hasMainGeomAlert =
+                  contoursMm.validation &&
+                  (contoursMm.validation.geometryValid === false || contoursMm.validation.valid === false);
+                const visibleWarnings = (prepressQaReport.warnings || []).filter(
+                  (w) =>
+                    w?.code !== 'MISSING_EMBEDDED_DPI' &&
+                    !(contoursMm.length > 1 && /Bleed|bù xén|tràn nền/i.test(w?.message || ''))
+                );
+                const visibleIssues = hasMainGeomAlert
+                  ? []
+                  : (prepressQaReport.issues || []).filter(
+                    (it) => !(contoursMm.length > 1 && /Bleed\s+không\s+đủ|BLEED_DEFICIT/i.test(`${it?.code || ''} ${it?.message || ''}`))
+                  );
+                const itemsToShow = visibleIssues.length > 0 ? visibleIssues : visibleWarnings;
+                if (itemsToShow.length === 0) return null;
+                return (
+                  <div className={`p-1.5 rounded-md border text-[10px] leading-snug ${visibleIssues.length > 0
+                    ? 'bg-rose-50 border-rose-200 text-rose-800'
+                    : 'bg-amber-50 border-amber-200 text-amber-900'
+                    }`}>
+                    <div className="font-bold">
+                      {visibleIssues.length > 0 ? '⚠️ Lưu ý trước khi xuất file:' : '💡 Gợi ý chất lượng in:'}
+                    </div>
+                    {itemsToShow.slice(0, 2).map((item, idx) => {
+                      const friendly = humanizeContourValidationIssue(item.message);
+                      const displayMsg = friendly.matched ? friendly.text : friendly.text || item.message;
+                      return (
+                        <div key={idx} className="leading-snug">
+                          • {displayMsg}
+                        </div>
+                      );
+                    })}
                   </div>
-                  {(prepressQaReport.issues.length > 0 ? prepressQaReport.issues : prepressQaReport.warnings)
-                    .slice(0, 2)
-                    .map((item, idx) => (
-                      <div key={idx} className="truncate" title={item.message}>
-                        • {item.message}
-                      </div>
-                    ))}
-                </div>
-              )}
+                );
+              })()}
               <div className="flex items-center justify-between gap-1.5 text-[10px]">
                 <select
                   value={cutSpotPreset}

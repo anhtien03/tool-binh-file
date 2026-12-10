@@ -131,6 +131,19 @@ export function humanizePrintKitMessage(rawMessage, context = {}) {
     };
   }
 
+  // 4b. Contour geometry / DPI messages (friendly everyday Vietnamese)
+  const contourFriendly = humanizeContourValidationIssue(raw);
+  if (contourFriendly && contourFriendly.matched) {
+    return {
+      title: contourFriendly.title,
+      detail: contourFriendly.text,
+      severity: contourFriendly.severity,
+      code: contourFriendly.code,
+      raw,
+      actions: [],
+    };
+  }
+
   // 5. Fallback: strip internal template/job IDs while keeping raw intact
   const cleaned = stripInternalPrintKitTokens(raw);
   const isErrorLike = /\b(error|block|blocked|failed|fatal|invalid)\b|lỗi|không thể/i.test(raw);
@@ -184,4 +197,133 @@ export function formatFriendlyStatusBadge(status, metrics = {}) {
     sublabel: 'Hệ thống đang xác thực dữ liệu dàn trang',
     tone: 'warning',
   };
+}
+
+/**
+ * Translate a raw contour/QA validation string (e.g. "Tem #14: CUT suy biến",
+ * "dist(first,last) > 1e-4", "pHYs DPI", "tự giao", "chồng lấn") into plain,
+ * non-jargon Vietnamese understood by any user or print operator.
+ */
+export function humanizeContourValidationIssue(rawMessage) {
+  const raw = String(rawMessage || '').trim();
+  if (!raw) {
+    return { matched: false, key: '', stickerNum: null, title: '', text: '', actionKind: null, severity: 'info', code: 'EMPTY' };
+  }
+
+  const stickerMatch = raw.match(/(?:Tem|Sticker)\s*#?(\d+)/i);
+  const stickerNum = stickerMatch ? Number(stickerMatch[1]) : null;
+  const label = stickerNum ? `Mảnh/Tem #${stickerNum}` : 'Một chi tiết nhỏ';
+
+  if (/pHYs\s*DPI|MISSING_EMBEDDED_DPI/i.test(raw)) {
+    return {
+      matched: true,
+      key: 'dpi_default',
+      stickerNum: null,
+      title: 'Đang tính khổ in theo chuẩn 300 DPI',
+      text: 'Ảnh chưa lưu sẵn khổ giấy — hệ thống đang tính theo chuẩn 300 DPI (bạn có thể đổi Rộng/Cao mm nếu muốn in cỡ khác).',
+      actionKind: null,
+      severity: 'info',
+      code: 'MISSING_EMBEDDED_DPI',
+      hideFromAlertBanner: true,
+    };
+  }
+
+  if (/LOW_PRINT_DPI|DPI\s+thấp|<\s*150\s*DPI/i.test(raw)) {
+    return {
+      matched: true,
+      key: 'low_dpi',
+      stickerNum: null,
+      title: 'Ảnh hơi thấp độ phân giải so với khổ in',
+      text: 'Ảnh có thể hơi mờ nếu in khổ quá lớn — nên kiểm tra lại kích thước in (mm) hoặc dùng ảnh nét hơn.',
+      actionKind: null,
+      severity: 'warning',
+      code: 'LOW_PRINT_DPI',
+    };
+  }
+
+  if (/suy\s*biến|<\s*3\s*điểm|NaN\/Infinity/i.test(raw)) {
+    return {
+      matched: true,
+      key: `degenerate_${stickerNum ?? 'any'}`,
+      stickerNum,
+      title: `${label} quá nhỏ, không thể bế cắt`,
+      text: `${label} là chấm/nét quá bé (không đủ diện tích cho lưỡi dao bế). Bạn có thể bấm ẩn bỏ mảnh này hoặc tăng nhẹ thanh Lọc rác.`,
+      actionKind: stickerNum ? 'hide_sticker' : 'increase_min_area',
+      severity: 'warning',
+      code: 'DEGENERATE_FRAGMENT',
+    };
+  }
+
+  if (/không\s+khép\s+kín|dist\(first,\s*last\)|closed\s*!==\s*true/i.test(raw)) {
+    return {
+      matched: true,
+      key: `unclosed_${stickerNum ?? 'any'}`,
+      stickerNum,
+      title: `Đường cắt ${stickerNum ? `Tem #${stickerNum}` : ''} đang bị hở nét`,
+      text: `${stickerNum ? `Tem #${stickerNum}` : 'Một đường cắt'} là nét rời chưa khép kín vòng nên máy bế không cắt rời được. Hãy ẩn bỏ nếu là nét thừa.`,
+      actionKind: stickerNum ? 'hide_sticker' : null,
+      severity: 'warning',
+      code: 'OPEN_CONTOUR',
+    };
+  }
+
+  if (/tự\s*giao|self-intersection/i.test(raw)) {
+    return {
+      matched: true,
+      key: `self_intersect_${stickerNum ?? 'any'}`,
+      stickerNum,
+      title: `Đường cắt ${stickerNum ? `Tem #${stickerNum}` : ''} bị xoắn nhẹ ở góc hẹp`,
+      text: `${stickerNum ? `Tem #${stickerNum}` : 'Một đường cắt'} có góc nhọn gấp khúc làm nét cắt tự bắt chéo — hãy giảm nhẹ độ Bo góc hoặc Offset đường CẮT.`,
+      actionKind: stickerNum ? 'select_sticker' : null,
+      severity: 'warning',
+      code: 'SELF_INTERSECTION',
+    };
+  }
+
+  const pairMatch = raw.match(/#?(\d+)\s*(?:và|&|-|,|với)\s*(?:Tem\s*)?#?(\d+)/i);
+  if (/va\s*chạm|chồng\s*lấn|chạm\s*nhau|cắt\s*nhau|overlap|collision/i.test(raw)) {
+    const pairLabel = pairMatch ? `Tem #${pairMatch[1]} và Tem #${pairMatch[2]}` : 'Hai tem nằm sát nhau';
+    return {
+      matched: true,
+      key: pairMatch ? `collision_${pairMatch[1]}_${pairMatch[2]}` : 'collision_any',
+      stickerNum: pairMatch ? Number(pairMatch[1]) : stickerNum,
+      title: `${pairLabel} có đường cắt chạm nhau`,
+      text: `${pairLabel} đặt quá sát nên đường cắt chạm nhau — hãy giảm nhẹ Offset đường CẮT hoặc dùng nút Tách từng tem.`,
+      actionKind: 'reduce_offset',
+      severity: 'warning',
+      code: 'CONTOUR_COLLISION',
+    };
+  }
+
+  return {
+    matched: false,
+    key: raw,
+    stickerNum,
+    title: 'Lưu ý kiểm tra đường cắt',
+    text: stripInternalPrintKitTokens(raw).replace(/^Cảnh báo hình học:\s*/i, ''),
+    actionKind: stickerNum ? 'select_sticker' : null,
+    severity: 'warning',
+    code: 'OTHER_CONTOUR_ISSUE',
+  };
+}
+
+/**
+ * Deduplicate multiple raw engine errors that refer to the same sticker/root cause
+ * (for example when a degenerate fragment emits 3 separate raw errors at once)
+ * and return clean, friendly items ready for UI display + 1-click fix buttons.
+ */
+export function dedupeAndHumanizeContourErrors(rawErrors = []) {
+  if (!Array.isArray(rawErrors) || rawErrors.length === 0) return [];
+  const byStickerOrKey = new Map();
+  for (const msg of rawErrors) {
+    const item = humanizeContourValidationIssue(msg);
+    if (item.hideFromAlertBanner) continue;
+    const dedupeKey = item.stickerNum != null ? `sticker_${item.stickerNum}` : item.key;
+    const existing = byStickerOrKey.get(dedupeKey);
+    // Prefer 'DEGENERATE_FRAGMENT' description when both degenerate + unclosed fire on the same fragment
+    if (!existing || (item.code === 'DEGENERATE_FRAGMENT' && existing.code !== 'DEGENERATE_FRAGMENT')) {
+      byStickerOrKey.set(dedupeKey, item);
+    }
+  }
+  return Array.from(byStickerOrKey.values());
 }
