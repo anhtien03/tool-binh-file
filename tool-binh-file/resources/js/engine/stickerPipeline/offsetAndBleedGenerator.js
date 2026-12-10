@@ -223,8 +223,8 @@ export function generateOffsetAndBleedFromModels(detectedModels, pageWmm, pageHm
   const models = Array.isArray(detectedModels)
     ? detectedModels
     : Array.isArray(detectedModels?.detectedModels)
-    ? detectedModels.detectedModels
-    : [];
+      ? detectedModels.detectedModels
+      : [];
 
   if (models.length === 0 || !(pageWmm > 0) || !(pageHmm > 0)) {
     return { cutContours: [], bleedContours: [], rawBaseContours: [] };
@@ -248,8 +248,8 @@ export function generateOffsetAndBleedFromModels(detectedModels, pageWmm, pageHm
     tracedSizePx && tracedSizePx.w > 0 && tracedSizePx.h > 0
       ? Math.max(pageWmm / tracedSizePx.w, pageHmm / tracedSizePx.h)
       : Number(models[0]?.mmPerPx) > 0
-      ? Number(models[0].mmPerPx)
-      : Math.max(pageWmm, pageHmm) / 1024;
+        ? Number(models[0].mmPerPx)
+        : Math.max(pageWmm, pageHmm) / 1024;
 
   // Potrace / Illustrator pixel-corridor tolerance (~0.55 px by default so binary 0/255 raster pixel shelves
   // never explode into dozens of micro-nodes, scaled cleanly when user adjusts simplifyMm around 0.18 mm default)
@@ -298,11 +298,13 @@ export function generateOffsetAndBleedFromModels(detectedModels, pageWmm, pageHm
     let cutPoly = null;
     let rawBasePoly = model.primaryOuterMm;
 
-    const cutArcTolMm = Math.max(0.012, maxBezierErr * 0.28);
+    const cutArcTolMm = Math.max(0.018, maxBezierErr * 0.32);
+    const cutFlatnessMm = Math.max(0.016, cutArcTolMm * 0.85);
     if (satellites.length === 0) {
       cutPoly = clipper2OffsetContourMm(model.primaryOuterMm, localOffsetMm, {
         joinType: 'round',
         arcToleranceMm: cutArcTolMm,
+        flatnessMm: cutFlatnessMm,
         maxBezierErrorMm: maxBezierErr,
         cornerAngleDeg,
         illustratorLowNode: true,
@@ -321,7 +323,8 @@ export function generateOffsetAndBleedFromModels(detectedModels, pageWmm, pageHm
         for (let k = 0; k < allBaseLoops.length; k++) {
           const off = clipper2OffsetContourMm(allBaseLoops[k], localOffsetMm, {
             joinType: 'round',
-            arcToleranceMm: 0.016,
+            arcToleranceMm: cutArcTolMm,
+            flatnessMm: cutFlatnessMm,
             maxBezierErrorMm: fastPreUnionBezErr,
             cornerAngleDeg,
             offsetHoles: false,
@@ -356,10 +359,10 @@ export function generateOffsetAndBleedFromModels(detectedModels, pageWmm, pageHm
         // 1. Pure Boolean Union ONLY if offset loops' BBoxes actually touch/overlap (0.000 mm bridge bloat)
         const unioned = doAnyPolyBboxesOverlap(offsetLoops, 0.005)
           ? clipper2UnionContoursMm(offsetLoops, {
-              bridgeGapMm: 0,
-              maxBezierErrorMm: maxBezierErr,
-              cornerAngleDeg,
-            })
+            bridgeGapMm: 0,
+            maxBezierErrorMm: maxBezierErr,
+            cornerAngleDeg,
+          })
           : offsetLoops;
 
         if (unioned.length === 1) {
@@ -369,7 +372,8 @@ export function generateOffsetAndBleedFromModels(detectedModels, pageWmm, pageHm
           const baseBridgeGapMm = Math.max(
             0.65,
             effMergeGapMm * 1.45,
-            (Number(model.maxBridgeGapMm) || 0) + Math.max(0, -localOffsetMm) * 2
+            (Number(model.maxBridgeGapMm) || 0) + Math.max(0, -localOffsetMm) * 2,
+            localOffsetMm < 0 ? estimateMaxBboxGapToPrimaryMm(unioned) + 0.9 : 0
           );
           let bridged = clipper2BridgeSatellitesLocallyMm(unioned, {
             bridgeGapMm: baseBridgeGapMm,
@@ -416,6 +420,7 @@ export function generateOffsetAndBleedFromModels(detectedModels, pageWmm, pageHm
       const hOff = clipper2OffsetContourMm(hLoop, -localOffsetMm, {
         joinType: 'round',
         arcToleranceMm: cutArcTolMm,
+        flatnessMm: cutFlatnessMm,
         maxBezierErrorMm: maxBezierErr,
         cornerAngleDeg,
         offsetHoles: false,
@@ -475,6 +480,8 @@ export function generateOffsetAndBleedFromModels(detectedModels, pageWmm, pageHm
     }
 
     cutPoly.holesMm = builtHoles;
+    cutPoly.baseLoopsMm = [model.primaryOuterMm, ...satellites];
+    cutPoly.baseHolesMm = verifiedHoles;
     cutPoly.compIdx = groupId;
     cutPoly.groupId = groupId;
     cutPoly.provenance = 'PNG_ALPHA_CLIPPER2';
@@ -522,6 +529,11 @@ export function generateOffsetAndBleedFromModels(detectedModels, pageWmm, pageHm
     if (rc && orig) {
       rc.compIdx = orig.compIdx;
       rc.groupId = orig.groupId;
+      if (orig.baseLoopsMm !== undefined) rc.baseLoopsMm = orig.baseLoopsMm;
+      if (orig.baseHolesMm !== undefined) rc.baseHolesMm = orig.baseHolesMm;
+      if (Array.isArray(orig.holesMm) && (!Array.isArray(rc.holesMm) || rc.holesMm.length === 0)) {
+        rc.holesMm = orig.holesMm;
+      }
       rc.provenance = 'PNG_ALPHA_CLIPPER2';
       rc.closed = true;
       rc.winding = 'CW';
@@ -531,7 +543,8 @@ export function generateOffsetAndBleedFromModels(detectedModels, pageWmm, pageHm
   // Generate exact Clipper2 BLEED contours + neighbor CUT clamping
   let bleedContours = [];
   if (effBleedMm > 0.05 && resolvedCutContours.length > 0) {
-    const bleedArcTolMm = Math.max(0.015, maxBezierErr * 0.35);
+    const bleedArcTolMm = Math.max(0.05, maxBezierErr * 1.1);
+    const bleedBezErrMm = Math.max(0.12, maxBezierErr * 3.0);
     bleedContours = resolvedCutContours.map((c) => {
       if (!c) return null;
       // Pass outer vertex ring directly without .beziersMm re-subdivision or unused bleed interior hole erosion
@@ -540,7 +553,7 @@ export function generateOffsetAndBleedFromModels(detectedModels, pageWmm, pageHm
       outerPtsOnly.provenance = c.provenance;
       return clipper2GenerateBleedFromCutMm(outerPtsOnly, effBleedMm, {
         arcToleranceMm: bleedArcTolMm,
-        maxBezierErrorMm: maxBezierErr,
+        maxBezierErrorMm: bleedBezErrMm,
         cornerAngleDeg,
         offsetHoles: false,
       });
@@ -559,7 +572,7 @@ export function generateOffsetAndBleedFromModels(detectedModels, pageWmm, pageHm
       if (subCut.length > 1 && doAnyPolyBboxesOverlap(subBleed, 0.2)) {
         const subClamped = clipper2ClampBleedsAgainstNeighborCutsMm(subCut, subBleed, {
           minClearanceMm: 0.14,
-          maxBezierErrorMm: maxBezierErr,
+          maxBezierErrorMm: bleedBezErrMm,
         });
         bleedContours = bleedContours.slice();
         for (let k = 0; k < nonHoleIndices.length; k++) {

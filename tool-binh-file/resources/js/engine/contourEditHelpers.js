@@ -1501,6 +1501,10 @@ export function applyCornerRoundingMm(poly, cornerRadiusMm = 0) {
   rounded.beziersMm = beziers.length >= 3 ? beziers : buildLineBeziersFromPoly(rounded);
   rounded.closed = true;
   if (poly.compIdx !== undefined) rounded.compIdx = poly.compIdx;
+  if (poly.groupId !== undefined) rounded.groupId = poly.groupId;
+  if (poly.baseLoopsMm !== undefined) rounded.baseLoopsMm = poly.baseLoopsMm;
+  if (poly.baseHolesMm !== undefined) rounded.baseHolesMm = poly.baseHolesMm;
+  if (poly.holesMm !== undefined) rounded.holesMm = poly.holesMm;
   if (poly.provenance !== undefined) rounded.provenance = poly.provenance;
   if (poly.coordinateSystem !== undefined) rounded.coordinateSystem = poly.coordinateSystem;
   if (poly.winding !== undefined) rounded.winding = poly.winding;
@@ -1802,8 +1806,18 @@ export function mergeSelectedContours(contoursMm, selectedIndices = [], options 
 
   mergedCut.closed = true;
   mergedCut.compIdx = firstPoly?.compIdx !== undefined ? firstPoly.compIdx : firstPos;
+  if (firstPoly?.groupId !== undefined) mergedCut.groupId = firstPoly.groupId;
   mergedCut.provenance = firstPoly?.provenance;
   mergedCut.mergedFrom = mergedCompIds;
+  const combinedBaseLoops = [];
+  const combinedBaseHoles = [];
+  for (const pos of matchedPositions) {
+    const p = contoursMm[pos];
+    if (Array.isArray(p?.baseLoopsMm)) combinedBaseLoops.push(...p.baseLoopsMm);
+    if (Array.isArray(p?.baseHolesMm)) combinedBaseHoles.push(...p.baseHolesMm);
+  }
+  if (combinedBaseLoops.length > 0) mergedCut.baseLoopsMm = combinedBaseLoops;
+  if (combinedBaseHoles.length > 0) mergedCut.baseHolesMm = combinedBaseHoles;
 
   // Also merge / recompute corresponding bleed contour
   const oldBleeds = Array.isArray(contoursMm.bleedContoursMm) ? contoursMm.bleedContoursMm : null;
@@ -3063,9 +3077,9 @@ export function upgradeRasterBleedsWithClipper2(
   const clampedBleeds =
     clampNeighborBleeds && tracedContours.length >= 2
       ? clipper2ClampBleedsAgainstNeighborCutsMm(tracedContours, rawBleeds, {
-          minClearanceMm: 0.15,
-          maxBezierErrorMm: 0.005,
-        })
+        minClearanceMm: 0.15,
+        maxBezierErrorMm: 0.005,
+      })
       : rawBleeds;
 
   for (let i = 0; i < clampedBleeds.length; i++) {

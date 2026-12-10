@@ -202,20 +202,20 @@ export default function BleedAndContourStudio({
   // so bleed fills with pure clean edge color (e.g. #ffffff) instead of dark gray outline artifacts.
   const printArtworkCanvas = useMemo(() => {
     if (!renderedCanvas) return null;
-    const isOpaqueAutoSplitSheet =
+    const isOpaquePrintedDielineSheet =
       dielineMode === DIELINE_MODES.PNG_ALPHA &&
-      contoursMm?.alphaEngineDiagnostics?.hasTransparency === false;
+      contoursMm?.alphaEngineDiagnostics?.isPrintedDielineSheet === true;
     if (
       subMode === 'contour' &&
-      (dielineMode === DIELINE_MODES.PRINTED_OUTLINE || isOpaqueAutoSplitSheet) &&
+      (dielineMode === DIELINE_MODES.PRINTED_OUTLINE || isOpaquePrintedDielineSheet) &&
       stripPrintedOutlineOnPrint &&
       Array.isArray(contoursMm) &&
       contoursMm.length > 0
     ) {
       try {
         return erasePrintedOutlineAlongContoursOnCanvas(renderedCanvas, contoursMm, sizeMm.w, sizeMm.h, {
-          inwardBandMm: isOpaqueAutoSplitSheet ? 0.38 : 0.65,
-          outwardBandMm: isOpaqueAutoSplitSheet ? 0.45 : 0.9,
+          inwardBandMm: isOpaquePrintedDielineSheet ? 0.38 : 0.65,
+          outwardBandMm: isOpaquePrintedDielineSheet ? 0.45 : 0.9,
           fillRgb: [255, 255, 255],
         });
       } catch {
@@ -4294,6 +4294,11 @@ export default function BleedAndContourStudio({
                                     {failedList.length > 4 && (
                                       <div className="text-[9px] text-amber-700">+{failedList.length - 4} tem khác chưa đạt dung sai</div>
                                     )}
+                                  </div>
+                                )}
+                                {contoursMm.length > 1 && (
+                                  <div className="text-[10px] font-sans text-amber-900 leading-snug">
+                                    💡 Trên ảnh gốc các tem đang đặt sát nhau hơn mức bù xén. Khi bấm <span className="font-bold">Chuyển sang Bình Tem</span> hoặc <span className="font-bold">Xuất Tách từng tem</span>, hệ thống sẽ tự tách rời từng tem và mở rộng đủ 100% độ rộng bù xén.
                                   </div>
                                 )}
                               </>

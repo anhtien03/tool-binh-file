@@ -906,3 +906,100 @@ test('TC-25: Sub-pixel 0.00mm PNG CutContour accuracy (<= 0.015mm / <= 0.18px me
   const deepNotchPts = notchOut[0].filter(([mx, my]) => mx >= 218 * mmPerPx && mx <= 242 * mmPerPx && my <= 315 * mmPerPx && my >= 290 * mmPerPx);
   assert.ok(deepNotchPts.length >= 2, 'Local satellite bridge must preserve 100% of opposite narrow U-notch without global webbing');
 });
+
+test('TC-26: Opaque White-BG Cartoon Sticker (+0.25mm Cut + 1.75mm Bleed) has 0 white-paper moat, 0 zebra spokes, intact interior white, & clean per_sticker backing', withScopedMockDom(async () => {
+  const W = 440, H = 440;
+  const mmPerPx = 25.4 / 300;
+  const wMm = W * mmPerPx, hMm = H * mmPerPx;
+  const cx = 220, cy = 220, rArt = 132, rInnerFill = 121;
+  // Opaque white paper background (alpha = 255 everywhere, simulating flattened JPEG/opaque PNG sticker sheet)
+  const rgba = new Uint8ClampedArray(W * H * 4).fill(255);
+
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const dx = x - cx, dy = y - cy;
+      const d = Math.hypot(dx, dy);
+      if (d > rArt) continue;
+      const i = (y * W + x) * 4;
+      if (d > rInnerFill) {
+        // 11px (~0.93mm) thick black cartoon outline around the sticker
+        rgba[i] = 18; rgba[i + 1] = 20; rgba[i + 2] = 26; rgba[i + 3] = 255;
+      } else if (Math.hypot(dx, dy + 42) <= 28) {
+        // Interior white fur/helmet detail inside the sticker (must stay crisp white!)
+        rgba[i] = 252; rgba[i + 1] = 252; rgba[i + 2] = 254; rgba[i + 3] = 255;
+      } else if (dx < 0) {
+        // Left half: Vivid Cat Orange
+        rgba[i] = 244; rgba[i + 1] = 136; rgba[i + 2] = 28; rgba[i + 3] = 255;
+      } else {
+        // Right half: Royal Space Blue
+        rgba[i] = 16; rgba[i + 1] = 58; rgba[i + 2] = 176; rgba[i + 3] = 255;
+      }
+    }
+  }
+
+  const rawCanvas = createRasterTestCanvas(W, H, rgba);
+  const transparentCanvas = buildPaperTransparentCanvas(rawCanvas);
+  const contours = extractSmoothPngAlphaContours(rawCanvas, wMm, hMm, {
+    offsetMm: 0.25,
+    bleedOffsetMm: 1.75,
+    autoSplitTouching: true,
+  });
+  assert.equal(contours.length, 1, 'Expected 1 cartoon sticker contour');
+  assert.ok(Array.isArray(contours[0].baseLoopsMm) && contours[0].baseLoopsMm.length >= 1, 'Expected true 0mm baseLoopsMm');
+
+  // 1) Direction 1 (`mode = 'auto'`): 0mm-guided Multi-Zone Lineart-Penetrating Harmonic Bleed
+  const autoCanvas = buildTransparentBleedExportCanvas(
+    rawCanvas,
+    transparentCanvas,
+    { w: wMm, h: hMm },
+    contours,
+    { applyBleedFill: true, mode: 'auto', bleedOffsetMm: 1.75 }
+  );
+  const autoData = autoCanvas._buf;
+
+  // Interior white patch at (cx, cy - 42) must remain crisp opaque white
+  const iw = ((cy - 42) * W + cx) * 4;
+  assert.equal(autoData[iw + 3], 255, 'Interior white detail must remain opaque');
+  assert.ok(autoData[iw] >= 245 && autoData[iw + 1] >= 245 && autoData[iw + 2] >= 245, 'Interior white detail must stay pure white');
+
+  // Sample 72 points around BOTH the +0.18mm cut-offset margin (r = rArt + 2.2px, INSIDE the +0.25mm CutContour!)
+  // and the outward bleed halo (r = rArt + 12px): zero white paper moat, zero dark black spokes!
+  let darkSpokes = 0;
+  let whiteMoatPixels = 0;
+  let chromaticBleedCount = 0;
+  for (let k = 0; k < 72; k++) {
+    const ang = (k / 72) * Math.PI * 2;
+    for (const rSample of [rArt + 2.2, rArt + 12.0]) {
+      const sx = Math.round(cx + Math.cos(ang) * rSample);
+      const sy = Math.round(cy + Math.sin(ang) * rSample);
+      const idx = (sy * W + sx) * 4;
+      const r = autoData[idx], g = autoData[idx + 1], b = autoData[idx + 2], a = autoData[idx + 3];
+      assert.equal(a, 255, `Expected full opaque bleed at r=${rSample}`);
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const sat = Math.max(r, g, b) - Math.min(r, g, b);
+      if (lum < 55) darkSpokes++;
+      if (rSample < rArt + 3 && lum > 246 && sat < 8) whiteMoatPixels++;
+      if (sat >= 40) chromaticBleedCount++;
+    }
+  }
+  assert.equal(darkSpokes, 0, `Expected 0 black outline leak spokes in auto bleed, got ${darkSpokes}`);
+  assert.equal(whiteMoatPixels, 0, `Expected 0 white-paper moat pixels inside +0.25mm CutContour margin, got ${whiteMoatPixels}`);
+  assert.ok(chromaticBleedCount >= 120, `Expected vivid chromatic multi-zone bleed around perimeter, got ${chromaticBleedCount}/144`);
+
+  // 2) Direction 2 (`mode = 'per_sticker'`): Clean uniform dominant theme backing
+  const themedCanvas = buildTransparentBleedExportCanvas(
+    rawCanvas,
+    transparentCanvas,
+    { w: wMm, h: hMm },
+    contours,
+    { applyBleedFill: true, mode: 'per_sticker', bleedOffsetMm: 1.75 }
+  );
+  const themedData = themedCanvas._buf;
+  const pLeft = (cy * W + (cx - rArt - 10)) * 4;
+  const pRight = (cy * W + (cx + rArt + 10)) * 4;
+  assert.equal(themedData[pLeft + 3], 255);
+  assert.equal(themedData[pLeft], themedData[pRight], 'per_sticker mode must fill uniform vector theme color around the sticker');
+  const themedSat = Math.max(themedData[pLeft], themedData[pLeft + 1], themedData[pLeft + 2]) -
+    Math.min(themedData[pLeft], themedData[pLeft + 1], themedData[pLeft + 2]);
+  assert.ok(themedSat >= 80, `per_sticker auto theme color must be vivid chromatic (got sat=${themedSat})`);
+}));
