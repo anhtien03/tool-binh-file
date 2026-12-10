@@ -340,7 +340,15 @@ function reparameterizeNewton(pts, u, bez) {
   return uOut;
 }
 
-function fitSchneiderOpenSpan(pts, tHat1, tHat2, maxErrorMm, outCmds, depth = 0) {
+function fitSchneiderOpenSpan(
+  pts,
+  tHat1,
+  tHat2,
+  maxErrorMm,
+  outCmds,
+  depth = 0,
+  straightChordCapMm = 0.002
+) {
   const n = pts.length;
   if (n < 2) return;
   if (n === 2) {
@@ -351,7 +359,7 @@ function fitSchneiderOpenSpan(pts, tHat1, tHat2, maxErrorMm, outCmds, depth = 0)
     return;
   }
 
-  // Check if entire open span is straight within 0.5 * maxErrorMm -> emit exact `L`!
+  // Check if entire open span is straight within adaptive tolerance -> emit exact `L`!
   const pStart = pts[0];
   const pEnd = pts[n - 1];
   const chordLen = dist(pStart, pEnd);
@@ -359,11 +367,23 @@ function fitSchneiderOpenSpan(pts, tHat1, tHat2, maxErrorMm, outCmds, depth = 0)
     let maxChordDev = 0;
     const dx = pEnd[0] - pStart[0];
     const dy = pEnd[1] - pStart[1];
+    const ux = dx / chordLen;
+    const uy = dy / chordLen;
+    let monotonic = true;
+    let prevProj = -1e-5;
     for (let i = 1; i < n - 1; i++) {
-      const dev = Math.abs((pts[i][0] - pStart[0]) * dy - (pts[i][1] - pStart[1]) * dx) / chordLen;
+      const rx = pts[i][0] - pStart[0];
+      const ry = pts[i][1] - pStart[1];
+      const proj = rx * ux + ry * uy;
+      if (proj + 1e-4 < prevProj) {
+        monotonic = false;
+        break;
+      }
+      prevProj = proj;
+      const dev = Math.abs(rx * uy - ry * ux);
       if (dev > maxChordDev) maxChordDev = dev;
     }
-    if (maxChordDev <= Math.min(0.002, maxErrorMm * 0.5)) {
+    if (monotonic && maxChordDev <= Math.min(straightChordCapMm, maxErrorMm * 0.5)) {
       outCmds.push({ type: 'L', to: [round4(pEnd[0]), round4(pEnd[1])] });
       return;
     }
@@ -417,28 +437,106 @@ function fitSchneiderOpenSpan(pts, tHat1, tHat2, maxErrorMm, outCmds, depth = 0)
   const leftEndTan = centerTan; // inward tangent at end of left span
   const rightStartTan = [-centerTan[0], -centerTan[1]]; // forward tangent at start of right span
 
-  fitSchneiderOpenSpan(pts.slice(0, sp + 1), tHat1, leftEndTan, maxErrorMm, outCmds, depth + 1);
-  fitSchneiderOpenSpan(pts.slice(sp), rightStartTan, tHat2, maxErrorMm, outCmds, depth + 1);
+  fitSchneiderOpenSpan(pts.slice(0, sp + 1), tHat1, leftEndTan, maxErrorMm, outCmds, depth + 1, straightChordCapMm);
+  fitSchneiderOpenSpan(pts.slice(sp), rightStartTan, tHat2, maxErrorMm, outCmds, depth + 1, straightChordCapMm);
+}
+
+function coalesceCollinearLineCmds(cmds, lineTolMm = 0.008) {
+  if (!Array.isArray(cmds) || cmds.length <= 3) return cmds;
+  const out = [cmds[0]];
+  let curStart = cmds[0].to;
+  for (let i = 1; i < cmds.length; i++) {
+    const cmd = cmds[i];
+    const prev = out[out.length - 1];
+    if (cmd.type === 'L' && prev.type === 'L' && curStart) {
+      const p0 = out.length >= 2 && out[out.length - 2].to ? out[out.length - 2].to : cmds[0].to;
+      const p1 = prev.to;
+      const p2 = cmd.to;
+      const dx = p2[0] - p0[0];
+      const dy = p2[1] - p0[1];
+      const chord = Math.hypot(dx, dy);
+      if (chord > 1e-6) {
+        const perp = Math.abs((p1[0] - p0[0]) * dy - (p1[1] - p0[1]) * dx) / chord;
+        const u1 = normalizeVec(sub(p1, p0));
+        const u2 = normalizeVec(sub(p2, p1));
+        if (perp <= lineTolMm && dot(u1, u2) > 0.9985) {
+          prev.to = [p2[0], p2[1]];
+          curStart = prev.to;
+          continue;
+        }
+      }
+    }
+    out.push(cmd);
+    curStart = cmd.to;
+  }
+  return out;
+}
+
+/**
+ * Clean any micro self-intersection / pinch loop from a smoothed 2D mm polygon ring
+ * using exact 64-bit Clipper2 `Union(FillRule.Positive)` without changing offset (0.000 mm).
+ */
+export function clipper2CleanPolygonLoopMm(pts, isHoleCcw = false) {
+  if (!Array.isArray(pts) || pts.length < 3) return pts;
+  const p64 = ptsToPath64(pts, true);
+  if (!p64) return pts;
+  const subj = new Paths64();
+  subj.push(p64);
+  const cleaned = Clipper.Union(subj, new Paths64(), FillRule.Positive);
+  if (!cleaned || cleaned.length === 0) return pts;
+  let bestIdx = 0;
+  let bestArea = -1;
+  for (let i = 0; i < cleaned.length; i++) {
+    const a = Clipper.area(cleaned[i]);
+    if (a > bestArea) {
+      bestArea = a;
+      bestIdx = i;
+    }
+  }
+  if (bestArea <= 0) return pts;
+  const out = path64ToPtsMm(cleaned[bestIdx]);
+  if (out.length < 3) return pts;
+  const sArea = signedAreaMm2(out);
+  if (isHoleCcw) {
+    return sArea <= 0 ? out : out.reverse();
+  }
+  return sArea >= 0 ? out : out.reverse();
 }
 
 /**
  * Fit a closed polygon ring in mm into exact `M` / `L` / `C` commands using Philip J. Schneider's
- * least-squares cubic Bézier fitter (`maxErrorMm <= 0.0035 mm` by default).
+ * least-squares cubic Bézier fitter with perimeter-aware straight-to-curve G1 transitions.
  *
  * - Straight polygon edges are emitted as exact `L` commands (zero curve wobble).
  * - Curved arcs (such as Clipper2 `JoinType.Round` fillets and organic die-cuts) are fitted
- *   with G1 tangent-continuous cubic Béziers (`0` kinks, `< 0.004 mm` Hausdorff error).
+ *   with G1 tangent-continuous cubic Béziers (`0` kinks, minimal Illustrator-grade anchor count).
  */
 export function fitSchneiderBeziersMm(
   rawPts,
-  { maxErrorMm = 0.0035, cornerAngleDeg = 32, straightRunMinMm = 0.8 } = {}
+  {
+    maxErrorMm = 0.0035,
+    cornerAngleDeg = 32,
+    straightRunMinMm = 0.8,
+    illustratorLowNode = false,
+  } = {}
 ) {
   const pts = removeNearCollinearInterior(rawPts, 0.0004);
   const n = pts.length;
   if (n < 3) return [];
 
+  let perimeterMm = 0;
+  for (let i = 0; i < n; i++) {
+    perimeterMm += dist(pts[i], pts[(i + 1) % n]);
+  }
+  const effStraightMinMm =
+    !illustratorLowNode || n <= 12
+      ? straightRunMinMm
+      : Math.max(2.4, straightRunMinMm, Math.min(6.0, perimeterMm * 0.042));
+  const straightChordCapMm = illustratorLowNode ? 0.032 : 0.002;
+
   const cosCorner = Math.cos((cornerAngleDeg * Math.PI) / 180);
   const anchorFlags = new Uint8Array(n);
+  const hardCornerFlags = new Uint8Array(n);
 
   for (let i = 0; i < n; i++) {
     const prev = pts[(i - 1 + n) % n];
@@ -447,15 +545,16 @@ export function fitSchneiderBeziersMm(
     const dPrev = dist(prev, curr);
     const dNext = dist(curr, next);
 
-    // Endpoints of any macro straight edge become anchors so straight edges stay exact `L`
-    if (dPrev >= straightRunMinMm || dNext >= straightRunMinMm) {
-      anchorFlags[i] = 1;
-      continue;
-    }
-
     const u1 = normalizeVec(sub(curr, prev));
     const u2 = normalizeVec(sub(next, curr));
     if (dot(u1, u2) < cosCorner) {
+      anchorFlags[i] = 1;
+      hardCornerFlags[i] = 1;
+      continue;
+    }
+
+    // Endpoints of genuine macro straight edges become G1 tangent-transition anchors so straight edges stay exact `L`
+    if (dPrev >= effStraightMinMm || dNext >= effStraightMinMm) {
       anchorFlags[i] = 1;
     }
   }
@@ -465,8 +564,8 @@ export function fitSchneiderBeziersMm(
     if (anchorFlags[i]) anchors.push(i);
   }
 
-  // Smooth closed loop (e.g. circle/oval with no sharp corners or long edges):
-  // split at 4 cardinal extrema (top, right, bottom, left) with exact smooth tangents!
+  // Smooth closed loop (e.g. circle/oval with no sharp corners or long straight edges):
+  // split at 4 cardinal extrema (top, right, bottom, left) with exact smooth tangents -> minimal Illustrator nodes!
   if (anchors.length === 0) {
     let iMinX = 0, iMaxX = 0, iMinY = 0, iMaxY = 0;
     for (let i = 1; i < n; i++) {
@@ -484,7 +583,7 @@ export function fitSchneiderBeziersMm(
   }
 
   const startIdx = anchors[0];
-  const cmds = [{ type: 'M', to: [round4(pts[startIdx][0]), round4(pts[startIdx][1])] }];
+  let cmds = [{ type: 'M', to: [round4(pts[startIdx][0]), round4(pts[startIdx][1])] }];
 
   for (let a = 0; a < anchors.length; a++) {
     const i0 = anchors[a];
@@ -505,17 +604,8 @@ export function fitSchneiderBeziersMm(
       continue;
     }
 
-    // Compute boundary tangents: smooth central difference if not a hard corner, else chord tangent
-    const isHardStart =
-      dot(
-        normalizeVec(sub(pts[i0], pts[(i0 - 1 + n) % n])),
-        normalizeVec(sub(pts[(i0 + 1) % n], pts[i0]))
-      ) < cosCorner;
-    const isHardEnd =
-      dot(
-        normalizeVec(sub(pts[i1], pts[(i1 - 1 + n) % n])),
-        normalizeVec(sub(pts[(i1 + 1) % n], pts[i1]))
-      ) < cosCorner;
+    const isHardStart = hardCornerFlags[i0] === 1;
+    const isHardEnd = hardCornerFlags[i1] === 1;
 
     const tHat1 = isHardStart
       ? normalizeVec(sub(span[1], span[0]))
@@ -524,7 +614,11 @@ export function fitSchneiderBeziersMm(
       ? normalizeVec(sub(span[span.length - 2], span[span.length - 1]))
       : normalizeVec(sub(pts[(i1 - 1 + n) % n], pts[(i1 + 1) % n]));
 
-    fitSchneiderOpenSpan(span, tHat1, tHat2, maxErrorMm, cmds, 0);
+    fitSchneiderOpenSpan(span, tHat1, tHat2, maxErrorMm, cmds, 0, straightChordCapMm);
+  }
+
+  if (illustratorLowNode) {
+    cmds = coalesceCollinearLineCmds(cmds, Math.min(0.015, maxErrorMm * 0.35));
   }
 
   // Enforce exact closed loop end point == start point
@@ -544,6 +638,7 @@ export function fitSchneiderBeziersMm(
 function buildStudioContourFromPts(pts, {
   maxBezierErrorMm = 0.0035,
   cornerAngleDeg = 32,
+  illustratorLowNode = false,
   holes = [],
   baseContour = null,
   fallbackMethod = 'clipper2',
@@ -566,6 +661,7 @@ function buildStudioContourFromPts(pts, {
   const beziersMm = fitSchneiderBeziersMm(cwPts, {
     maxErrorMm: maxBezierErrorMm,
     cornerAngleDeg,
+    illustratorLowNode,
   });
 
   // Return Studio-compatible array-with-metadata
@@ -729,6 +825,7 @@ export function clipper2OffsetContourMm(
     flatnessMm = 0.004,
     maxBezierErrorMm = 0.0035,
     cornerAngleDeg = 32,
+    illustratorLowNode = false,
     offsetHoles = true,
   } = {}
 ) {
@@ -740,6 +837,7 @@ export function clipper2OffsetContourMm(
     return buildStudioContourFromPts(pts, {
       maxBezierErrorMm,
       cornerAngleDeg,
+      illustratorLowNode,
       holes: Array.isArray(contour?.holesMm) ? contour.holesMm : [],
       baseContour: contour,
       fallbackMethod: 'clipper2-identity',
@@ -798,6 +896,7 @@ export function clipper2OffsetContourMm(
   const primary = buildStudioContourFromPts(primaryPts, {
     maxBezierErrorMm,
     cornerAngleDeg,
+    illustratorLowNode,
     holes: builtHoles,
     baseContour: contour,
     fallbackMethod: 'clipper2',
@@ -811,6 +910,7 @@ export function clipper2OffsetContourMm(
         buildStudioContourFromPts(path64ToPtsMm(o.path), {
           maxBezierErrorMm,
           cornerAngleDeg,
+          illustratorLowNode,
           baseContour: contour,
           fallbackMethod: 'clipper2',
         })

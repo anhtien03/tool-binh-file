@@ -1043,6 +1043,79 @@ export function preprocessCanvasForTracing(
     }
   }
 
+  // GAP-5b: Exterior-seeded 4-connected BFS flood-fill for manual whiteThreshold (< 255).
+  // Seeded ONLY from the 4 image edges and traversable through exterior transparent pixels (a < 16)
+  // plus background-connected near-white pixels (r,g,b >= safeWhiteThresh) — preserving 100% of
+  // enclosed interior white fur/faces/chins/text (Panda, Cat, Corgi)!
+  let exteriorWhiteKnockout = null;
+  if (needsWhiteRemoval && width > 0 && height > 0) {
+    const visited = new Uint8Array(totalPx);
+    const queue = new Int32Array(totalPx);
+    let qHead = 0;
+    let qTail = 0;
+
+    const canTraverseExterior = (pxIdx) => {
+      const i4 = pxIdx * 4;
+      if (data[i4 + 3] < 16) return true;
+      return (
+        data[i4] >= safeWhiteThresh &&
+        data[i4 + 1] >= safeWhiteThresh &&
+        data[i4 + 2] >= safeWhiteThresh
+      );
+    };
+
+    const trySeed = (pxIdx) => {
+      if (!visited[pxIdx] && canTraverseExterior(pxIdx)) {
+        visited[pxIdx] = 1;
+        queue[qTail++] = pxIdx;
+      }
+    };
+
+    for (let x = 0; x < width; x++) {
+      trySeed(x);
+      if (height > 1) trySeed((height - 1) * width + x);
+    }
+    for (let y = 1; y < height - 1; y++) {
+      trySeed(y * width);
+      if (width > 1) trySeed(y * width + (width - 1));
+    }
+
+    while (qHead < qTail) {
+      const cur = queue[qHead++];
+      const x = cur % width;
+      const y = (cur - x) / width;
+      if (x > 0) {
+        const np = cur - 1;
+        if (!visited[np] && canTraverseExterior(np)) {
+          visited[np] = 1;
+          queue[qTail++] = np;
+        }
+      }
+      if (x + 1 < width) {
+        const np = cur + 1;
+        if (!visited[np] && canTraverseExterior(np)) {
+          visited[np] = 1;
+          queue[qTail++] = np;
+        }
+      }
+      if (y > 0) {
+        const np = cur - width;
+        if (!visited[np] && canTraverseExterior(np)) {
+          visited[np] = 1;
+          queue[qTail++] = np;
+        }
+      }
+      if (y + 1 < height) {
+        const np = cur + width;
+        if (!visited[np] && canTraverseExterior(np)) {
+          visited[np] = 1;
+          queue[qTail++] = np;
+        }
+      }
+    }
+    exteriorWhiteKnockout = visited;
+  }
+
   for (let p = 0; p < totalPx; p++) {
     const idx = p * 4;
     let r = data[idx];
@@ -1050,31 +1123,30 @@ export function preprocessCanvasForTracing(
     let b = data[idx + 2];
     let a = data[idx + 3];
 
-    if (needsAlpha && hasTransparency) {
-      if (a < 24) {
-        data[idx] = 255;
-        data[idx + 1] = 255;
-        data[idx + 2] = 255;
-        data[idx + 3] = 0;
-        r = 255; g = 255; b = 255; a = 0;
-      } else {
-        // Keep opaque interior pixels (even white sticker borders) as solid foreground for alpha tracer
-        if (r > 245 && g > 245 && b > 245 && a >= 200) {
-          data[idx] = 232;
-          data[idx + 1] = 232;
-          data[idx + 2] = 232;
-        }
-        data[idx + 3] = 255;
-        a = 255;
-      }
-    }
-
-    if (needsWhiteRemoval && a > 0 && r >= safeWhiteThresh && g >= safeWhiteThresh && b >= safeWhiteThresh) {
+    if (exteriorWhiteKnockout && exteriorWhiteKnockout[p] && a > 0) {
       data[idx] = 255;
       data[idx + 1] = 255;
       data[idx + 2] = 255;
       data[idx + 3] = hasTransparency ? 0 : 255;
       r = 255; g = 255; b = 255; a = hasTransparency ? 0 : 255;
+    }
+
+    // GAP-5a: Preserve continuous sub-pixel anti-aliased alpha a ∈ [8..255] untouched
+    // (NEVER clamp a >= 24 -> 255!) so sub-pixel Marching Squares keeps 0.01mm smoothness!
+    if (needsAlpha && hasTransparency) {
+      if (a < 8) {
+        data[idx] = 255;
+        data[idx + 1] = 255;
+        data[idx + 2] = 255;
+        data[idx + 3] = 0;
+        r = 255; g = 255; b = 255; a = 0;
+      } else if (r > 245 && g > 245 && b > 245 && a >= 200) {
+        // Keep fully opaque interior white pixels visible to RGB-based fallback tracers without altering alpha `a`
+        data[idx] = 232;
+        data[idx + 1] = 232;
+        data[idx + 2] = 232;
+        r = 232; g = 232; b = 232;
+      }
     }
 
     if (needsShadow && a > 0) {
@@ -1116,7 +1188,7 @@ export function preprocessCanvasForTracing(
           data[idx] = 255;
           data[idx + 1] = 255;
           data[idx + 2] = 255;
-          data[idx + 3] = hasTransparency ? 0 : 255;
+          data[idx + 3] = hasTransparency || needsAlpha ? 0 : 255;
         } else if (mg > 128 && mr < 80) {
           // Keep / Giữ lại -> force solid foreground on tracing copy only
           data[idx] = Math.min(r, 40);
@@ -1266,7 +1338,7 @@ export function hitTestStickerAtMm(contoursMm, xMm, yMm, toleranceMm = 1.0) {
   for (let idx = 0; idx < contoursMm.length; idx++) {
     const poly = contoursMm[idx];
     if (!Array.isArray(poly) || poly.length < 3) continue;
-    const compIdx = poly.compIdx !== undefined ? poly.compIdx : idx;
+    const compIdx = poly?.compIdx ?? idx;
     const b = polyBoundsMm(poly);
 
     // Quick reject outside padded bbox

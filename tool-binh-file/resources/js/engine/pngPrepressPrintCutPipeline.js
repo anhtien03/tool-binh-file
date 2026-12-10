@@ -43,7 +43,11 @@ import {
 } from 'pdf-lib';
 import { MM_TO_PT } from './impositionEngine.js';
 import { contourBoundsMm, measureCutToBleedMetricsMm } from './bleedContourEngine.js';
-import { clipper2ContoursOverlapMm, flattenContourToPointsMm } from './clipper2GeometryEngine.js';
+import {
+  clipper2ContoursOverlapMm,
+  clipper2OffsetContourMm,
+  flattenContourToPointsMm,
+} from './clipper2GeometryEngine.js';
 import { buildPaddedHandoffCanvasAndContours, buildPaperTransparentCanvas } from './contourBleedFill.js';
 import { readPngPhysicalDpi } from './contourEditHelpers.js';
 
@@ -533,20 +537,15 @@ export function prepareAlignedPrintAndCutSheet(
       const sx = masked.width / Math.max(0.1, padded.sizeMm.w);
       const sy = masked.height / Math.max(0.1, padded.sizeMm.h);
       const pBleeds = padded.contoursMm.bleedContoursMm || [];
-      for (let i = 0; i < padded.contoursMm.length; i++) {
-        const cPoly = padded.contoursMm[i];
-        const clipPoly =
-          applyBleedFill && mode !== 'off' && pBleeds[i] && !pBleeds[i].invalid ? pBleeds[i] : cPoly;
-        if (!clipPoly || clipPoly.length < 3) continue;
-        mCtx.save();
-        mCtx.beginPath();
-        const bz = clipPoly.beziersMm;
+      const traceRingSubpathPx = (ctx, ring) => {
+        if (!ring || ring.length < 3) return false;
+        const bz = ring.beziersMm;
         if (Array.isArray(bz) && bz.length >= 2) {
           for (const cmd of bz) {
-            if (cmd.type === 'M') mCtx.moveTo(cmd.to[0] * sx, cmd.to[1] * sy);
-            else if (cmd.type === 'L') mCtx.lineTo(cmd.to[0] * sx, cmd.to[1] * sy);
-            else if (cmd.type === 'C') {
-              mCtx.bezierCurveTo(
+            if (cmd.type === 'M' && cmd.to) ctx.moveTo(cmd.to[0] * sx, cmd.to[1] * sy);
+            else if (cmd.type === 'L' && cmd.to) ctx.lineTo(cmd.to[0] * sx, cmd.to[1] * sy);
+            else if (cmd.type === 'C' && cmd.c1 && cmd.c2 && cmd.to) {
+              ctx.bezierCurveTo(
                 cmd.c1[0] * sx,
                 cmd.c1[1] * sy,
                 cmd.c2[0] * sx,
@@ -557,13 +556,58 @@ export function prepareAlignedPrintAndCutSheet(
             }
           }
         } else {
-          clipPoly.forEach(([px, py], k) => {
-            if (k === 0) mCtx.moveTo(px * sx, py * sy);
-            else mCtx.lineTo(px * sx, py * sy);
+          ring.forEach(([px, py], k) => {
+            if (k === 0) ctx.moveTo(px * sx, py * sy);
+            else ctx.lineTo(px * sx, py * sy);
           });
         }
-        mCtx.closePath();
-        mCtx.clip();
+        ctx.closePath();
+        return true;
+      };
+
+      for (let i = 0; i < padded.contoursMm.length; i++) {
+        const cPoly = padded.contoursMm[i];
+        const useBleedClip = Boolean(
+          applyBleedFill && mode !== 'off' && pBleeds[i] && !pBleeds[i].invalid
+        );
+        const clipPoly = useBleedClip ? pBleeds[i] : cPoly;
+        if (!clipPoly || clipPoly.length < 3) continue;
+
+        // Punch out interior die-cut hole centers beyond inward bleed reach so holes never fill solid white!
+        const inwardBleedMm = useBleedClip ? Math.max(0, Number(bleedOffsetMm) || 0) : 0;
+        const punchHolesMm = [];
+        if (Array.isArray(cPoly?.holesMm) && cPoly.holesMm.length > 0) {
+          if (inwardBleedMm <= 0.01) {
+            for (const hPoly of cPoly.holesMm) {
+              if (hPoly && hPoly.length >= 3) punchHolesMm.push(hPoly);
+            }
+          } else {
+            for (const hPoly of cPoly.holesMm) {
+              if (!hPoly || hPoly.length < 3) continue;
+              const erodedHole = clipper2OffsetContourMm(hPoly, -inwardBleedMm, { offsetHoles: false });
+              if (erodedHole && erodedHole.length >= 3) {
+                punchHolesMm.push(erodedHole);
+                if (Array.isArray(erodedHole.islands)) {
+                  for (const isl of erodedHole.islands) {
+                    if (isl && isl.length >= 3) punchHolesMm.push(isl);
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        mCtx.save();
+        mCtx.beginPath();
+        traceRingSubpathPx(mCtx, clipPoly);
+        for (const pHole of punchHolesMm) {
+          traceRingSubpathPx(mCtx, pHole);
+        }
+        if (punchHolesMm.length > 0) {
+          mCtx.clip('evenodd');
+        } else {
+          mCtx.clip();
+        }
         mCtx.drawImage(cleanPrintCanvas, 0, 0);
         mCtx.restore();
       }
@@ -1039,6 +1083,15 @@ function countSelfIntersectionsExact(pts) {
   return count;
 }
 
+function polygonAbsAreaMm2(pts) {
+  if (!Array.isArray(pts) || pts.length < 3) return 0;
+  let sum = 0;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    sum += pts[j][0] * pts[i][1] - pts[i][0] * pts[j][1];
+  }
+  return Math.abs(sum) * 0.5;
+}
+
 function pointInRingEvenOdd(px, py, ring) {
   let inside = false;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
@@ -1156,19 +1209,25 @@ export function runPrepressQaInspection({
       );
     }
 
-    // 3. Whole-page wrapper check (when sheet actually had multiple candidate regions)
+    // 3. Whole-page wrapper check (catches multi-region merges AND opaque SMask whole-sheet rectangle traps!)
+    const sheetAreaMm2 = Math.max(1e-6, Number(sheetWidthMm) * Number(sheetHeightMm));
+    const holesAreaMm2 = Array.isArray(c?.holesMm)
+      ? c.holesMm.reduce((acc, hp) => acc + polygonAbsAreaMm2(flattenContourToPointsMm(hp, 0.02)), 0)
+      : 0;
+    const netPolyAreaMm2 = Math.max(0, polygonAbsAreaMm2(flat) - holesAreaMm2);
     if (
       list.length === 1 &&
-      (diag?.candidateRegionCount || 0) >= 2 &&
+      !contoursMm?.fromPdfTrimBox &&
       cb.valid &&
       cb.width >= sheetWidthMm * 0.94 &&
-      cb.height >= sheetHeightMm * 0.94
+      cb.height >= sheetHeightMm * 0.94 &&
+      (netPolyAreaMm2 >= 0.88 * sheetAreaMm2 || (diag?.candidateRegionCount || 0) >= 2)
     ) {
       pushIssue(
         PREPRESS_FAULT_CATEGORIES.ALGORITHM_ERROR,
         'WHOLE_SHEET_CUT_WRAPPER',
         `${tag}: Cut Line bao quanh toàn bộ trang PNG thay vì tách riêng từng tem.`,
-        { stickerIndex: i + 1 }
+        { stickerIndex: i + 1, areaRatio: r4(netPolyAreaMm2 / sheetAreaMm2) }
       );
     }
 

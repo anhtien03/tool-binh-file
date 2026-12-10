@@ -24,8 +24,44 @@ import {
   fitSchneiderBeziersMm,
 } from './clipper2GeometryEngine.js';
 import { validateContoursGeometry } from './bleedContourEngine.js';
+import {
+  PIPELINE_ENGINE_VERSION,
+  runStickerCutlinePipeline,
+  clearStickerPipelineBaseCache,
+  preprocessStickerImage,
+  knockoutExteriorNearWhiteRgba,
+  segmentStickerBackground,
+  labelComponents8,
+  groupStickerObjects,
+  extractStickerGroupContours,
+  buildContourHierarchyTree,
+  validateDetectedAndOffsetContours,
+  validateDetectedModelsHierarchy,
+  generateOffsetAndBleedFromModels,
+  formatCutlineStudioOutput,
+  renderStickerPipelineDebugRgba,
+} from './stickerPipeline/index.js';
 
-export const PNG_ALPHA_ENGINE_VERSION = '2.0.0';
+export const PNG_ALPHA_ENGINE_VERSION = PIPELINE_ENGINE_VERSION;
+export const PNG_ALPHA_LEGACY_ENGINE_VERSION = '2.0.0';
+
+export {
+  PIPELINE_ENGINE_VERSION,
+  runStickerCutlinePipeline,
+  clearStickerPipelineBaseCache,
+  preprocessStickerImage,
+  knockoutExteriorNearWhiteRgba,
+  segmentStickerBackground,
+  labelComponents8,
+  groupStickerObjects,
+  extractStickerGroupContours,
+  buildContourHierarchyTree,
+  validateDetectedAndOffsetContours,
+  validateDetectedModelsHierarchy,
+  generateOffsetAndBleedFromModels,
+  formatCutlineStudioOutput,
+  renderStickerPipelineDebugRgba,
+};
 
 function readCanvasRgba(srcCanvas, maxDim = 4096) {
   if (!srcCanvas) return null;
@@ -1102,11 +1138,10 @@ function snapContourToGeometricShape(poly, shapeMode, offsetMm = 0) {
 }
 
 /**
- * Flagship Sub-Pixel PNG Alpha Smooth Vector Extractor:
- * Extracts Illustrator-grade smooth CutContour + Interior Holes + Clipper2 Bleed contours
- * directly from transparent PNG alpha channels (with seamless paper-knockout fallback for opaque images).
+ * Legacy V2 Sub-Pixel PNG Alpha Smooth Vector Extractor (preserved intact for instant rollback
+ * when `opts.useLegacyPngAlphaEngine === true`).
  */
-export function extractSmoothPngAlphaContours(
+export function extractSmoothPngAlphaContoursLegacy(
   srcCanvas,
   pageWmm,
   pageHmm,
@@ -1557,7 +1592,7 @@ export function extractSmoothPngAlphaContours(
   out.validation = validation;
   out.provenance = 'PNG_ALPHA_CLIPPER2';
   out.alphaEngineDiagnostics = {
-    version: PNG_ALPHA_ENGINE_VERSION,
+    version: PNG_ALPHA_LEGACY_ENGINE_VERSION,
     nativeSizePx: { w: origW || sw, h: origH || sh },
     tracedSizePx: { w: sw, h: sh },
     downscaleFactor: origW > 0 ? Math.round((sw / origW) * 10000) / 10000 : 1,
@@ -1571,4 +1606,15 @@ export function extractSmoothPngAlphaContours(
     totalHoles: resolvedCutContours.reduce((acc, c) => acc + (c.holesMm?.length || 0), 0),
   };
   return out;
+}
+
+/**
+ * Flagship Sub-Pixel PNG Alpha & Sticker Cutline Pipeline Facade (V3 7-Stage Pipeline by default,
+ * with instant rollback to V2 Legacy via `useLegacyPngAlphaEngine: true`).
+ */
+export function extractSmoothPngAlphaContours(srcCanvas, pageWmm, pageHmm, opts = {}) {
+  if (opts && opts.useLegacyPngAlphaEngine === true) {
+    return extractSmoothPngAlphaContoursLegacy(srcCanvas, pageWmm, pageHmm, opts);
+  }
+  return runStickerCutlinePipeline(srcCanvas, pageWmm, pageHmm, opts);
 }
