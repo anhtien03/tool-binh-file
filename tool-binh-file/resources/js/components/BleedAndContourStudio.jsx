@@ -834,7 +834,10 @@ export default function BleedAndContourStudio({
       if (saved.offsetMm !== undefined) setOffsetMm(saved.offsetMm);
       if (saved.bleedOffsetMm !== undefined) setBleedOffsetMm(saved.bleedOffsetMm);
       if (saved.showBleedContour !== undefined) setShowBleedContour(saved.showBleedContour);
-      if (saved.contourBleedFillMode) setContourBleedFillMode(saved.contourBleedFillMode);
+      if (saved.contourBleedFillMode) {
+        // Older documents used `auto` for the now explicitly named region-per-color mode.
+        setContourBleedFillMode(saved.contourBleedFillMode === 'auto' ? 'per_sticker' : saved.contourBleedFillMode);
+      }
       if (saved.contourBleedColorHex) setContourBleedColorHex(saved.contourBleedColorHex);
       if (saved.cornerRadiusMm !== undefined) setCornerRadiusMm(saved.cornerRadiusMm);
       if (saved.minAreaMm2 !== undefined) setMinAreaMm2(saved.minAreaMm2);
@@ -3475,12 +3478,13 @@ export default function BleedAndContourStudio({
                       <span className="text-[10.5px] text-[#64748B]">Tô màu tràn viền:</span>
                       <div className="flex items-center gap-1">
                         <select
+                          aria-label="Tô màu tràn viền"
                           value={contourBleedFillMode}
                           onChange={(e) => setContourBleedFillMode(e.target.value)}
                           className="h-7 bg-white border border-[#CBD5E1] rounded-md px-1.5 text-[10.5px] font-medium text-[#17212F]"
                         >
-                          <option value="per_sticker">Tự chọn một màu sát mép</option>
-                          <option value="auto">Theo từng vùng màu ở mép</option>
+                          <option value="per_sticker">Tự động (màu mép) — một màu mỗi tem</option>
+                          <option value="edge_regions">Theo từng vùng màu ở mép</option>
                           <option value="solid">Màu tự chọn (chung)</option>
                           <option value="off">Chỉ nét đứt</option>
                         </select>
