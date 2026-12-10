@@ -40,6 +40,9 @@ import {
   verifyExportedPrintAndCutFiles,
 } from '../resources/js/engine/pngPrepressPrintCutPipeline.js';
 import { runVectorFirstPdfImport } from '../resources/js/engine/vectorFirstPipeline.js';
+import { smoothPerStickerBleedContours } from '../resources/js/engine/contourEditHelpers.js';
+import { clipper2GenerateBleedFromCutMm } from '../resources/js/engine/clipper2GeometryEngine.js';
+import { exactDisjointPolygonDistanceMm, tessellateAndVerifyContourMm } from '../resources/js/engine/productionBleedSafetyH22.js';
 
 const ROOT = process.cwd();
 const REAL_OUTLINE_BGRA =
@@ -907,6 +910,146 @@ test('TC-25: Sub-pixel 0.00mm PNG CutContour accuracy (<= 0.015mm / <= 0.18px me
   assert.ok(deepNotchPts.length >= 2, 'Local satellite bridge must preserve 100% of opposite narrow U-notch without global webbing');
 });
 
+test('Auto bleed at 2 mm preserves a narrow cream rim and the colors of separate edge regions', withScopedMockDom(() => {
+  const width = 220, height = 180;
+  const sizeMm = { w: 22, h: 18 };
+  const cream = [253, 237, 216, 255];
+  const red = [241, 100, 90, 255];
+  const blue = [31, 106, 185, 255];
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  for (let y = 40; y < 140; y++) {
+    for (let x = 40; x < 180; x++) {
+      const color = x < 42 ? cream : y < 90 ? red : blue;
+      rgba.set(color, (y * width + x) * 4);
+    }
+  }
+
+  const cut = [[4, 4], [18, 4], [18, 14], [4, 14]];
+  cut.provenance = 'VECTOR_ORIGINAL';
+  const contours = [cut];
+  contours.bleedContoursMm = [[[2, 2], [20, 2], [20, 16], [2, 16]]];
+  const source = createRasterTestCanvas(width, height, rgba);
+  const output = buildTransparentBleedExportCanvas(source, source, sizeMm, contours, {
+    mode: 'auto',
+    bleedOffsetMm: 2,
+  });
+  const pixel = (x, y) => Array.from(output._buf.slice((y * width + x) * 4, (y * width + x) * 4 + 4));
+
+  for (const x of [20, 30, 39]) {
+    assert.deepEqual(pixel(x, 60), cream, 'The bleed must follow the cream rim, even next to a red interior');
+    assert.deepEqual(pixel(x, 110), cream, 'The same cream rim must hold next to a blue interior');
+  }
+  assert.deepEqual(pixel(199, 60), red);
+  assert.deepEqual(pixel(199, 110), blue);
+  assert.deepEqual(pixel(65, 60), red, 'Interior image pixels must stay intact');
+  assert.equal(pixel(19, 60)[3], 0, 'The fill must stop at the bleed contour');
+}));
+
+test('Auto bleed smooths bright rim specks without blending two outlined regions', withScopedMockDom(() => {
+  const width = 220;
+  const center = width / 2;
+  const radius = 65;
+  const rgba = new Uint8ClampedArray(width * width * 4);
+  const orange = [244, 136, 28, 255];
+  const blue = [23, 56, 155, 255];
+  for (let y = 0; y < width; y++) {
+    for (let x = 0; x < width; x++) {
+      const dx = x + 0.5 - center, dy = y + 0.5 - center;
+      const distance = Math.hypot(dx, dy);
+      if (distance >= radius) continue;
+      const segment = Math.floor((Math.atan2(dy, dx) + Math.PI) * radius);
+      const color = distance < radius - 6 ? (dx < 0 ? orange : blue)
+        : distance > radius - 1.8 && segment % 7 < 2 ? [196, 224, 239, 255]
+        : [18, 20, 26, 255];
+      rgba.set(color, (y * width + x) * 4);
+    }
+  }
+
+  const circle = (r) => Array.from({ length: 180 }, (_, i) => {
+    const angle = i * Math.PI / 90;
+    return [(center + r * Math.cos(angle)) / 10, (center + r * Math.sin(angle)) / 10];
+  });
+  const cut = circle(radius);
+  cut.provenance = 'VECTOR_ORIGINAL';
+  const contours = [cut];
+  contours.bleedContoursMm = [circle(radius + 20)];
+  const source = createRasterTestCanvas(width, width, rgba);
+  const output = buildTransparentBleedExportCanvas(source, source, { w: 22, h: 22 }, contours, {
+    mode: 'auto', bleedOffsetMm: 2,
+  });
+
+  for (const [midAngle, expected] of [[0, blue], [Math.PI, orange]]) {
+    let previous = null;
+    for (let step = -22; step <= 22; step++) {
+      const angle = midAngle + step / 75;
+      const x = Math.round(center + 82 * Math.cos(angle));
+      const y = Math.round(center + 82 * Math.sin(angle));
+      const offset = (y * width + x) * 4;
+      const pixel = output._buf.slice(offset, offset + 4);
+      assert.equal(pixel[3], 255);
+      assert.ok(Math.hypot(...expected.slice(0, 3).map((channel, i) => channel - pixel[i])) < 48,
+        `Expected ${expected} near (${x}, ${y}), got ${pixel}`);
+      if (previous) {
+        assert.ok(Math.hypot(...previous.slice(0, 3).map((channel, i) => channel - pixel[i])) < 15,
+          'A single bright rim speck must not turn into a sharp stripe in the bleed');
+      }
+      previous = pixel;
+    }
+  }
+}));
+
+test('One-color bleed takes a consistent cream edge before dominant red artwork', withScopedMockDom(() => {
+  const width = 180, height = 140;
+  const cream = [254, 238, 218, 255];
+  const red = [246, 98, 86, 255];
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  for (let y = 30; y < 110; y++) {
+    for (let x = 35; x < 145; x++) {
+      const onRim = x < 38 || x >= 142 || y < 33 || y >= 107;
+      rgba.set(onRim ? cream : red, (y * width + x) * 4);
+    }
+  }
+
+  const cut = [[3.5, 3], [14.5, 3], [14.5, 11], [3.5, 11]];
+  const contours = [cut];
+  contours.bleedContoursMm = [[[1.5, 1], [16.5, 1], [16.5, 13], [1.5, 13]]];
+  const source = createRasterTestCanvas(width, height, rgba);
+  const size = { w: 18, h: 14 };
+  const options = { mode: 'per_sticker', bleedOffsetMm: 2 };
+  const auto = buildTransparentBleedExportCanvas(source, source, size, contours, options);
+  const manual = buildTransparentBleedExportCanvas(source, source, size, contours, {
+    ...options, perStickerColors: { 0: '#ffbb44' },
+  });
+  const pixel = (canvas, x, y) => {
+    const offset = (y * width + x) * 4;
+    return Array.from(canvas._buf.slice(offset, offset + 4));
+  };
+  assert.deepEqual(pixel(auto, 15, 70), cream);
+  assert.deepEqual(pixel(auto, 164, 70), cream);
+  assert.deepEqual(pixel(auto, 90, 70), red);
+  assert.deepEqual(pixel(manual, 15, 70), [255, 187, 68, 255]);
+}));
+
+test('Rounded one-color bleed keeps a full 2 mm with an unchanged CUT path', () => {
+  const cut = [[4, 4], [25, 4], [25, 22], [17, 22], [17, 14], [12, 14], [12, 22], [4, 22]];
+  cut.beziersMm = [...cut.map((to, i) => ({ type: i === 0 ? 'M' : 'L', to })), { type: 'Z' }];
+  cut.closed = true;
+  const bleed = clipper2GenerateBleedFromCutMm(cut, 2);
+  const contours = [cut];
+  contours.bleedContoursMm = [bleed];
+
+  const rounded = smoothPerStickerBleedContours(contours, 2);
+  assert.equal(rounded[0], cut);
+  assert.equal(contours.bleedContoursMm[0], bleed);
+  assert.equal(rounded.bleedContoursMm[0].fallbackMethod, 'clipper2-rounded-bleed');
+  const fit = tessellateAndVerifyContourMm(rounded.bleedContoursMm[0], { flatnessMm: 0.002 });
+  assert.ok(fit.valid, fit.reason);
+  assert.ok(exactDisjointPolygonDistanceMm(cut, fit.poly) >= 2);
+
+  bleed.fallbackMethod = 'clipper2-clamped';
+  assert.equal(smoothPerStickerBleedContours(contours, 2), contours);
+});
+
 test('TC-26: Opaque White-BG Cartoon Sticker (+0.25mm Cut + 1.75mm Bleed) has 0 white-paper moat, 0 zebra spokes, intact interior white, & clean per_sticker backing', withScopedMockDom(async () => {
   const W = 440, H = 440;
   const mmPerPx = 25.4 / 300;
@@ -985,6 +1128,12 @@ test('TC-26: Opaque White-BG Cartoon Sticker (+0.25mm Cut + 1.75mm Bleed) has 0 
   assert.equal(darkSpokes, 0, `Expected 0 black outline leak spokes in auto bleed, got ${darkSpokes}`);
   assert.equal(whiteMoatPixels, 0, `Expected 0 white-paper moat pixels inside +0.25mm CutContour margin, got ${whiteMoatPixels}`);
   assert.ok(chromaticBleedCount >= 120, `Expected vivid chromatic multi-zone bleed around perimeter, got ${chromaticBleedCount}/144`);
+  for (const distance of [5, 12, 19]) {
+    const left = (cy * W + (cx - rArt - distance)) * 4;
+    const right = (cy * W + (cx + rArt + distance)) * 4;
+    assert.deepEqual(Array.from(autoData.slice(left, left + 4)), [244, 136, 28, 255]);
+    assert.deepEqual(Array.from(autoData.slice(right, right + 4)), [16, 58, 176, 255]);
+  }
 
   // 2) Direction 2 (`mode = 'per_sticker'`): Clean uniform dominant theme backing
   const themedCanvas = buildTransparentBleedExportCanvas(

@@ -26,6 +26,7 @@ import {
   clipper2ClampBleedsAgainstNeighborCutsMm,
   clipper2ContoursOverlapMm,
 } from './clipper2GeometryEngine.js';
+import { exactDisjointPolygonDistanceMm, tessellateAndVerifyContourMm } from './productionBleedSafetyH22.js';
 
 export const DIELINE_MODES = Object.freeze({
   ORIGINAL: 'original',
@@ -49,6 +50,68 @@ export const MANUAL_EDIT_TOOLS = Object.freeze({
   MERGE_STICKER: 'merge_sticker',
   SPLIT_STICKER: 'split_sticker',
 });
+
+/** Round small concavities in the generated bleed envelope while retaining the requested clearance. */
+export function smoothPerStickerBleedContours(contours, bleedOffsetMm) {
+  const bleedMm = Number(bleedOffsetMm);
+  if (!Array.isArray(contours?.bleedContoursMm) || contours.hasExistingBleed || !(bleedMm > 0.05)) {
+    return contours;
+  }
+
+  const roundingRadiusMm = Math.min(0.55, bleedMm * 0.275);
+  const flatnessMm = Math.min(0.002, bleedMm * 0.01);
+  const offsetOptions = {
+    joinType: 'round',
+    flatnessMm,
+    arcToleranceMm: flatnessMm * 2,
+    maxBezierErrorMm: Math.min(0.024, bleedMm * 0.04),
+    cornerAngleDeg: 125,
+    offsetHoles: false,
+  };
+  const tessellation = { flatnessMm };
+  const cutRings = contours.map((cut) => tessellateAndVerifyContourMm(cut, tessellation));
+  let changed = false;
+  const roundedBleeds = contours.bleedContoursMm.map((bleed, index) => {
+    const cut = cutRings[index];
+    if (!bleed || bleed.invalid || !cut?.valid || bleed.fallbackMethod === 'clipper2-clamped' ||
+        bleed.sourceMeta?.clampedToNeighbor || bleed.fallbackMethod === 'clipper2-rounded-bleed') {
+      return bleed;
+    }
+
+    for (const allowance of [0.03, 0.045, 0.06]) {
+      const expanded = clipper2OffsetContourMm(cut.poly, bleedMm * (1 + allowance) + roundingRadiusMm, offsetOptions);
+      if (!expanded || expanded.islands?.length) continue;
+      const rounded = clipper2OffsetContourMm(expanded, -roundingRadiusMm, offsetOptions);
+      if (!rounded || rounded.islands?.length) continue;
+      const fitted = tessellateAndVerifyContourMm(rounded, tessellation);
+      if (!fitted.valid || !pointInPolygonMm(fitted.poly, ...cut.poly[0])) continue;
+
+      const minimumBleedMm = exactDisjointPolygonDistanceMm(cut.poly, fitted.poly);
+      if (minimumBleedMm < bleedMm + 2 * flatnessMm) continue;
+
+      const { minX, minY, maxX, maxY } = fitted.bounds;
+      const touchesNewCut = cutRings.some((neighbor, otherIndex) => {
+        if (otherIndex === index || !neighbor.valid) return false;
+        const box = neighbor.bounds;
+        if (box.maxX < minX || box.minX > maxX || box.maxY < minY || box.minY > maxY) return false;
+        return clipper2ContoursOverlapMm(fitted.poly, neighbor.poly).overlaps &&
+          !clipper2ContoursOverlapMm(bleed, neighbor.poly).overlaps;
+      });
+      if (touchesNewCut) return bleed;
+
+      changed = true;
+      return Object.assign(rounded, {
+        compIdx: bleed.compIdx ?? contours[index].compIdx,
+        holesMm: bleed.holesMm ?? rounded.holesMm,
+        fallbackMethod: 'clipper2-rounded-bleed',
+        minimumBleedMm,
+      });
+    }
+    return bleed;
+  });
+
+  return changed ? Object.assign(contours.slice(), contours, { bleedContoursMm: roundedBleeds }) : contours;
+}
 
 /**
  * Map the 3 visual contour sliders to tracer parameters cleanly.

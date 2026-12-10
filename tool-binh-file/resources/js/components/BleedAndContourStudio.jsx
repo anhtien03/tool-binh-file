@@ -15,7 +15,7 @@ import {
   buildPaddedHandoffCanvasAndContours,
   buildTransparentBleedExportCanvas,
   exportIsolatedSplitStickersPdf,
-  sampleStickerDominantArtColor,
+  sampleStickerBleedColor,
 } from '../engine/contourBleedFill.js';
 import { MM_TO_PT } from '../engine/impositionEngine.js';
 import {
@@ -73,6 +73,7 @@ import {
   hitTestStickerAtMm,
   splitContoursByKnifeStrokesMm,
   upgradeRasterBleedsWithClipper2,
+  smoothPerStickerBleedContours,
   attachRasterInteriorHolesMm,
   readPngPhysicalDpi,
   detectTransparentArtworkCanvas,
@@ -109,11 +110,15 @@ export default function BleedAndContourStudio({
   const [shapeMode, setShapeMode] = useState('auto'); // 'auto' | 'circle' | 'oval' | 'rect'
   const [detailMode, setDetailMode] = useState('standard'); // 'standard' | 'high'
   const [offsetMm, setOffsetMm] = useState(0.5); // CutContour offset from artwork edge (mm)
-  const [bleedOffsetMm, setBleedOffsetMm] = useState(1.5); // Outward Bleed offset from CutContour (mm)
+  const [bleedOffsetMm, setBleedOffsetMm] = useState(2); // Outward Bleed offset from CutContour (mm)
   const [showBleedContour, setShowBleedContour] = useState(true);
-  const [contourBleedFillMode, setContourBleedFillMode] = useState('auto'); // 'auto' | 'per_sticker' | 'solid' | 'off'
+  const [contourBleedFillMode, setContourBleedFillMode] = useState('per_sticker');
   const [contourBleedColorHex, setContourBleedColorHex] = useState('#f2ead3');
   const [perStickerBleedColors, setPerStickerBleedColors] = useState({}); // { [compIdx]: '#rrggbb' }
+  const roundStickerBleeds = (contours, widthMm = bleedOffsetMm) =>
+    contourBleedFillMode === 'per_sticker' && showBleedContour
+      ? smoothPerStickerBleedContours(contours, widthMm)
+      : contours;
 
   const transparentArtworkCanvas = useMemo(() => {
     if (!renderedCanvas) return null;
@@ -174,7 +179,7 @@ export default function BleedAndContourStudio({
   const [ignoreCornerMarks, setIgnoreCornerMarks] = useState(true);
   const [contoursMm, setContoursMm] = useState([]);
 
-  // Auto-sampled dominant background color per sticker (used in 'per_sticker' mode, overridable per sticker)
+  // Sample a bleed color for each sticker unless a manual color is set.
   const resolvedPerStickerColors = useMemo(() => {
     if (contourBleedFillMode !== 'per_sticker' || !renderedCanvas || !Array.isArray(contoursMm) || contoursMm.length === 0) {
       return perStickerBleedColors;
@@ -188,7 +193,7 @@ export default function BleedAndContourStudio({
         map[key] = custom;
       } else {
         try {
-          map[key] = sampleStickerDominantArtColor(renderedCanvas, poly, sizeMm.w, sizeMm.h, contourBleedColorHex);
+          map[key] = sampleStickerBleedColor(renderedCanvas, poly, sizeMm.w, sizeMm.h, contourBleedColorHex);
         } catch {
           map[key] = contourBleedColorHex;
         }
@@ -739,6 +744,7 @@ export default function BleedAndContourStudio({
           continue;
         }
 
+        resolved.contoursMm = roundStickerBleeds(resolved.contoursMm, effBleedMm);
         updatePageStateRecord(pNum, {
           fileSignature: activeSig,
           stage: PAGE_STAGE.CUT_READY,
@@ -764,7 +770,7 @@ export default function BleedAndContourStudio({
             buildPaperTransparentCanvas(basePgCanvas),
             { w: cachedPg.wMm, h: cachedPg.hMm },
             resolved.contoursMm,
-            { mode: contourBleedFillMode, solidColorHex: contourBleedColorHex, perStickerColors: resolvedPerStickerColors }
+            { mode: contourBleedFillMode, solidColorHex: contourBleedColorHex, perStickerColors: perStickerBleedColors }
           )
           : basePgCanvas;
         const pgBlob = await new Promise((resolve) => cleanPgCanvas.toBlob(resolve, 'image/png'));
@@ -1136,7 +1142,7 @@ export default function BleedAndContourStudio({
       cur = resolveDielineModeContours(cur, dielineMode, showBleedContour ? bleedOffsetMm : 0);
     }
 
-    return cur;
+    return roundStickerBleeds(cur);
   };
 
   const traceSeqRef = useRef(0);
@@ -1481,7 +1487,7 @@ export default function BleedAndContourStudio({
                 cornerRadiusMm <= 0.01 &&
                 mergedGroups.length === 0 &&
                 dielineMode === DIELINE_MODES.ORIGINAL
-                ? resolved.contoursMm
+                ? roundStickerBleeds(resolved.contoursMm)
                 : applyPostContourEdits(resolved.contoursMm, {
                   preserveOriginalVector: resolved.mode === 'VECTOR_ORIGINAL',
                 });
@@ -3322,7 +3328,7 @@ export default function BleedAndContourStudio({
                       setAutoSplitTouching(true);
                       setShowBleedContour(true);
                       if (bleedOffsetMm <= 0) setBleedOffsetMm(1.5);
-                      if (contourBleedFillMode === 'off') setContourBleedFillMode('auto');
+                      if (contourBleedFillMode === 'off') setContourBleedFillMode('per_sticker');
                       setOffsetMm(0);
                       setManualMaskRevision((r) => r + 1);
                     }}
@@ -3473,8 +3479,8 @@ export default function BleedAndContourStudio({
                           onChange={(e) => setContourBleedFillMode(e.target.value)}
                           className="h-7 bg-white border border-[#CBD5E1] rounded-md px-1.5 text-[10.5px] font-medium text-[#17212F]"
                         >
-                          <option value="auto">Tự động (màu mép)</option>
-                          <option value="per_sticker">Màu nền riêng từng tem</option>
+                          <option value="per_sticker">Tự chọn một màu sát mép</option>
+                          <option value="auto">Theo từng vùng màu ở mép</option>
                           <option value="solid">Màu tự chọn (chung)</option>
                           <option value="off">Chỉ nét đứt</option>
                         </select>

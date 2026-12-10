@@ -416,7 +416,11 @@ export function analyzeStickerRimColors(sourceCanvas, cutPolyMm, totalWmm, total
     return { isWhiteBorder: false, medianColor: fallbackHex, ringPoints: [], ringColors: [] };
   }
 
-  const data = sourceCanvas.getContext('2d', { willReadFrequently: true }).getImageData(bx0, by0, bw, bh).data;
+  const ctx = sourceCanvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) {
+    return { isWhiteBorder: false, medianColor: fallbackHex, ringPoints: [], ringColors: [] };
+  }
+  const data = ctx.getImageData(bx0, by0, bw, bh).data;
   const ringPoints = resampleClosedPolyMm(probePolyMm, Math.min(220, Math.max(72, probePolyMm.length)));
   const { nx, ny } = computeInwardNormalsMm(ringPoints);
   const m = ringPoints.length;
@@ -541,6 +545,7 @@ export function analyzeStickerRimColors(sourceCanvas, cutPolyMm, totalWmm, total
     return { isWhiteBorder: true, medianColor: '#ffffff', ringPoints, ringColors: [] };
   }
 
+  const sampledColors = rawRgb.slice();
   for (let i = 0; i < m; i++) {
     if (rawRgb[i]) continue;
     for (let k = 1; k < m; k++) {
@@ -582,7 +587,7 @@ export function analyzeStickerRimColors(sourceCanvas, cutPolyMm, totalWmm, total
     medianColor = rgbToHexStr(rs[mid], gs[mid], bs[mid]);
   }
 
-  return { isWhiteBorder: false, medianColor, ringPoints, ringColors, normals: { nx, ny } };
+  return { isWhiteBorder: false, medianColor, ringPoints, ringColors, sampledColors, normals: { nx, ny } };
 }
 
 /**
@@ -864,6 +869,42 @@ export function computeNearestSeedBleedRgba(srcRgba, seedMask, bw, bh, outDistSq
   }
 
   return outRgba;
+}
+
+function isDarkOutlineRgb(r, g, b) {
+  const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
+  const saturation = Math.max(r, g, b) - Math.min(r, g, b);
+  return (luminance < 60 && saturation <= 22) || (luminance < 36 && saturation <= 46);
+}
+
+function sampleBehindOutline(source, artworkMask, edge, width, height, inward, pxPerMm) {
+  const x = edge % width;
+  const y = Math.floor(edge / width);
+  const [dx, dy] = inward;
+  const limit = Math.max(4, Math.ceil(1.5 * pxPerMm));
+  const confirmationDepth = Math.max(2, Math.round(0.32 * pxPerMm));
+  const edgeOffset = edge * 4;
+  let sawOutline = isDarkOutlineRgb(source[edgeOffset], source[edgeOffset + 1], source[edgeOffset + 2]);
+  let firstFill = -1;
+
+  for (let depth = 1; depth <= limit + confirmationDepth; depth++) {
+    const sx = Math.round(x + dx * depth);
+    const sy = Math.round(y + dy * depth);
+    if (sx < 0 || sx >= width || sy < 0 || sy >= height) break;
+    const sample = sy * width + sx;
+    if (!artworkMask[sample]) break;
+    const offset = sample * 4;
+    const r = source[offset], g = source[offset + 1], b = source[offset + 2];
+    if (isDarkOutlineRgb(r, g, b)) {
+      sawOutline = true;
+      firstFill = -1;
+      continue;
+    }
+    if (firstFill < 0 && depth > limit) break;
+    if (firstFill < 0) firstFill = depth;
+    if (depth - firstFill >= confirmationDepth) return sawOutline ? sample : -1;
+  }
+  return -1;
 }
 
 /**
@@ -1846,16 +1887,54 @@ function buildPerPixelBleedPatchCanvas(
       }
     }
   } else if (isCartoonOutlined) {
+    // Keep the existing outline reconstruction where the original edge is antialiased or ambiguous.
+    // A confirmed fill directly behind the outline provides a better local anchor before smoothing.
+    const originalEdgeIdx = new Int32Array(total);
+    computeNearestSeedBleedRgba(srcData, fgMask, bw, bh, null, originalEdgeIdx);
+    const outlineFillByEdge = new Map();
+    for (let p = 0; p < total; p++) {
+      if (artMask[p] || neighborMask?.[p]) continue;
+      const edge = originalEdgeIdx[p];
+      const edgeOffset = edge * 4;
+      const r = srcData[edgeOffset], g = srcData[edgeOffset + 1], b = srcData[edgeOffset + 2];
+      if (!isDarkOutlineRgb(r, g, b) && 0.299 * r + 0.587 * g + 0.114 * b < 175) continue;
+
+      let fill = outlineFillByEdge.get(edge);
+      if (fill === undefined) {
+        const x = edge % bw;
+        const y = Math.floor(edge / bw);
+        let dx = 0, dy = 0;
+        const left = Math.max(0, x - 2), right = Math.min(bw - 1, x + 2);
+        const top = Math.max(0, y - 2), bottom = Math.min(bh - 1, y + 2);
+        for (let row = top; row <= bottom; row++) {
+          dx += artMask[row * bw + right] - artMask[row * bw + left];
+        }
+        for (let col = left; col <= right; col++) {
+          dy += artMask[bottom * bw + col] - artMask[top * bw + col];
+        }
+        const length = Math.hypot(dx, dy);
+        const inward = length > 0 ? [dx / length, dy / length] : getInwardNormalAt(x, y);
+        fill = sampleBehindOutline(srcData, fgMask, edge, bw, bh, inward, pxPerMm);
+        outlineFillByEdge.set(edge, fill);
+      }
+      if (fill < 0) continue;
+      const i4 = p * 4;
+      const fillOffset = fill * 4;
+      extendedRgba[i4] = srcData[fillOffset];
+      extendedRgba[i4 + 1] = srcData[fillOffset + 1];
+      extendedRgba[i4 + 2] = srcData[fillOffset + 2];
+    }
+
     // Wide-Radius 2-Pass Separable Harmonic Shell Diffusion across outward bleed (`!curSeed` + harmonized `rimBand` only,
     // strictly excluding unharmonized interior lineart deeper inside `curSeed`!). Eliminates 100% of Voronoi radial rays.
-    const blurRad = Math.max(3, Math.min(9, Math.round(0.48 * pxPerMm)));
+    const blurRad = Math.max(3, Math.min(14, Math.round(0.8 * pxPerMm)));
     const validBleedSample = new Uint8Array(total);
     let srBuf = new Float32Array(total);
     let sgBuf = new Float32Array(total);
     let sbBuf = new Float32Array(total);
     for (let p = 0; p < total; p++) {
       const i4 = p * 4;
-      if ((!curSeed[p] && extendedRgba[i4 + 3] >= 128) || rimBand[p]) {
+      if (!neighborMask?.[p] && ((!curSeed[p] && extendedRgba[i4 + 3] >= 128) || rimBand[p])) {
         validBleedSample[p] = 1;
         srBuf[p] = extendedRgba[i4];
         sgBuf[p] = extendedRgba[i4 + 1];
@@ -1925,6 +2004,18 @@ function buildPerPixelBleedPatchCanvas(
       extendedRgba[i4] = Math.round(extendedRgba[i4] * (1 - mix) + srBuf[p] * mix);
       extendedRgba[i4 + 1] = Math.round(extendedRgba[i4 + 1] * (1 - mix) + sgBuf[p] * mix);
       extendedRgba[i4 + 2] = Math.round(extendedRgba[i4 + 2] * (1 - mix) + sbBuf[p] * mix);
+    }
+  }
+
+  // Keep narrow printed borders on geometric stickers even when the inner image has strong contrast.
+  if (!isCartoonOutlined && !isTrueWhiteBorderSticker) {
+    const originalEdgeRgba = computeNearestSeedBleedRgba(srcData, fgMask, bw, bh);
+    for (let p = 0; p < total; p++) {
+      if (artMask[p]) continue;
+      const i4 = p * 4;
+      extendedRgba[i4] = originalEdgeRgba[i4];
+      extendedRgba[i4 + 1] = originalEdgeRgba[i4 + 1];
+      extendedRgba[i4 + 2] = originalEdgeRgba[i4 + 2];
     }
   }
 
@@ -2513,16 +2604,28 @@ function paintStickerBleedZone(
                 return fallbackHex;
               }
 
-              /**
-               * Resolve a single sticker's per-sticker background/bleed hex color (user override -> auto dominant art color).
-               */
+              /** Prefer a consistent perimeter color; use the artwork palette when the edge varies. */
+              export function sampleStickerBleedColor(sourceCanvas, cutPolyMm, totalWmm, totalHmm, fallbackHex = '#ffffff') {
+                const rim = analyzeStickerRimColors(sourceCanvas, cutPolyMm, totalWmm, totalHmm, fallbackHex);
+                if (!rim.isWhiteBorder && rim.medianColor !== '#ffffff' && rim.sampledColors?.length >= 12) {
+                  const [r, g, b] = parseHexToRgbTuple(rim.medianColor);
+                  if (!isDarkOutlineRgb(r, g, b)) {
+                    const matching = rim.sampledColors.filter((color) => color &&
+                      (color[0] - r) ** 2 + (color[1] - g) ** 2 + (color[2] - b) ** 2 <= 36 ** 2);
+                    if (matching.length >= rim.sampledColors.length * 0.66) return rim.medianColor;
+                  }
+                }
+                return sampleStickerDominantArtColor(sourceCanvas, cutPolyMm, totalWmm, totalHmm, fallbackHex);
+              }
+
+              /** Resolve a manual override before sampling the sticker's bleed color. */
               function resolvePerStickerHex(rawCanvas, cutPolyMm, idx, sizeMm, perStickerColors, fallbackHex) {
                 const cIdx = cutPolyMm?.compIdx !== undefined ? cutPolyMm.compIdx : idx;
                 const override = perStickerColors?.[cIdx] || perStickerColors?.[idx];
                 if (typeof override === 'string' && override.startsWith('#') && override.length >= 4) {
                   return override;
                 }
-                return sampleStickerDominantArtColor(rawCanvas, cutPolyMm, sizeMm.w, sizeMm.h, fallbackHex || '#ffffff');
+                return sampleStickerBleedColor(rawCanvas, cutPolyMm, sizeMm.w, sizeMm.h, fallbackHex || '#ffffff');
               }
 
               /**
