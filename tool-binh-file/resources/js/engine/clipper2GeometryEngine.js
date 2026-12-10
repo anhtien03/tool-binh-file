@@ -564,9 +564,8 @@ export function fitSchneiderBeziersMm(
     if (anchorFlags[i]) anchors.push(i);
   }
 
-  // Smooth closed loop (e.g. circle/oval with no sharp corners or long straight edges):
-  // split at 4 cardinal extrema (top, right, bottom, left) with exact smooth tangents -> minimal Illustrator nodes!
-  if (anchors.length === 0) {
+  // A closed fit needs at least two distinct anchors. Keep a lone hard corner and split the rest at the extrema.
+  if (anchors.length < 2) {
     let iMinX = 0, iMaxX = 0, iMinY = 0, iMaxY = 0;
     for (let i = 1; i < n; i++) {
       if (pts[i][0] < pts[iMinX][0]) iMinX = i;
@@ -574,12 +573,10 @@ export function fitSchneiderBeziersMm(
       if (pts[i][1] < pts[iMinY][1]) iMinY = i;
       if (pts[i][1] > pts[iMaxY][1]) iMaxY = i;
     }
-    const uniq = Array.from(new Set([iMinX, iMaxX, iMinY, iMaxY])).sort((a, b) => a - b);
-    if (uniq.length < 2) {
-      uniq.push(Math.floor(n / 2));
-      uniq.sort((a, b) => a - b);
-    }
-    for (const idx of uniq) anchors.push(idx);
+    const distinct = new Set([...anchors, iMinX, iMaxX, iMinY, iMaxY]);
+    if (distinct.size < 2) distinct.add(Math.floor(n / 2));
+    anchors.length = 0;
+    anchors.push(...[...distinct].sort((a, b) => a - b));
   }
 
   const startIdx = anchors[0];

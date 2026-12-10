@@ -11,7 +11,9 @@ import {
   clipper2GenerateBleedFromCutMm,
   clipper2ClampBleedsAgainstNeighborCutsMm,
   clipper2ContoursOverlapMm,
+  fitSchneiderBeziersMm,
 } from '../resources/js/engine/clipper2GeometryEngine.js';
+import { tessellateAndVerifyContourMm } from '../resources/js/engine/productionBleedSafetyH22.js';
 import {
   extractPrintedOutlineContoursFromCanvas,
   erasePrintedOutlineAlongContoursOnCanvas,
@@ -195,6 +197,22 @@ function polyBounds(poly) {
   }
   return { minX, maxX, minY, maxY, w: maxX - minX, h: maxY - minY };
 }
+
+test('A closed outline with one sharp corner still exports a full Bézier loop', () => {
+  const points = Array.from({ length: 64 }, (_, index) => {
+    const angle = index * Math.PI / 32;
+    const radius = index === 0 ? 5.8 : 4;
+    return [radius * Math.cos(angle), radius * Math.sin(angle)];
+  });
+  const beziersMm = fitSchneiderBeziersMm(points, {
+    cornerAngleDeg: 130,
+    maxErrorMm: 0.02,
+    illustratorLowNode: true,
+  });
+  assert.deepEqual(beziersMm[0].to, points[0]);
+  assert.deepEqual(beziersMm.at(-1).to, points[0]);
+  assert.ok(tessellateAndVerifyContourMm({ beziersMm, closed: true }).valid);
+});
 
 test('C2-01: Clipper2 + Schneider Bezier radial accuracy (<= 0.005mm), 600mm banner, and 50-sticker batch', () => {
   // 1. Circle R=10mm +1.5mm bleed & -1.5mm inset

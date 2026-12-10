@@ -212,7 +212,7 @@ export function humanizeContourValidationIssue(rawMessage) {
 
   const stickerMatch = raw.match(/(?:Tem|Sticker)\s*#?(\d+)/i);
   const stickerNum = stickerMatch ? Number(stickerMatch[1]) : null;
-  const label = stickerNum ? `Mảnh/Tem #${stickerNum}` : 'Một chi tiết nhỏ';
+  const label = stickerNum ? `tem #${stickerNum}` : 'một tem';
 
   if (/pHYs\s*DPI|MISSING_EMBEDDED_DPI/i.test(raw)) {
     return {
@@ -246,9 +246,9 @@ export function humanizeContourValidationIssue(rawMessage) {
       matched: true,
       key: `degenerate_${stickerNum ?? 'any'}`,
       stickerNum,
-      title: `${label} quá nhỏ, không thể bế cắt`,
-      text: `${label} là chấm/nét quá bé (không đủ diện tích cho lưỡi dao bế). Bạn có thể bấm ẩn bỏ mảnh này hoặc tăng nhẹ thanh Lọc rác.`,
-      actionKind: stickerNum ? 'hide_sticker' : 'increase_min_area',
+      title: `Đường viền của ${label} chưa hợp lệ`,
+      text: 'Tool chưa tạo được một vòng viền sử dụng được. Hãy xem vị trí để phân biệt tem thật với mảnh thừa.',
+      actionKind: stickerNum ? 'select_sticker' : null,
       severity: 'warning',
       code: 'DEGENERATE_FRAGMENT',
     };
@@ -260,20 +260,23 @@ export function humanizeContourValidationIssue(rawMessage) {
       key: `unclosed_${stickerNum ?? 'any'}`,
       stickerNum,
       title: `Đường cắt ${stickerNum ? `Tem #${stickerNum}` : ''} đang bị hở nét`,
-      text: `${stickerNum ? `Tem #${stickerNum}` : 'Một đường cắt'} là nét rời chưa khép kín vòng nên máy bế không cắt rời được. Hãy ẩn bỏ nếu là nét thừa.`,
-      actionKind: stickerNum ? 'hide_sticker' : null,
+      text: 'Đường bế đang hở, nên máy bế chưa thể cắt rời tem. Xem vị trí đường hở để kiểm tra.',
+      actionKind: stickerNum ? 'select_sticker' : null,
       severity: 'warning',
       code: 'OPEN_CONTOUR',
     };
   }
 
   if (/tự\s*giao|self-intersection/i.test(raw)) {
+    const isBleed = /\bBLEED\b/i.test(raw) && !/\bCUT\b/i.test(raw);
     return {
       matched: true,
-      key: `self_intersect_${stickerNum ?? 'any'}`,
+      key: `${isBleed ? 'bleed' : 'cut'}_self_intersect_${stickerNum ?? 'any'}`,
       stickerNum,
-      title: `Đường cắt ${stickerNum ? `Tem #${stickerNum}` : ''} bị xoắn nhẹ ở góc hẹp`,
-      text: `${stickerNum ? `Tem #${stickerNum}` : 'Một đường cắt'} có góc nhọn gấp khúc làm nét cắt tự bắt chéo — hãy giảm nhẹ độ Bo góc hoặc Offset đường CẮT.`,
+      title: `Đường ${isBleed ? 'tràn nền' : 'bế'} của ${label} tự cắt chéo`,
+      text: isBleed
+        ? 'Các đoạn viền tràn nền giao nhau. Xem vị trí giao nhau trên lớp Bleed.'
+        : 'Các đoạn đường bế giao nhau. Xem vị trí giao nhau trên lớp Cut Line.',
       actionKind: stickerNum ? 'select_sticker' : null,
       severity: 'warning',
       code: 'SELF_INTERSECTION',

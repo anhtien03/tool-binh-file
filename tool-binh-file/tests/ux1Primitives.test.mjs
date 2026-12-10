@@ -175,7 +175,7 @@ test('BleedAndContourStudio.jsx uses non-blocking OptimizationProgressCard and h
 });
 
 test('Degenerate fragment auto-pruning & friendly Vietnamese contour error deduplication (no raw CUT suy biến / pHYs jargon)', () => {
-  // 1. Multiple technical errors on Tem #14 collapse into 1 plain-Vietnamese item with 1-click hide action
+  // Multiple technical errors on one sticker offer a single action to inspect its outline.
   const deduped = dedupeAndHumanizeContourErrors([
     'Tem #14: CUT suy biến',
     'Tem #14: CUT hoặc BLEED suy biến (< 3 điểm hợp lệ)',
@@ -184,9 +184,13 @@ test('Degenerate fragment auto-pruning & friendly Vietnamese contour error dedup
   ]);
   assert.equal(deduped.length, 1, '3 duplicate errors on Tem #14 + pHYs notice must collapse to 1 item');
   assert.equal(deduped[0].stickerNum, 14);
-  assert.equal(deduped[0].actionKind, 'hide_sticker');
+  assert.equal(deduped[0].actionKind, 'select_sticker');
   assert.equal(deduped[0].text.includes('CUT suy biến'), false);
   assert.equal(deduped[0].text.includes('dist(first,last)'), false);
+
+  const bleedIssue = humanizeContourValidationIssue('Tem #19: BLEED tự giao (1)');
+  assert.match(bleedIssue.title, /tràn nền/i);
+  assert.equal(bleedIssue.actionKind, 'select_sticker');
 
   const dpiItem = humanizeContourValidationIssue(
     'File PNG (1536×1024 px) không chứa metadata pHYs DPI. Tạm tính theo 300 DPI (130.0×86.7 mm).'

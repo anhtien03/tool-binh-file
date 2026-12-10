@@ -4246,14 +4246,14 @@ export default function BleedAndContourStudio({
                       ? '✓ Đường cắt & tràn nền sẵn sàng'
                       : geomOk && !tolOk
                         ? '⚠ Phần tràn nền sát mép giấy hơi hẹp'
-                        : `⚠️ Có ${friendlyIssues.length || 1} chi tiết nhỏ cần kiểm tra`;
+                        : `⚠️ Có ${friendlyIssues.length || 1} cảnh báo đường viền`;
                     const operatorSummary = prodReady
                       ? isCrowdedMultiSheet
                         ? `Đã nhận diện ${v.stickerCount} tem. Các chỗ tem nằm sát nhau sẽ tự bung đủ ${Number(bleedOffsetMm).toFixed(2)} mm tràn nền khi Tách trang hoặc Chuyển sang Bình Tem.`
                         : `Đã sẵn sàng sản xuất (${v.stickerCount} tem khớp biên, không chồng lấn).`
                       : geomOk && !tolOk
                         ? `Hình đang nằm sát mép ảnh gốc nên tràn nền mỏng hơn mức ${Number(bleedOffsetMm).toFixed(2)} mm.`
-                        : 'Bạn có thể bấm nút sửa nhanh bên dưới để ẩn bỏ mảnh thừa hoặc xem đúng vị trí cần chỉnh.';
+                        : 'Bấm xem vị trí để kiểm tra đường bế hoặc đường tràn nền được báo.';
 
                     return (
                       <div className={`rounded-xl p-2.5 border text-[11px] flex flex-col gap-1.5 ${cardClass}`}>
