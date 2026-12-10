@@ -5991,6 +5991,7 @@ export default function BleedAndContourStudio({
                         cleanArtworkBytes,
                         sourceSizeMm: paddedHandoff.sizeMm,
                         contoursMm: paddedHandoff.contoursMm,
+                        flatBleedColors: applyBleedFill && contourBleedFillMode === 'per_sticker' ? resolvedPerStickerColors : null,
                         bleedOffsetMm: effBleedMm,
                         contourProvenance,
                         sourceFileName: sourceFile?.name || 'tem',

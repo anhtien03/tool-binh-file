@@ -86,22 +86,27 @@ export function humanizePrintKitMessage(rawMessage, context = {}) {
     const pairText = pairMatch ? `${pairMatch[1]} cặp tem` : 'một số cặp tem';
     const areaText = areaMatch ? ` (${Number(areaMatch[1]).toFixed(2)} mm²)` : '';
     return {
-      title: 'Vùng tràn nền giao nhau nhẹ trong mức an toàn',
-      detail: `${pairText} có phần tràn nền (bleed) chạm nhẹ ở vùng giấy bỏ${areaText}. Đường bế vẫn an toàn; kiểm tra nhanh màu nền các tem kế nhau trước khi in.`,
-      severity: 'warning',
+      title: 'Đã cho phép chồng bleed ở vùng giấy bỏ',
+      detail: `${pairText} có phần bleed giao nhau trong vùng giấy bỏ${areaText}. Khe đường bế đạt yêu cầu. Màu nền chưa được đối chiếu tự động.`,
+      severity: 'info',
       code: 'BLEED_OVERLAP_ACCEPTED',
       raw,
       actions: [],
     };
   }
 
-  // 3. Bleed or cut intrudes into neighbor CUT interior
-  if (/intrudes\s+into\s+CUT\s+interior|CUT_COLLISION/i.test(raw)) {
+  // 3. Cutting clearance and artwork intrusion are production errors.
+  const isCutGapViolation = /CUT_GAP_VIOLATION|CUT[–-]CUT\s+gap.*<\s*required/i.test(raw);
+  const isBleedIntrusion = /intrudes\s+into\s+CUT\s+interior|BLEED_INTRUDES_NEIGHBOR_CUT/i.test(raw);
+  if (isCutGapViolation || isBleedIntrusion || /CUT_COLLISION|CUT(?:[–-]CUT|\s+contours).*\b(?:overlap|intersect|touch|collide)/i.test(raw)) {
+    const gap = raw.match(/gap\s+([\d.]+)\s*mm\s*<\s*required\s+([\d.]+)\s*mm/i);
     return {
-      title: 'Tràn nền hoặc đường cắt đang lấn sang tem kế bên',
-      detail: 'In ngay có thể bị lem màu sang tem cạnh. Hãy tăng khe bế an toàn.',
+      title: isCutGapViolation ? 'Hai đường bế quá sát nhau' : isBleedIntrusion ? 'Bleed lấn vào thành phẩm tem bên cạnh' : 'Hai đường bế giao nhau',
+      detail: gap
+        ? `Khe đo được ${gap[1]} mm, thấp hơn mức yêu cầu ${gap[2]} mm.`
+        : isBleedIntrusion ? 'Phần màu của tem bên cạnh có thể còn lại trên thành phẩm sau khi bế.' : 'Hãy tăng khoảng cách giữa hai tem trước khi xuất file.',
       severity: 'error',
-      code: 'CUT_COLLISION',
+      code: isCutGapViolation ? 'CUT_GAP_VIOLATION' : isBleedIntrusion ? 'BLEED_INTRUDES_NEIGHBOR_CUT' : 'CUT_COLLISION',
       raw,
       actions: [
         {

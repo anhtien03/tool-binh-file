@@ -3692,7 +3692,8 @@ function paintStickerBleedZone(
                 sourceSizeMm,
                 contoursMm,
                 targetIndex,
-                bleedPadMm = 2.0
+                bleedPadMm = 2.0,
+                flatFillHex = null
               ) {
                 if (!cleanSheetCanvas || !Array.isArray(contoursMm) || !contoursMm[targetIndex]) return null;
                 const targetCut = contoursMm[targetIndex];
@@ -3718,7 +3719,7 @@ function paintStickerBleedZone(
 
                 // Check whether any neighbor `j !== targetIndex` actually intrudes into [patchX0..patchX1, patchY0..patchY1]
                 const intrudingNeighbors = [];
-                for (let j = 0; j < contoursMm.length; j++) {
+                for (let j = 0; !flatFillHex && j < contoursMm.length; j++) {
                   if (j === targetIndex) continue;
                   const nb = contoursMm[j];
                   if (!Array.isArray(nb) || nb.length < 3) continue;
@@ -3733,7 +3734,7 @@ function paintStickerBleedZone(
                     intrudingNeighbors.push(nb);
                   }
                 }
-                if (intrudingNeighbors.length === 0) return null;
+                if (!flatFillHex && intrudingNeighbors.length === 0) return null;
 
                 const scaleX = cleanSheetCanvas.width / Math.max(1, sourceSizeMm.w);
                 const scaleY = cleanSheetCanvas.height / Math.max(1, sourceSizeMm.h);
@@ -3749,22 +3750,18 @@ function paintStickerBleedZone(
                 const effScaleX = pw / patchWmm;
                 const effScaleY = ph / patchHmm;
 
-                // 1. Copy the patch region from cleanSheetCanvas
-                pCtx.drawImage(
-                  cleanSheetCanvas,
-                  patchX0 * scaleX,
-                  patchY0 * scaleY,
-                  patchWmm * scaleX,
-                  patchHmm * scaleY,
-                  0,
-                  0,
-                  pw,
-                  ph
-                );
+                // Flat bleed is clipped to its final vector envelope by the imposition exporter.
+                if (flatFillHex) {
+                  pCtx.fillStyle = flatFillHex;
+                  pCtx.fillRect(0, 0, pw, ph);
+                } else {
+                  pCtx.drawImage(cleanSheetCanvas, patchX0 * scaleX, patchY0 * scaleY,
+                    patchWmm * scaleX, patchHmm * scaleY, 0, 0, pw, ph);
+                }
 
                 // 2. Erase every intruding neighbor's CUT interior and fill with target sticker's own outward bleed zone!
                 const bleedPoly = contoursMm.bleedContoursMm?.[targetIndex] || targetCut;
-                const fillCol = sampleStickerEdgeColor(cleanSheetCanvas, targetCut, sourceSizeMm.w, sourceSizeMm.h, '#ffffff');
+                const fillCol = flatFillHex || sampleStickerEdgeColor(cleanSheetCanvas, targetCut, sourceSizeMm.w, sourceSizeMm.h, '#ffffff');
 
                 // Apply exact coordinate transform (-patchX0, -patchY0) to erase neighbor interiors & repaint target bleed
                 for (const nb of intrudingNeighbors) {

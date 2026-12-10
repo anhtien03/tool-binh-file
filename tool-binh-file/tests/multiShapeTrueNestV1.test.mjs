@@ -210,6 +210,48 @@ test('MSN-01 & MSN-03: Multi-Shape True-Shape Nesting rescues mixed-size sheets,
   assert.equal(cutDoc.getPageCount(), 1);
 });
 
+test('Repeat complete sets fills one sheet using equal quantities and strict bleed', async () => {
+  const contoursMm = [
+    makePolyContour([[0, 0], [45, 0], [45, 40], [0, 40]], 5, 5),
+    makePolyContour([[0, 0], [36, 0], [36, 28], [0, 28]], 55, 8),
+  ];
+  const plan = await buildV1StickerTabPlan({
+    v1Payload: {
+      cleanArtworkBytes: TINY_PNG_BYTES,
+      sourceSizeMm: { w: 100, h: 60 },
+      contoursMm,
+      bleedOffsetMm: 2,
+    },
+    config: {
+      repeatCompleteSets: true,
+      paperSizeKey: 'custom',
+      customPaperWidth: 125,
+      customPaperHeight: 155,
+      marginTop: 5,
+      marginRight: 5,
+      marginBottom: 5,
+      marginLeft: 5,
+      gutterX: 1,
+      gutterY: 1,
+      stickerUnit: 'single',
+      stickerShape: 'pdfContour',
+      stickerLayout: 'optimal',
+    },
+    fillSpareSlots: true,
+  });
+
+  assert.equal(plan.supported, true, JSON.stringify(plan.unsupportedReasons));
+  assert.equal(plan.summary.totalSheets, 1);
+  assert.equal(plan.summary.geometryStatus, 'GEOMETRY_SAFE');
+  assert.equal(plan.summary.cutGapXMm, 4.2);
+  assert.ok(plan.completeSetFill.setsPerSheet > 1);
+  assert.equal(plan.completeSetFill.setsPerSheet, Math.max(plan.completeSetFill.gridSets, plan.completeSetFill.nestingSets));
+  const [sheet] = plan.checkpoint.batchPlan.impositionPlan.sheets;
+  const quantities = Object.values(Object.groupBy(sheet.placements, (p) => p.jobId)).map((group) => group.length);
+  assert.deepEqual(quantities, Array(2).fill(plan.completeSetFill.setsPerSheet));
+  assert.equal(plan.summary.spareQuantity, 0);
+});
+
 test('MSN-02 & MSN-04: Balanced Fill allocation & Web Worker PACK_MULTISHAPE_TRUENEST progress telemetry', async () => {
   const big = makePolyContour([[0, 0], [80, 0], [80, 80], [0, 80]]);
   const small = makePolyContour([[0, 0], [18, 0], [18, 18], [0, 18]]);

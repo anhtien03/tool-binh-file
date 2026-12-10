@@ -1304,6 +1304,72 @@ export async function buildV1StickerTabPlan({
     };
   }
 
+  if (config.repeatCompleteSets) {
+    const page = payloadPages[0];
+    const sourceCount = page.contoursMm?.length || 0;
+    const unavailable = (reason) => ({ supported: false, unsupportedReasons: [reason], warnings: [], checkpoint: null, previewPlan: null });
+    if (payloadPages.length !== 1 || sourceCount < 2 || config.stickerUnit === 'sheet') {
+      return unavailable('Nhân bộ để đầy tờ cần một trang nguồn có nhiều tem rời.');
+    }
+
+    const safeGap = 2 * Math.max(0, Number(page.bleedOffsetMm) || 0) + 0.2;
+    const sharedConfig = {
+      ...config,
+      repeatCompleteSets: false,
+      gutterX: Math.max(safeGap, Number(config.gutterX) || 0),
+      gutterY: Math.max(safeGap, Number(config.gutterY) || 0),
+      selectedImpositionOptionId: null,
+      singleCut1Dao: false,
+      straightGridCutlines1Dao: false,
+    };
+    const candidateCache = pipelineCache || createStickerPipelineCache();
+    const buildCandidate = async (method) => {
+      try {
+        return await buildV1StickerTabPlan({
+          v1Payload,
+          config: {
+            ...sharedConfig,
+            stickerLayout: method === 'grid' ? 'optimal' : 'nesting',
+            repeatCompleteSetsCandidate: method,
+            multiShapeTrueNest: method === 'nesting',
+            stickerAutoFillSheet: method === 'nesting',
+          },
+          bleedPolicy: 'strict',
+          runCount,
+          runCountByPage,
+          fillSpareSlots: false,
+          resourceStore,
+          pipelineCache: candidateCache,
+        });
+      } catch (err) {
+        if (isComputeAbortError(err) || abortSignal?.aborted) throw err;
+        return unavailable(err?.message || 'Không thể kiểm tra phương án xếp tem.');
+      }
+    };
+    const countCompleteSets = (plan) => {
+      const sheets = plan.checkpoint?.batchPlan?.impositionPlan?.sheets;
+      if (!plan.supported || plan.summary?.geometryStatus !== 'GEOMETRY_SAFE' || sheets?.length !== 1) return 0;
+      const counts = new Map();
+      for (const { jobId } of sheets[0].placements) counts.set(jobId, (counts.get(jobId) || 0) + 1);
+      const sets = Math.floor(sheets[0].placements.length / sourceCount);
+      return counts.size === sourceCount && [...counts.values()].every((count) => count === sets) ? sets : 0;
+    };
+
+    const grid = await buildCandidate('grid');
+    const nesting = await buildCandidate('nesting');
+    const gridSets = countCompleteSets(grid);
+    const nestingSets = countCompleteSets(nesting);
+    const method = nestingSets > gridSets ? 'nesting' : 'grid';
+    const setsPerSheet = Math.max(gridSets, nestingSets);
+    if (!setsPerSheet) {
+      return unavailable('Khổ in hiện tại không xếp được một bộ tem trọn vẹn trên một tờ với khe bleed yêu cầu. Hãy kiểm tra lề hoặc chọn khổ lớn hơn.');
+    }
+    return {
+      ...(method === 'grid' ? grid : nesting),
+      completeSetFill: { method, setsPerSheet, sourceCount, gridSets, nestingSets },
+    };
+  }
+
   const compat = checkV1StickerConfigCompatibility(config);
   if (!compat.supported) {
     return {
@@ -1360,6 +1426,8 @@ export async function buildV1StickerTabPlan({
         ? 'sequential'
         : 'stepAndRepeat';
   const stickerLayout = config.stickerLayout || 'optimal';
+  const completeSetGrid = config.repeatCompleteSetsCandidate === 'grid';
+  const completeSetNesting = config.repeatCompleteSetsCandidate === 'nesting';
   const allowRotationMode =
     config.allowRotationMode ||
     (stickerLayout === 'simple' ? ROTATION_MODES.NONE : ROTATION_MODES.ROT_90_180);
@@ -1391,7 +1459,8 @@ export async function buildV1StickerTabPlan({
   const safeW = Math.max(0, sheetWidthMm - marginsMm.left - marginsMm.right);
   const safeH = Math.max(0, sheetHeightMm - marginsMm.top - marginsMm.bottom);
 
-  const sourceBatchKey = computeSourceBatchKey(payloadPages, baseName);
+  const completeSetCandidate = completeSetGrid || completeSetNesting;
+  const sourceBatchKey = computeSourceBatchKey(payloadPages, baseName) + (completeSetCandidate ? '::completeSets' : '');
   const layoutKey = [
     sourceBatchKey,
     `${sheetWidthMm}x${sheetHeightMm}`,
@@ -1405,6 +1474,7 @@ export async function buildV1StickerTabPlan({
     `oid=${orderIdByPage ? Object.keys(orderIdByPage).sort().map((k) => `${k}=${orderIdByPage[k]}`).join(',') : ''}`,
     `al=${align}`,
     `af=${autoFillSheet ? 1 : 0}`,
+    `completeSets=${config.repeatCompleteSetsCandidate || ''}`,
     `su=${stickerUnit}`,
     `co=${collation}`,
     `sl=${stickerLayout}`,
@@ -1480,6 +1550,8 @@ export async function buildV1StickerTabPlan({
         allowRotate: false,
         contourProvenance: pg.contourProvenance || v1Payload.contourProvenance || null,
         pipelineCache: cache,
+        exactVectorBleed: completeSetCandidate,
+        flatBleedColors: completeSetCandidate && v1Payload.flatBleedColors ? v1Payload.flatBleedColors : null,
       });
       for (const ast of built.assets) {
         assetIdToPageIdx.set(ast.assetId, pIdx);
@@ -1605,7 +1677,7 @@ export async function buildV1StickerTabPlan({
     });
 
     const shouldRunMultiShapeTrueNest =
-      !isSingleSkuJobSet &&
+      !completeSetGrid && !isSingleSkuJobSet &&
       stickerUnit !== 'sheet' &&
       (Boolean(config?.multiShapeTrueNest) ||
         needsHeterogeneousRescue ||
@@ -1697,7 +1769,7 @@ export async function buildV1StickerTabPlan({
             bleedContourMm: jb.productionGeometry.bleedTargetMm,
             targetSizeMm: jb.order.targetSizeMm,
             bleedOutsetMm: entry.effectiveBleedMm,
-            quantity: pageMult,
+            quantity: completeSetNesting ? 1 : pageMult,
             allowRotate: allowRotationMode !== ROTATION_MODES.NONE,
           });
         }
@@ -1721,7 +1793,7 @@ export async function buildV1StickerTabPlan({
           quietZoneRectsMm: nestQuietZoneRectsMm,
           allowBleedOverlap: allowBleedOverlapNow,
           bleedClearanceMm: 0,
-          autoFillSheet: Boolean(autoFillSheet && !exactCustomNoSpare),
+          autoFillSheet: completeSetNesting || Boolean(autoFillSheet && !exactCustomNoSpare),
           fillSpareSlots: Boolean(resolvedFillSpareSlots && !exactCustomNoSpare),
           allocationMode,
           targetSetCount: 1,
@@ -2381,11 +2453,12 @@ export async function buildV1StickerTabPlan({
         }
       } else {
         for (const entry of pageEntries) {
+          const bleedEdgeReserveMm = completeSetGrid ? entry.effectiveBleedMm + 0.1 : 0;
           const orient = chooseGridOrientation({
             cellW: entry.maxW,
             cellH: entry.maxH,
-            safeW,
-            safeH,
+            safeW: Math.max(0, safeW - 2 * bleedEdgeReserveMm),
+            safeH: Math.max(0, safeH - 2 * bleedEdgeReserveMm),
             cutGapXMm,
             cutGapYMm,
             stickerLayout,
@@ -2397,6 +2470,7 @@ export async function buildV1StickerTabPlan({
           const maxFitRows = orient.maxFitRows;
           let columns = maxFitCols;
           let rows = maxFitRows;
+          const completeSets = completeSetGrid ? Math.floor(orient.cap / entry.contourCount) : 1;
 
           if (entry.isMultiDistinct) {
             if (!orient.fits || maxFitCols * maxFitRows < entry.contourCount) {
@@ -2411,7 +2485,9 @@ export async function buildV1StickerTabPlan({
                 cacheStats: cache.getStatsSnapshot(),
               };
             }
-            if (entry.contourCount === 99 && maxFitCols >= 9 && maxFitRows >= 11) {
+            if (completeSetGrid) {
+              rows = Math.ceil((completeSets * entry.contourCount) / columns);
+            } else if (entry.contourCount === 99 && maxFitCols >= 9 && maxFitRows >= 11) {
               columns = 9;
               rows = 11;
             } else {
@@ -2459,7 +2535,7 @@ export async function buildV1StickerTabPlan({
             }
           }
 
-          const copiesPerSticker = entry.isMultiDistinct ? tplRunCount : placedPerSheet * tplRunCount;
+          const copiesPerSticker = entry.isMultiDistinct ? completeSets * tplRunCount : placedPerSheet * tplRunCount;
           const adjustedJobs = entry.pageJobs.map((j) =>
             j.order.quantity === copiesPerSticker ? j : updateStickerJobOrder(j, { quantity: copiesPerSticker })
           );
@@ -2469,7 +2545,7 @@ export async function buildV1StickerTabPlan({
 
           const tplId = `TPL-STICKER-V1-P${entry.pageNum}`;
           const items = entry.isMultiDistinct
-            ? adjustedJobs.map((j) => ({ jobId: j.jobId, copiesPerRun: 1 }))
+            ? adjustedJobs.map((j) => ({ jobId: j.jobId, copiesPerRun: completeSets }))
             : [{ jobId: adjustedJobs[0].jobId, copiesPerRun: placedPerSheet }];
 
           const gridSpec = buildGridSpecForSheet({
@@ -2480,7 +2556,7 @@ export async function buildV1StickerTabPlan({
             cutGapXMm,
             cutGapYMm,
             rotationDeg: orient.rotationDeg,
-            align,
+            align: completeSetGrid ? 'center' : align,
             marginsMm,
             sheetHeightMm,
           });
@@ -2573,7 +2649,9 @@ export async function buildV1StickerTabPlan({
         return sum;
       }, 0);
       const totalRequestedForMetrics =
-        rawRequestedForMetrics > 0 ? rawRequestedForMetrics : totalProducedForMetrics;
+        completeSetGrid || completeSetNesting || rawRequestedForMetrics <= 0
+          ? totalProducedForMetrics
+          : rawRequestedForMetrics;
       const wasteMetrics = computeImpositionMetrics({
         sheetWidthMm,
         sheetHeightMm,

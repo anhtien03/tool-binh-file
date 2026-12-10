@@ -14,13 +14,14 @@ import {
 import { contourBoundsMm } from './bleedContourEngine.js';
 import { translateContourToLocalOrigin } from './cutlineV1Adapter.js';
 import { deriveProductionGeometry } from './productionGeometry.js';
+import { clipper2GenerateBleedFromCutMm } from './clipper2GeometryEngine.js';
 import { computeExactGeometryKey } from './stickerPipelineCache.js';
 import {
   buildProductionBatchPlanH2,
   exportAndValidateBatchH2,
 } from './productionPlanningAdapterH2.js';
 import { verifyExportedCutPdfGeometry } from './postExportGeometryVerifier.js';
-import { buildNeighborIsolatedStickerPatchCanvas } from './contourBleedFill.js';
+import { buildNeighborIsolatedStickerPatchCanvas, resolvePerStickerHex } from './contourBleedFill.js';
 
 // Browser-safe minimal Buffer shim for LOCKED validators (e.g. productionPairValidator.js)
 // that call Buffer.from(uint8).toString('latin1') when running in Chrome/Vite without Node globals.
@@ -459,6 +460,8 @@ export function releaseCheckpointKOutput(resourceStore, output) {
 export async function buildStudioStickerJobsV1({
   cleanArtworkBytes,
   cleanArtworkCanvas = null,
+  exactVectorBleed = false,
+  flatBleedColors = null,
   mimeType = 'image/png',
   sourceSizeMm,
   contoursMm,
@@ -547,7 +550,10 @@ export async function buildStudioStickerJobsV1({
           sourceSizeMm,
           contoursMm,
           i,
-          effectiveBleedMm
+          effectiveBleedMm,
+          flatBleedColors
+            ? resolvePerStickerHex(cleanArtworkCanvas, cutPoly, i, sourceSizeMm, flatBleedColors, '#ffffff', contoursMm)
+            : null
         );
         if (isoPatch && isoPatch.canvas) {
           const patchBlob = await new Promise((resolve) => isoPatch.canvas.toBlob(resolve, 'image/png'));
@@ -569,8 +575,14 @@ export async function buildStudioStickerJobsV1({
             }
           }
         }
-      } catch {
-        // Fallback safely to shared sheet asset
+      } catch (err) {
+        if (flatBleedColors) {
+          fail('ISOLATED_ARTWORK_FAILED', `Không thể tách artwork và bleed riêng cho tem #${i + 1}.`, { cause: err?.message });
+        }
+        // Older modes can still use the shared sheet asset.
+      }
+      if (flatBleedColors && jobAssetId === assetId) {
+        fail('ISOLATED_ARTWORK_FAILED', `Không thể tách artwork và bleed riêng cho tem #${i + 1}.`);
       }
     }
 
@@ -588,7 +600,7 @@ export async function buildStudioStickerJobsV1({
       bleedOffsetMm: effectiveBleedMm > 0.05 ? effectiveBleedMm : 0,
     });
 
-    const prod = pipelineCache
+    const prod = pipelineCache && !exactVectorBleed
       ? await pipelineCache.getOrDeriveProductionGeometry({
           jobId,
           canonicalCut,
@@ -602,6 +614,7 @@ export async function buildStudioStickerJobsV1({
           targetSizeMm: { w: bw, h: bh },
           bleedConfig,
           lockAspectRatio: true,
+          deps: exactVectorBleed ? { precisionBleedFn: clipper2GenerateBleedFromCutMm } : undefined,
         });
 
     const gVal = prod.geometryValidation;

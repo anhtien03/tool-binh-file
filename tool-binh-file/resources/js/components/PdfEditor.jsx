@@ -434,6 +434,7 @@ export default function PdfEditor() {
   const [smartClusterMode, setSmartClusterMode] = useState(CLUSTER_MODES.NONE);
   const [selectedImpositionOptionId, setSelectedImpositionOptionId] = useState(null);
   const [v1FillSpareSlots, setV1FillSpareSlots] = useState(false);
+  const [v1RepeatCompleteSets, setV1RepeatCompleteSets] = useState(false);
   const [orderIdByPage, setOrderIdByPage] = useState({});
   // --- Phase 1: Raster PNG/JPG Export & Preset JSON Import ---
   const [rasterFormat, setRasterFormat] = useState('png');
@@ -1417,6 +1418,9 @@ export default function PdfEditor() {
     v1SelectedPages.length > 0 &&
     v1SelectedPages.every((pg) => (pg?.contoursMm?.length || 0) === 1) &&
     stickerUnit !== 'sheet';
+  const v1CanRepeatCompleteSets = v1SelectedPages.length === 1 &&
+    (v1SelectedPages[0]?.contoursMm?.length || 0) > 1 && stickerUnit !== 'sheet';
+  const v1RepeatCompleteSetsActive = v1RepeatCompleteSets && v1CanRepeatCompleteSets;
 
   // Reset export record only when source payload changes (preserve across config edits so STALE_EXPORT_VS_PREVIEW alerts!)
   useEffect(() => {
@@ -1431,6 +1435,12 @@ export default function PdfEditor() {
     v1ComputeAbortRef.current = null;
     cancelActiveComputeWorker();
     setV1PlanLoading(false);
+    if (v1RepeatCompleteSetsActive) {
+      keepCanceledMsgOnceRef.current = true;
+      setV1RepeatCompleteSets(false);
+      setV1ComputeCanceledMsg('Đã hủy nhân bộ để đầy tờ và quay lại cách xếp trước đó.');
+      return;
+    }
     setV1ComputeCanceledMsg(
       stickerLayout === 'honeycomb'
         ? 'Đã hủy xếp Tổ Ong — đã chuyển về Xếp tối ưu (Lưới) tức thì.'
@@ -1441,7 +1451,7 @@ export default function PdfEditor() {
       setSelectedImpositionOptionId(null);
       setStickerLayout('optimal');
     }
-  }, [stickerLayout]);
+  }, [stickerLayout, v1RepeatCompleteSetsActive]);
 
   useEffect(() => {
     if (!isV1StickerActive) {
@@ -1492,6 +1502,7 @@ export default function PdfEditor() {
           v1Payload: v1StickerPayload,
           config: {
             ...config,
+            repeatCompleteSets: v1RepeatCompleteSetsActive,
             multiShapeTrueNest: Boolean(v1MultiShapeTrueNest || stickerLayout === 'nesting'),
             multiNestAllocationMode: v1MultiNestAllocationMode,
             safePolygonMm: parametricMarkLayout?.safePolygonMm || null,
@@ -1558,6 +1569,7 @@ export default function PdfEditor() {
     v1PageRunCounts,
     stickerQtyInput,
     v1FillSpareSlots,
+    v1RepeatCompleteSetsActive,
   ]);
 
   const plan = isV1StickerActive
@@ -3674,6 +3686,7 @@ export default function PdfEditor() {
               v1PipelineCacheRef.current = createStickerPipelineCache();
               setSelectedImpositionOptionId(null);
               setV1StickerPayload(payload);
+              setV1RepeatCompleteSets(false);
               setV1LastExport(null);
               const pagesList =
                 Array.isArray(payload?.pages) && payload.pages.length > 0
@@ -6298,10 +6311,30 @@ export default function PdfEditor() {
                       </select>
                     </div>
 
+                    {v1CanRepeatCompleteSets && (
+                      <label className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-[11px] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={v1RepeatCompleteSets}
+                          onChange={(e) => setV1RepeatCompleteSets(e.target.checked)}
+                          className="mt-0.5 accent-[#087F5B]"
+                        />
+                        <span>
+                          <strong>Nhân bộ để đầy tờ</strong>
+                          <span className="block text-slate-600">So sánh lưới và lồng ghép, giữ đủ tem trong mỗi bộ và giữ khe bleed.</span>
+                          {v1RepeatCompleteSets && !v1PlanLoading && v1PlanState?.completeSetFill && (
+                            <span className="block font-semibold text-emerald-800">
+                              {v1PlanState.completeSetFill.setsPerSheet} bộ/tờ · {v1PlanState.summary.stickersPerSheet} tem · {v1PlanState.completeSetFill.method === 'grid' ? 'Xếp lưới' : 'Lồng ghép'}
+                            </span>
+                          )}
+                        </span>
+                      </label>
+                    )}
                     <label className="flex items-center gap-2 rounded-lg border border-emerald-200/80 bg-emerald-50/60 px-2.5 py-1.5 text-[11px] font-semibold text-[#064E3B] cursor-pointer">
                       <input
                         type="checkbox"
                         checked={v1FillSpareSlots}
+                        disabled={v1RepeatCompleteSetsActive}
                         onChange={(e) => setV1FillSpareSlots(e.target.checked)}
                         className="accent-[#087F5B]"
                       />
@@ -8324,15 +8357,6 @@ export default function PdfEditor() {
                 {/* Export Buttons */}
                 <div className="flex flex-col gap-2 pt-2 border-t border-slate-100">
                   {isV1StickerActive && (() => {
-                    const v1StatusKey = !v1PlanState?.supported
-                      ? 'BLOCK'
-                      : Array.isArray(v1PlanState?.warnings) && v1PlanState.warnings.length > 0
-                      ? 'WARNING'
-                      : 'PASS';
-                    const v1StatusBadge = formatFriendlyStatusBadge(v1StatusKey, {
-                      stickersPerSheet: v1PlanState?.summary?.stickersPerSheet,
-                      physicalSheets: v1PlanState?.summary?.physicalSheets,
-                    });
                     const rawErrors = !v1PlanState?.supported && Array.isArray(v1PlanState?.unsupportedReasons)
                       ? v1PlanState.unsupportedReasons
                       : [];
@@ -8349,6 +8373,13 @@ export default function PdfEditor() {
                         bleedMm,
                       })
                     );
+                    const v1StatusKey = !v1PlanState?.supported
+                      ? 'BLOCK'
+                      : humanizedWarnings.some((item) => item.severity !== 'info') ? 'WARNING' : 'PASS';
+                    const v1StatusBadge = formatFriendlyStatusBadge(v1StatusKey, {
+                      stickersPerSheet: v1PlanState?.summary?.stickersPerSheet,
+                      physicalSheets: v1PlanState?.summary?.physicalSheets,
+                    });
                     const cardToneClass =
                       v1StatusBadge.tone === 'error'
                         ? 'border-rose-200 bg-rose-50/75'
@@ -8440,10 +8471,10 @@ export default function PdfEditor() {
                         {humanizedWarnings.map((item, idx) => (
                           <div
                             key={`v1-warn-${idx}`}
-                            data-testid="v1-humanized-warning-card"
-                            className="rounded-lg border border-amber-200 bg-white/95 p-2 text-[10.5px] text-amber-950 flex flex-col gap-1.5"
+                            data-testid={item.severity === 'info' ? 'v1-humanized-info-card' : 'v1-humanized-warning-card'}
+                            className={`rounded-lg border bg-white/95 p-2 text-[10.5px] flex flex-col gap-1.5 ${item.severity === 'info' ? 'border-slate-200 text-slate-800' : 'border-amber-200 text-amber-950'}`}
                           >
-                            <div className="font-bold text-amber-800">{item.title}</div>
+                            <div className={`font-bold ${item.severity === 'info' ? 'text-slate-800' : 'text-amber-800'}`}>{item.title}</div>
                             {item.detail && <div className="text-[10px] text-slate-700 leading-snug">{item.detail}</div>}
                             {Array.isArray(item.actions) && item.actions.length > 0 && (
                               <div className="flex flex-col gap-1 pt-0.5">
@@ -8465,7 +8496,8 @@ export default function PdfEditor() {
                         <label className="flex items-center gap-1.5 text-[10px] text-slate-700 font-semibold cursor-pointer pt-0.5">
                           <input
                             type="checkbox"
-                            checked={v1BleedPolicy === 'allow_overlap'}
+                            checked={!v1RepeatCompleteSetsActive && v1BleedPolicy === 'allow_overlap'}
+                            disabled={v1RepeatCompleteSetsActive}
                             onChange={(e) => {
                               const allow = e.target.checked;
                               setV1BleedPolicy(allow ? 'allow_overlap' : 'strict');
@@ -8506,8 +8538,8 @@ export default function PdfEditor() {
                               </div>
                             ))}
                             {rawWarnings.map((rawMsg, i) => (
-                              <div key={`raw-warn-${i}`} className="text-amber-700">
-                                [WARN] {rawMsg}
+                              <div key={`raw-warn-${i}`} className={humanizedWarnings[i]?.severity === 'info' ? 'text-slate-600' : 'text-amber-700'}>
+                                [{humanizedWarnings[i]?.severity === 'info' ? 'INFO' : 'WARN'}] {rawMsg}
                               </div>
                             ))}
                           </div>
