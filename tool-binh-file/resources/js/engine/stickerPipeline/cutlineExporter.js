@@ -284,6 +284,9 @@ export function formatCutlineStudioOutput({
   out.validation = validation;
   out.provenance = 'PNG_ALPHA_CLIPPER2';
   out.detectedModels = Array.isArray(detectedModels) ? detectedModels : [];
+  const baseMarkers = Array.isArray(cutContours?.draftInspectionMarkers)
+    ? [...cutContours.draftInspectionMarkers]
+    : [];
 
   const sw = prep?.sw || debugSnapshot?.sw || 0;
   const sh = prep?.sh || debugSnapshot?.sh || 0;
@@ -354,6 +357,21 @@ export function formatCutlineStudioOutput({
     diagnostics.debugOverlayRgba = getDebugOverlayRgba ? getDebugOverlayRgba() : null;
   }
 
+  for (const drop of droppedOrphanDecorations) {
+    if (Array.isArray(drop?.centerMm) && drop.centerMm.length >= 2) {
+      baseMarkers.push({
+        type: 'DETACHED_ISLAND',
+        stickerIndex: -1,
+        stickerNum: null,
+        xMm: drop.centerMm[0],
+        yMm: drop.centerMm[1],
+        areaMm2: drop.areaMm2,
+        message: `Mảnh rời (${drop.areaMm2} mm²)`,
+      });
+    }
+  }
+  out.draftInspectionMarkers = baseMarkers;
+  diagnostics.draftInspectionMarkers = baseMarkers;
   out.alphaEngineDiagnostics = diagnostics;
   return out;
 }

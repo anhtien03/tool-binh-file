@@ -37,6 +37,10 @@ import {
   computePolyBboxMm,
   pointInPolygonMm,
 } from './outerContourExtractor.js';
+import {
+  buildExactRoundedRectContourMm,
+  detectAndHarmonizeCanonicalSheetShapes,
+} from './canonicalShapeFitter.js';
 
 function distanceToCutSegmentMm(point, start, end) {
   const dx = end[0] - start[0];
@@ -150,14 +154,19 @@ export function ensureHoleCcw(holePoly, maxErrorMm = 0.015, cornerAngleDeg = 52)
 export function snapContourToGeometricShape(poly, shapeMode) {
   if (!shapeMode || shapeMode === 'auto' || !Array.isArray(poly) || poly.length < 3) return poly;
   const bb = computePolyBboxMm(poly);
+  const bw = Number.isFinite(bb.width) ? bb.width : bb.maxX - bb.minX;
+  const bh = Number.isFinite(bb.height) ? bb.height : bb.maxY - bb.minY;
   const cx = (bb.minX + bb.maxX) * 0.5;
   const cy = (bb.minY + bb.maxY) * 0.5;
-  const rx = bb.width * 0.5;
-  const ry = bb.height * 0.5;
+  const rx = bw * 0.5;
+  const ry = bh * 0.5;
   if (!(rx > 0.5 && ry > 0.5)) return poly;
 
   let out;
-  if (shapeMode === 'rect') {
+  if (shapeMode === 'rounded_rect') {
+    const cornerR = Math.min(rx, ry) * 0.26;
+    out = buildExactRoundedRectContourMm(cx, cy, bw, bh, cornerR, poly);
+  } else if (shapeMode === 'rect') {
     out = [
       [bb.minX, bb.minY],
       [bb.maxX, bb.minY],
@@ -328,6 +337,11 @@ export function generateOffsetAndBleedFromModels(detectedModels, pageWmm, pageHm
 
   const cutContours = [];
   const rawBaseContours = [];
+  const minSplitIslandAreaMm2 = Math.max(0.8, (Number(opts.minAreaMm2) || 4.0) * 0.25);
+  let nextDynamicCompIdx = models.reduce(
+    (mx, m, idx) => Math.max(mx, Number.isInteger(m?.groupId) ? m.groupId : idx),
+    models.length
+  ) + 1;
 
   for (let mIdx = 0; mIdx < models.length; mIdx++) {
     const model = models[mIdx];
@@ -350,7 +364,9 @@ export function generateOffsetAndBleedFromModels(detectedModels, pageWmm, pageHm
     let cutPoly = null;
     let rawBasePoly = model.primaryOuterMm;
 
-    const cutArcTolMm = Math.max(0.018, maxBezierErr * 0.32);
+    const cutArcTolMm = localOffsetMm < 0
+      ? Math.max(0.038, maxBezierErr * 0.55)
+      : Math.max(0.018, maxBezierErr * 0.32);
     const cutFlatnessMm = Math.max(0.016, cutArcTolMm * 0.85);
     if (satellites.length === 0) {
       cutPoly = clipper2OffsetContourMm(model.primaryOuterMm, localOffsetMm, {
@@ -546,6 +562,44 @@ export function generateOffsetAndBleedFromModels(detectedModels, pageWmm, pageHm
 
     rawBaseContours.push(rawBasePoly);
     cutContours.push(cutPoly);
+
+    // Preserve ALL valid disjoint parts when negative offset (`localOffsetMm < 0`) splits a single contour into 2+ valid islands!
+    if (localOffsetMm < -1e-4 && satellites.length === 0 && Array.isArray(cutPoly.islands) && cutPoly.islands.length > 0) {
+      for (let islIdx = 0; islIdx < cutPoly.islands.length; islIdx++) {
+        const isl = cutPoly.islands[islIdx];
+        if (!Array.isArray(isl) || isl.length < 3) continue;
+        if (Math.abs(signedAreaMm2(isl)) < minSplitIslandAreaMm2) continue;
+        if (!Array.isArray(isl.beziersMm) || isl.beziersMm.length < 2) {
+          isl.beziersMm = fitSchneiderBeziersMm(isl, {
+            maxErrorMm: maxBezierErr,
+            cornerAngleDeg,
+            illustratorLowNode: true,
+          });
+        }
+        const islBox = computePolyBboxMm(isl);
+        isl.holesMm = mergedHoleCandidates
+          .map((h) => ensureHoleCcw(h, maxBezierErr, cornerAngleDeg))
+          .filter(
+            (ccwHole) =>
+              ccwHole &&
+              ccwHole.length >= 3 &&
+              pointInPolygonMm(ccwHole[0], isl) &&
+              islBox.width > 0.1
+          );
+        const splitGid = nextDynamicCompIdx++;
+        isl.baseLoopsMm = [isl];
+        isl.baseHolesMm = [];
+        isl.compIdx = splitGid;
+        isl.groupId = splitGid;
+        isl.parentCompIdx = groupId;
+        isl.splitByNegativeOffset = true;
+        isl.provenance = 'PNG_ALPHA_CLIPPER2';
+        isl.closed = true;
+        isl.winding = 'CW';
+        rawBaseContours.push(isl);
+        cutContours.push(isl);
+      }
+    }
   }
 
   // Prevent neighbor CutContours from crossing or invading neighbor artwork when offsetMm > 0
@@ -638,6 +692,60 @@ export function generateOffsetAndBleedFromModels(detectedModels, pageWmm, pageHm
     rawBaseContours.length = 0;
     for (let i = 0; i < cleanRaws.length; i++) rawBaseContours.push(cleanRaws[i]);
   }
+
+  // Canonical Geometric Shape Harmonization (Illustrator Shared Master Die for Rounded Rectangles like "Mèo Bông" & Circles)
+  if (resolvedCutContours.length > 0 && opts.enableCanonicalShapes !== false) {
+    resolvedCutContours = detectAndHarmonizeCanonicalSheetShapes(models, resolvedCutContours, {
+      globalShapeMode: shapeMode,
+      perStickerOverrides,
+      defaultOffsetMm: offsetMm,
+    });
+  }
+
+  // Compute pinpointed Draft CUT Inspection Markers (`narrowNecks` < 1.35mm) with zero-alloc squared-distance rejection
+  const draftInspectionMarkers = [];
+  for (let i = 0; i < resolvedCutContours.length; i++) {
+    const c = resolvedCutContours[i];
+    if (!Array.isArray(c) || c.length < 16 || c.canonicalShape) continue;
+    const n = c.length;
+    const minArcSkip = Math.max(6, Math.floor(n * 0.1));
+    let bestPinchD2 = 1.35 * 1.35;
+    let bestPinch = null;
+    const stride = Math.max(1, Math.floor(n / 56));
+    for (let a = 0; a < n; a += stride) {
+      const ax = c[a][0], ay = c[a][1];
+      for (let b = a + minArcSkip; b < n; b += stride) {
+        if (n - (b - a) < minArcSkip) continue;
+        const dx = ax - c[b][0];
+        if (dx >= 1.35 || dx <= -1.35) continue;
+        const dy = ay - c[b][1];
+        if (dy >= 1.35 || dy <= -1.35) continue;
+        const d2 = dx * dx + dy * dy;
+        if (d2 > 0.0225 && d2 < bestPinchD2) {
+          const mid = [(ax + c[b][0]) * 0.5, (ay + c[b][1]) * 0.5];
+          if (pointInPolygonMm(mid, c)) {
+            bestPinchD2 = d2;
+            const d = Math.sqrt(d2);
+            const xMm = Math.round(mid[0] * 1000) / 1000;
+            const yMm = Math.round(mid[1] * 1000) / 1000;
+            bestPinch = {
+              type: 'NARROW_NECK',
+              severity: 'warning',
+              stickerIndex: i,
+              stickerNum: i + 1,
+              pointMm: [xMm, yMm],
+              xMm,
+              yMm,
+              widthMm: Math.round(d * 100) / 100,
+              message: `Tem #${i + 1}: Cổ nối hẹp (${d.toFixed(2)} mm)`,
+            };
+          }
+        }
+      }
+    }
+    if (bestPinch) draftInspectionMarkers.push(bestPinch);
+  }
+  resolvedCutContours.draftInspectionMarkers = draftInspectionMarkers;
 
   // Generate exact Clipper2 BLEED contours + neighbor CUT clamping
   let bleedContours = [];

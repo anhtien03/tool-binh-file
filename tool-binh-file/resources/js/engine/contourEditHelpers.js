@@ -49,6 +49,11 @@ export const MANUAL_EDIT_TOOLS = Object.freeze({
   KEEP_REGION: 'keep_region',
   MERGE_STICKER: 'merge_sticker',
   SPLIT_STICKER: 'split_sticker',
+  EDIT_BEZIER: 'edit_bezier',
+  REPLACE_SPAN: 'replace_span',
+  ADD_REGION: 'add_region',
+  SUBTRACT_REGION: 'subtract_region',
+  VECTOR_SPLIT: 'vector_split',
 });
 
 /** Round small concavities in the generated bleed envelope while retaining the requested clearance. */

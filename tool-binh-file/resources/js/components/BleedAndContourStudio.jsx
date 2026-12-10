@@ -20,7 +20,33 @@ import {
   buildTransparentBleedExportCanvas,
   exportIsolatedSplitStickersPdf,
   sampleStickerBleedColor,
+  resolvePerStickerHex,
 } from '../engine/contourBleedFill.js';
+import {
+  contourToBezierNodesMm,
+  bezierNodesToContourMm,
+  moveBezierAnchorMm,
+  moveBezierHandleMm,
+  addBezierAnchorAtSegmentMm,
+  deleteBezierAnchorMm,
+  toggleBezierAnchorTypeMm,
+  hitTestBezierEditorMm,
+  projectPointOntoBezierNodesMm,
+  previewContourSpanSelectionMm,
+  replaceContourSpanWithCurveMm,
+  applyBooleanRegionToContoursMm,
+  splitContoursByVectorCurveMm,
+  serializeApprovedCustomCut,
+  applyApprovedCustomCutsToContours,
+} from '../engine/bezierPathEditor.js';
+import {
+  fitCanonicalRoundedRectMm,
+  applyMasterCutToCongruentCopiesMm,
+} from '../engine/stickerPipeline/canonicalShapeFitter.js';
+import {
+  auditSheetCutAndBleedClearanceMm,
+  spreadStickersWithBleedClearance,
+} from '../engine/stickerSheetLayoutEngine.js';
 import { MM_TO_PT } from '../engine/impositionEngine.js';
 import {
   extractStickerContoursFromImage,
@@ -165,16 +191,28 @@ export default function BleedAndContourStudio({
   const [splitStrokesMm, setSplitStrokesMm] = useState([]);
   const [mergedGroups, setMergedGroups] = useState([]);
   const [selectedStickerIndices, setSelectedStickerIndices] = useState([]);
+  const [approvedCustomCuts, setApprovedCustomCuts] = useState({}); // { [compIdx]: serializedCut | serializedCut[] }
+  const [bezierDraft, setBezierDraft] = useState(null); // { compIdx, nodes, selectedAnchorIdx, baseContour }
+  const [spanReplaceDraft, setSpanReplaceDraft] = useState(null); // { compIdx, pointAMm, pointBMm, preferLongArc, drawnCurveMm, previewContour }
+  const [regionBoolDraft, setRegionBoolDraft] = useState(null); // { mode: 'union'|'difference', compIdx, pointsMm, previewContours }
+  const [vectorSplitDraft, setVectorSplitDraft] = useState(null); // { pointsMm, result }
   const [undoDepth, setUndoDepth] = useState(0);
   const manualMaskCanvasRef = useRef(null);
   const brushUndoStackRef = useRef([]);
   const editHistoryRef = useRef([]);
   const activeSplitStrokeRef = useRef(null);
+  const vectorDragRef = useRef({ active: false, kind: null, anchorIdx: -1, pointsMm: [] });
   const brushStrokeRef = useRef({ active: false, lastX: 0, lastY: 0, lastPrevX: 0, lastPrevY: 0 });
   const isBrushToolActive =
     manualEditTool === MANUAL_EDIT_TOOLS.ERASE_SHADOW ||
     manualEditTool === MANUAL_EDIT_TOOLS.KEEP_REGION ||
     manualEditTool === MANUAL_EDIT_TOOLS.SPLIT_STICKER;
+  const isVectorPathToolActive =
+    manualEditTool === MANUAL_EDIT_TOOLS.EDIT_BEZIER ||
+    manualEditTool === MANUAL_EDIT_TOOLS.REPLACE_SPAN ||
+    manualEditTool === MANUAL_EDIT_TOOLS.ADD_REGION ||
+    manualEditTool === MANUAL_EDIT_TOOLS.SUBTRACT_REGION ||
+    manualEditTool === MANUAL_EDIT_TOOLS.VECTOR_SPLIT;
   const [cornerAngleDeg, setCornerAngleDeg] = useState(130); // Preserve sharp corners <= 130°
   const [smoothLevel, setSmoothLevel] = useState(1);
   const [simplifyMm, setSimplifyMm] = useState(0.18); // ~0.45px equivalent
@@ -198,7 +236,7 @@ export default function BleedAndContourStudio({
         map[key] = custom;
       } else {
         try {
-          map[key] = sampleStickerBleedColor(renderedCanvas, poly, sizeMm.w, sizeMm.h, contourBleedColorHex);
+          map[key] = resolvePerStickerHex(renderedCanvas, poly, i, sizeMm, perStickerBleedColors, contourBleedColorHex, contoursMm);
         } catch {
           map[key] = contourBleedColorHex;
         }
@@ -851,6 +889,10 @@ export default function BleedAndContourStudio({
       if (Array.isArray(saved.mergedGroups)) setMergedGroups(saved.mergedGroups);
       if (Array.isArray(saved.splitStrokesMm)) setSplitStrokesMm(saved.splitStrokesMm);
       if (saved.perStickerOverrides) setPerStickerOverrides(saved.perStickerOverrides);
+      if (saved.perStickerBleedColors) setPerStickerBleedColors(saved.perStickerBleedColors);
+      if (saved.approvedCustomCuts && typeof saved.approvedCustomCuts === 'object') {
+        setApprovedCustomCuts(saved.approvedCustomCuts);
+      }
       if (saved.manualMaskCanvas) {
         const cloned = document.createElement('canvas');
         cloned.width = saved.manualMaskCanvas.width;
@@ -910,6 +952,25 @@ export default function BleedAndContourStudio({
     setSelectedStickerIndices([]);
     setPerStickerOverrides({});
     setPerStickerBleedColors({});
+    setApprovedCustomCuts({});
+    setBezierDraft(null);
+    setSpanReplaceDraft(null);
+    setRegionBoolDraft(null);
+    setVectorSplitDraft(null);
+
+    // Restore persisted approved CUT paths for this exact file if saved in localStorage
+    try {
+      const storageKey = `pk_approved_cuts_v1_${file.name}_${file.size}`;
+      const rawSaved = typeof localStorage !== 'undefined' ? localStorage.getItem(storageKey) : null;
+      if (rawSaved) {
+        const parsedCuts = JSON.parse(rawSaved);
+        if (parsedCuts && typeof parsedCuts === 'object') {
+          setApprovedCustomCuts(parsedCuts);
+        }
+      }
+    } catch {
+      // Ignore storage quota/JSON errors
+    }
 
     setLoading(true);
     try {
@@ -1039,9 +1100,23 @@ export default function BleedAndContourStudio({
       mergedGroups,
       splitStrokesMm,
       perStickerOverrides,
+      perStickerBleedColors,
+      approvedCustomCuts,
       manualMaskCanvas: manualMaskCanvasRef.current,
       brushStrokeCount,
     };
+    try {
+      if (sourceFile?.name && typeof localStorage !== 'undefined') {
+        const storageKey = `pk_approved_cuts_v1_${sourceFile.name}_${sourceFile.size}`;
+        if (approvedCustomCuts && Object.keys(approvedCustomCuts).length > 0) {
+          localStorage.setItem(storageKey, JSON.stringify(approvedCustomCuts));
+        } else {
+          localStorage.removeItem(storageKey);
+        }
+      }
+    } catch {
+      // Ignore localStorage quota errors
+    }
   }, [
     sourceFile,
     sourceType,
@@ -1066,6 +1141,8 @@ export default function BleedAndContourStudio({
     mergedGroups,
     splitStrokesMm,
     perStickerOverrides,
+    perStickerBleedColors,
+    approvedCustomCuts,
     manualMaskRevision,
     brushStrokeCount,
   ]);
@@ -1148,6 +1225,44 @@ export default function BleedAndContourStudio({
 
     if (dielineMode !== DIELINE_MODES.ORIGINAL && dielineMode !== DIELINE_MODES.PNG_ALPHA) {
       cur = resolveDielineModeContours(cur, dielineMode, showBleedContour ? bleedOffsetMm : 0);
+    }
+
+    // Fallback canonical Rounded-Rectangle snap for non-PNG_ALPHA modes when user explicitly selects `rounded_rect`
+    if (Array.isArray(cur) && cur.length > 0 && dielineMode !== DIELINE_MODES.PNG_ALPHA) {
+      let anyRoundedSnap = false;
+      const snappedList = cur.map((poly, idx) => {
+        const cIdx = poly?.compIdx !== undefined ? poly.compIdx : idx;
+        const effShape =
+          perStickerOverrides?.[cIdx]?.shapeMode && perStickerOverrides[cIdx].shapeMode !== 'default'
+            ? perStickerOverrides[cIdx].shapeMode
+            : shapeMode;
+        if (effShape === 'rounded_rect' && poly?.canonicalShape?.type !== 'rounded_rect') {
+          const fitted = fitCanonicalRoundedRectMm(poly);
+          if (fitted?.contour) {
+            anyRoundedSnap = true;
+            return fitted.contour;
+          }
+        }
+        return poly;
+      });
+      if (anyRoundedSnap) {
+        for (const key of Object.keys(cur)) {
+          if (!/^\d+$/.test(key)) snappedList[key] = cur[key];
+        }
+        upgradeRasterBleedsWithClipper2(snappedList, sizeMm.w, sizeMm.h, showBleedContour ? bleedOffsetMm : 0, {
+          clampNeighborBleeds: inputMode !== 'multi',
+        });
+        cur = snappedList;
+      }
+    }
+
+    // Re-apply finalized/approved custom Bezier CUT paths (from Sửa đường bế, Thay đoạn viền, Thêm/Bớt vùng, Chia tem vector, hoặc Khuôn mẫu chung)
+    // and regenerate `+bleedOffsetMm` Round vector bleed directly from the approved CUT!
+    if (approvedCustomCuts && Object.keys(approvedCustomCuts).length > 0) {
+      cur = applyApprovedCustomCutsToContours(cur, approvedCustomCuts, {
+        bleedOffsetMm: showBleedContour ? bleedOffsetMm : 0,
+        clampNeighborBleeds: false,
+      });
     }
 
     cur = pruneAndHealStudioContours(cur, {
@@ -1706,6 +1821,7 @@ export default function BleedAndContourStudio({
     cornerRadiusMm,
     mergedGroups,
     splitStrokesMm,
+    approvedCustomCuts,
   ]);
 
   // Draw live preview canvas
@@ -2087,7 +2203,310 @@ export default function BleedAndContourStudio({
       ctx.drawImage(manualMaskCanvasRef.current, x0, y0, w0, h0);
       ctx.restore();
     }
-  }, [renderedCanvas, printArtworkCanvas, transparentArtworkCanvas, effectiveTransparentArtworkCanvas, subMode, sizeMm, offsetMm, bleedOffsetMm, showBleedContour, contourBleedFillMode, contourBleedColorHex, resolvedPerStickerColors, contoursMm, bleedAllMm, bleedEdges, fillMode, solidColorHex, zoom, selectedStickerIdx, manualEditTool, selectedStickerIndices, isBrushToolActive, brushStrokeCount, previewLayers, includeRegMarksOnExport]);
+
+    // Illustrator-style Prepress Overlays: Draft Inspection Markers, Touching-Bleed Pair Pins, & Live Vector Path Previews
+    if (subMode === 'contour' && !previewLayers.dieCutSim) {
+      // 1. Draft CUT inspection warnings (narrow necks, self-intersections, detached islands)
+      const draftMarkers = Array.isArray(contoursMm?.draftInspectionMarkers)
+        ? contoursMm.draftInspectionMarkers
+        : [];
+      if (draftMarkers.length > 0) {
+        ctx.save();
+        for (const mk of draftMarkers.slice(0, 12)) {
+          if (!Array.isArray(mk?.pointMm)) continue;
+          const mx = (padMm + mk.pointMm[0]) * scale;
+          const my = (padMm + mk.pointMm[1]) * scale;
+          ctx.fillStyle = mk.severity === 'error' ? 'rgba(225, 29, 72, 0.92)' : 'rgba(217, 119, 6, 0.92)';
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(mx, my, 6.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#ffffff';
+          ctx.font = 'bold 9px Inter, system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('!', mx, my);
+        }
+        ctx.restore();
+      }
+
+      // 2. Touching / under-4mm Bleed Clearance Pair indicators on fixed sheets
+      if (
+        showBleedContour &&
+        bleedOffsetMm > 0 &&
+        contoursMm.length > 1
+      ) {
+        const pairAudit = auditSheetCutAndBleedClearanceMm(contoursMm, {
+          bleedOffsetMm,
+          minBleedGapMm: 0.1,
+          sheetWidthMm: sizeMm.w,
+          sheetHeightMm: sizeMm.h,
+        });
+        if (pairAudit.insufficientPairs.length > 0) {
+          ctx.save();
+          for (const pr of pairAudit.insufficientPairs.slice(0, 12)) {
+            if (Array.isArray(pr.pAMm) && Array.isArray(pr.pBMm)) {
+              ctx.strokeStyle = 'rgba(245, 158, 11, 0.85)';
+              ctx.lineWidth = 1.5;
+              ctx.setLineDash([3, 2]);
+              ctx.beginPath();
+              ctx.moveTo((padMm + pr.pAMm[0]) * scale, (padMm + pr.pAMm[1]) * scale);
+              ctx.lineTo((padMm + pr.pBMm[0]) * scale, (padMm + pr.pBMm[1]) * scale);
+              ctx.stroke();
+              ctx.setLineDash([]);
+            }
+            if (Array.isArray(pr.TouchMidpointMm)) {
+              const mx = (padMm + pr.TouchMidpointMm[0]) * scale;
+              const my = (padMm + pr.TouchMidpointMm[1]) * scale;
+              const tag = `${pr.cutDistanceMm.toFixed(1)}mm`;
+              ctx.font = 'bold 9px Inter, system-ui, sans-serif';
+              const tw = ctx.measureText(tag).width + 8;
+              ctx.fillStyle = 'rgba(180, 83, 9, 0.92)';
+              ctx.strokeStyle = '#ffffff';
+              ctx.lineWidth = 1.2;
+              ctx.beginPath();
+              ctx.roundRect(mx - tw / 2, my - 7, tw, 14, 4);
+              ctx.fill();
+              ctx.stroke();
+              ctx.fillStyle = '#ffffff';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(tag, mx, my);
+            }
+          }
+          ctx.restore();
+        }
+      }
+
+      const tracePreviewPoly = (poly, strokeHex, lineW = 2.4, dashed = false, fillRgba = null) => {
+        if (!poly || poly.length < 2) return;
+        ctx.save();
+        ctx.beginPath();
+        if (Array.isArray(poly.beziersMm) && poly.beziersMm.length >= 2) {
+          for (const cmd of poly.beziersMm) {
+            if (cmd.type === 'M' && cmd.to) ctx.moveTo((padMm + cmd.to[0]) * scale, (padMm + cmd.to[1]) * scale);
+            else if (cmd.type === 'L' && cmd.to) ctx.lineTo((padMm + cmd.to[0]) * scale, (padMm + cmd.to[1]) * scale);
+            else if (cmd.type === 'C' && cmd.c1 && cmd.c2 && cmd.to) {
+              ctx.bezierCurveTo(
+                (padMm + cmd.c1[0]) * scale,
+                (padMm + cmd.c1[1]) * scale,
+                (padMm + cmd.c2[0]) * scale,
+                (padMm + cmd.c2[1]) * scale,
+                (padMm + cmd.to[0]) * scale,
+                (padMm + cmd.to[1]) * scale
+              );
+            }
+          }
+        } else {
+          poly.forEach(([px, py], i) => {
+            const vx = (padMm + px) * scale;
+            const vy = (padMm + py) * scale;
+            if (i === 0) ctx.moveTo(vx, vy);
+            else ctx.lineTo(vx, vy);
+          });
+        }
+        ctx.closePath();
+        if (fillRgba) {
+          ctx.fillStyle = fillRgba;
+          ctx.fill();
+        }
+        if (dashed) ctx.setLineDash([5, 3]);
+        ctx.strokeStyle = strokeHex;
+        ctx.lineWidth = lineW;
+        ctx.stroke();
+        ctx.restore();
+      };
+
+      // 3. Direct Bezier Anchor & Tangent Handle Editor (`EDIT_BEZIER`)
+      if (manualEditTool === MANUAL_EDIT_TOOLS.EDIT_BEZIER && bezierDraft?.nodes?.length >= 3) {
+        const previewPoly = bezierNodesToContourMm(bezierDraft.nodes, bezierDraft.baseContour);
+        if (previewPoly) {
+          tracePreviewPoly(previewPoly, '#059669', 2.5, false, 'rgba(16, 185, 129, 0.08)');
+        }
+        ctx.save();
+        for (let i = 0; i < bezierDraft.nodes.length; i++) {
+          const nd = bezierDraft.nodes[i];
+          const isSelNode = i === bezierDraft.selectedAnchorIdx;
+          const ax = (padMm + nd.x) * scale;
+          const ay = (padMm + nd.y) * scale;
+          const ix = (padMm + nd.inX) * scale;
+          const iy = (padMm + nd.inY) * scale;
+          const ox = (padMm + nd.outX) * scale;
+          const oy = (padMm + nd.outY) * scale;
+
+          if (isSelNode || zoom >= 1.6) {
+            ctx.strokeStyle = isSelNode ? '#2563eb' : 'rgba(37, 99, 235, 0.55)';
+            ctx.lineWidth = 1.2;
+            if (Math.hypot(ix - ax, iy - ay) > 1.5) {
+              ctx.beginPath();
+              ctx.moveTo(ax, ay);
+              ctx.lineTo(ix, iy);
+              ctx.stroke();
+              ctx.fillStyle = '#2563eb';
+              ctx.beginPath();
+              ctx.arc(ix, iy, 3.3, 0, Math.PI * 2);
+              ctx.fill();
+            }
+            if (Math.hypot(ox - ax, oy - ay) > 1.5) {
+              ctx.beginPath();
+              ctx.moveTo(ax, ay);
+              ctx.lineTo(ox, oy);
+              ctx.stroke();
+              ctx.fillStyle = '#2563eb';
+              ctx.beginPath();
+              ctx.arc(ox, oy, 3.3, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
+
+          const hs = isSelNode ? 4.2 : 3.2;
+          ctx.fillStyle = isSelNode ? '#7c3aed' : nd.nodeType === 'smooth' ? '#ffffff' : '#fef08a';
+          ctx.strokeStyle = isSelNode ? '#ffffff' : '#7c3aed';
+          ctx.lineWidth = 1.6;
+          ctx.fillRect(ax - hs, ay - hs, hs * 2, hs * 2);
+          ctx.strokeRect(ax - hs, ay - hs, hs * 2, hs * 2);
+        }
+        ctx.restore();
+      }
+
+      // 4. Priority Span Replacement Overlay (`REPLACE_SPAN` — "Thay đoạn viền")
+      if (manualEditTool === MANUAL_EDIT_TOOLS.REPLACE_SPAN && spanReplaceDraft) {
+        const targetPoly = contoursMm.find((p, idx) => (p.compIdx ?? idx) === spanReplaceDraft.compIdx);
+        if (targetPoly && spanReplaceDraft.pointAMm && spanReplaceDraft.pointBMm) {
+          const spanInfo = previewContourSpanSelectionMm(
+            targetPoly,
+            spanReplaceDraft.pointAMm,
+            spanReplaceDraft.pointBMm,
+            { preferLongerSpan: Boolean(spanReplaceDraft.preferLongArc) }
+          );
+          if (spanInfo?.replacedSpanPolylineMm?.length >= 2) {
+            ctx.save();
+            ctx.strokeStyle = '#f59e0b';
+            ctx.lineWidth = 3.2;
+            ctx.setLineDash([5, 3]);
+            ctx.beginPath();
+            spanInfo.replacedSpanPolylineMm.forEach(([px, py], i) => {
+              const vx = (padMm + px) * scale;
+              const vy = (padMm + py) * scale;
+              if (i === 0) ctx.moveTo(vx, vy);
+              else ctx.lineTo(vx, vy);
+            });
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+        if (spanReplaceDraft.previewContour) {
+          tracePreviewPoly(spanReplaceDraft.previewContour, '#059669', 2.6, false, 'rgba(16, 185, 129, 0.10)');
+        } else if (spanReplaceDraft.drawnCurveMm?.length >= 2) {
+          ctx.save();
+          ctx.strokeStyle = '#059669';
+          ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          spanReplaceDraft.drawnCurveMm.forEach(([px, py], i) => {
+            const vx = (padMm + px) * scale;
+            const vy = (padMm + py) * scale;
+            if (i === 0) ctx.moveTo(vx, vy);
+            else ctx.lineTo(vx, vy);
+          });
+          ctx.stroke();
+          ctx.restore();
+        }
+        for (const [lbl, ptMm] of [['A', spanReplaceDraft.pointAMm], ['B', spanReplaceDraft.pointBMm]]) {
+          if (!ptMm) continue;
+          const px = (padMm + ptMm[0]) * scale;
+          const py = (padMm + ptMm[1]) * scale;
+          ctx.save();
+          ctx.fillStyle = lbl === 'A' ? '#0284c7' : '#d97706';
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(px, py, 6, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#ffffff';
+          ctx.font = 'bold 9px Inter, system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(lbl, px, py);
+          ctx.restore();
+        }
+      }
+
+      // 5. Boolean Add / Subtract Region Overlay (`ADD_REGION` / `SUBTRACT_REGION`)
+      if (
+        (manualEditTool === MANUAL_EDIT_TOOLS.ADD_REGION ||
+          manualEditTool === MANUAL_EDIT_TOOLS.SUBTRACT_REGION) &&
+        regionBoolDraft
+      ) {
+        const isSub = manualEditTool === MANUAL_EDIT_TOOLS.SUBTRACT_REGION;
+        if (Array.isArray(regionBoolDraft.previewContours)) {
+          for (const pPoly of regionBoolDraft.previewContours) {
+            tracePreviewPoly(
+              pPoly,
+              isSub ? '#e11d48' : '#059669',
+              2.5,
+              false,
+              isSub ? 'rgba(225, 29, 72, 0.08)' : 'rgba(16, 185, 129, 0.10)'
+            );
+          }
+        } else if (regionBoolDraft.pointsMm?.length >= 2) {
+          tracePreviewPoly(
+            regionBoolDraft.pointsMm,
+            isSub ? '#e11d48' : '#059669',
+            2.0,
+            true,
+            isSub ? 'rgba(225, 29, 72, 0.14)' : 'rgba(16, 185, 129, 0.14)'
+          );
+        }
+      }
+
+      // 6. Vector Curve Split Overlay (`VECTOR_SPLIT` — "Chia tem theo đường vẽ")
+      if (manualEditTool === MANUAL_EDIT_TOOLS.VECTOR_SPLIT && vectorSplitDraft) {
+        if (vectorSplitDraft.pointsMm?.length >= 2) {
+          ctx.save();
+          ctx.strokeStyle = '#0284c7';
+          ctx.lineWidth = 2.4;
+          ctx.setLineDash([5, 3]);
+          ctx.beginPath();
+          vectorSplitDraft.pointsMm.forEach(([px, py], i) => {
+            const vx = (padMm + px) * scale;
+            const vy = (padMm + py) * scale;
+            if (i === 0) ctx.moveTo(vx, vy);
+            else ctx.lineTo(vx, vy);
+          });
+          ctx.stroke();
+          ctx.restore();
+        }
+        if (vectorSplitDraft.result?.ok && Array.isArray(vectorSplitDraft.result.contours)) {
+          vectorSplitDraft.result.contours.forEach((pPoly, pIdx) => {
+            tracePreviewPoly(
+              pPoly,
+              pIdx % 2 === 0 ? '#059669' : '#0284c7',
+              2.6,
+              false,
+              pIdx % 2 === 0 ? 'rgba(16, 185, 129, 0.10)' : 'rgba(2, 132, 199, 0.10)'
+            );
+          });
+        } else if (Array.isArray(vectorSplitDraft.result?.diagnosticPointsMm)) {
+          for (const dp of vectorSplitDraft.result.diagnosticPointsMm) {
+            const dx = (padMm + dp[0]) * scale;
+            const dy = (padMm + dp[1]) * scale;
+            ctx.save();
+            ctx.fillStyle = '#e11d48';
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(dx, dy, 7, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      }
+    }
+  }, [renderedCanvas, printArtworkCanvas, transparentArtworkCanvas, effectiveTransparentArtworkCanvas, subMode, sizeMm, offsetMm, bleedOffsetMm, showBleedContour, contourBleedFillMode, contourBleedColorHex, resolvedPerStickerColors, contoursMm, bleedAllMm, bleedEdges, fillMode, solidColorHex, zoom, selectedStickerIdx, manualEditTool, selectedStickerIndices, isBrushToolActive, brushStrokeCount, previewLayers, includeRegMarksOnExport, bezierDraft, spanReplaceDraft, regionBoolDraft, vectorSplitDraft]);
 
   // Direct Mouse Wheel Zoom (up to 1000%)
   useEffect(() => {
@@ -2137,7 +2556,7 @@ export default function BleedAndContourStudio({
     return manualMaskCanvasRef.current;
   };
 
-  const pushEditUndoSnapshot = () => {
+  const pushEditUndoSnapshot = ({ includeSheetSnap = false } = {}) => {
     let maskSnap = null;
     if (manualMaskCanvasRef.current) {
       maskSnap = document.createElement('canvas');
@@ -2145,8 +2564,19 @@ export default function BleedAndContourStudio({
       maskSnap.height = manualMaskCanvasRef.current.height;
       maskSnap.getContext('2d').drawImage(manualMaskCanvasRef.current, 0, 0);
     }
+    let sheetCanvasSnap = null;
+    let sheetSizeMmSnap = null;
+    if (includeSheetSnap && renderedCanvas) {
+      sheetCanvasSnap = document.createElement('canvas');
+      sheetCanvasSnap.width = renderedCanvas.width;
+      sheetCanvasSnap.height = renderedCanvas.height;
+      sheetCanvasSnap.getContext('2d').drawImage(renderedCanvas, 0, 0);
+      sheetSizeMmSnap = { ...sizeMm };
+    }
     const entry = {
       maskSnap,
+      sheetCanvasSnap,
+      sheetSizeMmSnap,
       brushStrokeCount,
       splitStrokesMm: splitStrokesMm.map((s) => ({
         radiusMm: s.radiusMm,
@@ -2154,6 +2584,7 @@ export default function BleedAndContourStudio({
       })),
       mergedGroups: mergedGroups.map((g) => [...g]),
       perStickerOverrides: JSON.parse(JSON.stringify(perStickerOverrides || {})),
+      approvedCustomCuts: JSON.parse(JSON.stringify(approvedCustomCuts || {})),
     };
     editHistoryRef.current = [...editHistoryRef.current.slice(-19), entry];
     setUndoDepth(editHistoryRef.current.length);
@@ -2163,6 +2594,10 @@ export default function BleedAndContourStudio({
     if (editHistoryRef.current.length === 0) return false;
     const snap = editHistoryRef.current.pop();
     setUndoDepth(editHistoryRef.current.length);
+    if (snap.sheetCanvasSnap && snap.sheetSizeMmSnap) {
+      setRenderedCanvas(snap.sheetCanvasSnap);
+      setSizeMm(snap.sheetSizeMmSnap);
+    }
     if (snap.maskSnap && renderedCanvas) {
       const m = ensureManualMaskCanvas();
       if (m) {
@@ -2177,21 +2612,45 @@ export default function BleedAndContourStudio({
     setSplitStrokesMm(snap.splitStrokesMm || []);
     setMergedGroups(snap.mergedGroups || []);
     setPerStickerOverrides(snap.perStickerOverrides || {});
+    setApprovedCustomCuts(snap.approvedCustomCuts || {});
+    setBezierDraft(null);
+    setSpanReplaceDraft(null);
+    setRegionBoolDraft(null);
+    setVectorSplitDraft(null);
     setSelectedStickerIndices([]);
     setManualMaskRevision((r) => r + 1);
     return true;
   };
 
-  // Support Ctrl+Z / Cmd+Z keyboard shortcut to undo last split, merge, brush stroke, or hide action
+  // Support Ctrl+Z / Cmd+Z keyboard shortcut + Delete/Backspace to remove selected Bezier anchor
   useEffect(() => {
     const onKeyDown = (e) => {
+      const tag = String(e.target?.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return;
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'z' || e.key === 'Z')) {
-        const tag = String(e.target?.tagName || '').toLowerCase();
-        if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return;
         if (editHistoryRef.current.length > 0) {
           e.preventDefault();
           handleUndoLastEdit();
         }
+        return;
+      }
+      if (
+        (e.key === 'Delete' || e.key === 'Backspace') &&
+        manualEditTool === MANUAL_EDIT_TOOLS.EDIT_BEZIER &&
+        bezierDraft &&
+        bezierDraft.selectedAnchorIdx !== null &&
+        bezierDraft.nodes?.length > 3
+      ) {
+        e.preventDefault();
+        setBezierDraft((prev) => {
+          if (!prev || prev.selectedAnchorIdx === null || prev.nodes.length <= 3) return prev;
+          const nextNodes = deleteBezierAnchorMm(prev.nodes, prev.selectedAnchorIdx);
+          return {
+            ...prev,
+            nodes: nextNodes,
+            selectedAnchorIdx: Math.min(prev.selectedAnchorIdx, nextNodes.length - 1),
+          };
+        });
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -2331,6 +2790,184 @@ export default function BleedAndContourStudio({
       return;
     }
 
+    // Illustrator-style Direct Bezier Path Editing, Span Replacement, Boolean Region & Vector Curve Split
+    if (isVectorPathToolActive) {
+      e.stopPropagation();
+      e.preventDefault();
+      const pt = clientPointToSheetMm(e.clientX, e.clientY);
+      if (!pt || !Array.isArray(contoursMm) || contoursMm.length === 0) return;
+
+      // Tool A: Direct Bezier Node & Handle Editor (`Sửa đường bế`)
+      if (manualEditTool === MANUAL_EDIT_TOOLS.EDIT_BEZIER) {
+        if (bezierDraft?.nodes?.length >= 3) {
+          const hitRadMm = Math.max(0.75, 2.2 / Math.max(0.5, zoom));
+          const hit = hitTestBezierEditorMm(
+            bezierDraft.nodes,
+            pt.xMm,
+            pt.yMm,
+            hitRadMm,
+            bezierDraft.selectedAnchorIdx
+          );
+          if (hit?.kind === 'handle') {
+            vectorDragRef.current = {
+              active: true,
+              kind: 'bezier_handle',
+              anchorIdx: hit.nodeIdx,
+              which: hit.which,
+            };
+            e.currentTarget.setPointerCapture?.(e.pointerId);
+            return;
+          }
+          if (hit?.kind === 'anchor') {
+            if (e.altKey) {
+              setBezierDraft((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      selectedAnchorIdx: hit.nodeIdx,
+                      nodes: toggleBezierAnchorTypeMm(prev.nodes, hit.nodeIdx),
+                    }
+                  : prev
+              );
+              return;
+            }
+            setBezierDraft((prev) => (prev ? { ...prev, selectedAnchorIdx: hit.nodeIdx } : prev));
+            vectorDragRef.current = {
+              active: true,
+              kind: 'bezier_anchor',
+              anchorIdx: hit.nodeIdx,
+            };
+            e.currentTarget.setPointerCapture?.(e.pointerId);
+            return;
+          }
+          if (hit?.kind === 'segment') {
+            const nextNodes = addBezierAnchorAtSegmentMm(bezierDraft.nodes, hit.segIdx, hit.t);
+            const newIdx = hit.segIdx + 1;
+            setBezierDraft((prev) =>
+              prev ? { ...prev, nodes: nextNodes, selectedAnchorIdx: newIdx } : prev
+            );
+            vectorDragRef.current = {
+              active: true,
+              kind: 'bezier_anchor',
+              anchorIdx: newIdx,
+            };
+            e.currentTarget.setPointerCapture?.(e.pointerId);
+            return;
+          }
+        }
+        // Pick sticker to edit
+        const stickerHit = hitTestStickerAtMm(contoursMm, pt.xMm, pt.yMm, 3.0);
+        if (stickerHit) {
+          const targetPoly = contoursMm[stickerHit.index];
+          const compIdx = stickerHit.compIdx;
+          setSelectedStickerIdx(compIdx);
+          setBezierDraft({
+            compIdx,
+            nodes: contourToBezierNodesMm(targetPoly),
+            selectedAnchorIdx: 0,
+            baseContour: targetPoly,
+          });
+        }
+        return;
+      }
+
+      // Tool B: Priority Span Replacer (`Thay đoạn viền`)
+      if (manualEditTool === MANUAL_EDIT_TOOLS.REPLACE_SPAN) {
+        let activeCompIdx = spanReplaceDraft?.compIdx ?? selectedStickerIdx;
+        let targetPoly =
+          activeCompIdx !== null
+            ? contoursMm.find((p, idx) => (p.compIdx ?? idx) === activeCompIdx)
+            : null;
+        if (!targetPoly) {
+          const hit = hitTestStickerAtMm(contoursMm, pt.xMm, pt.yMm, 3.5);
+          if (hit) {
+            targetPoly = contoursMm[hit.index];
+            activeCompIdx = hit.compIdx;
+            setSelectedStickerIdx(activeCompIdx);
+          } else {
+            targetPoly = contoursMm[0];
+            activeCompIdx = targetPoly.compIdx ?? 0;
+            setSelectedStickerIdx(activeCompIdx);
+          }
+        }
+        const nodes = contourToBezierNodesMm(targetPoly);
+        const snapped = projectPointOntoBezierNodesMm(nodes, pt.xMm, pt.yMm);
+        const snapPt = snapped ? [snapped.x, snapped.y] : [pt.xMm, pt.yMm];
+
+        if (!spanReplaceDraft || spanReplaceDraft.compIdx !== activeCompIdx || !spanReplaceDraft.pointAMm) {
+          setSpanReplaceDraft({
+            compIdx: activeCompIdx,
+            pointAMm: snapPt,
+            pointBMm: null,
+            preferLongArc: false,
+            drawnCurveMm: [],
+            previewContour: null,
+          });
+          return;
+        }
+        if (!spanReplaceDraft.pointBMm) {
+          setSpanReplaceDraft((prev) => ({
+            ...prev,
+            pointBMm: snapPt,
+            drawnCurveMm: [],
+            previewContour: null,
+          }));
+          return;
+        }
+        // Both A and B already picked -> drag draws the replacement curve!
+        vectorDragRef.current = {
+          active: true,
+          kind: 'replace_span_draw',
+          pointsMm: [[pt.xMm, pt.yMm]],
+        };
+        setSpanReplaceDraft((prev) => ({
+          ...prev,
+          drawnCurveMm: [[pt.xMm, pt.yMm]],
+          previewContour: null,
+        }));
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+        return;
+      }
+
+      // Tool C: Boolean Add / Subtract Region (`Thêm vùng bế` / `Bớt vùng bế`)
+      if (
+        manualEditTool === MANUAL_EDIT_TOOLS.ADD_REGION ||
+        manualEditTool === MANUAL_EDIT_TOOLS.SUBTRACT_REGION
+      ) {
+        const mode = manualEditTool === MANUAL_EDIT_TOOLS.SUBTRACT_REGION ? 'subtract' : 'add';
+        vectorDragRef.current = {
+          active: true,
+          kind: 'region_bool',
+          mode,
+          pointsMm: [[pt.xMm, pt.yMm]],
+        };
+        setRegionBoolDraft({
+          mode,
+          compIdx: selectedStickerIdx,
+          pointsMm: [[pt.xMm, pt.yMm]],
+          previewContours: null,
+          errorReason: null,
+        });
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+        return;
+      }
+
+      // Tool D: Vector Line / Curve Split (`Chia tem theo đường vẽ`)
+      if (manualEditTool === MANUAL_EDIT_TOOLS.VECTOR_SPLIT) {
+        vectorDragRef.current = {
+          active: true,
+          kind: 'vector_split',
+          pointsMm: [[pt.xMm, pt.yMm]],
+        };
+        setVectorSplitDraft({
+          pointsMm: [[pt.xMm, pt.yMm]],
+          result: null,
+        });
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+        return;
+      }
+    }
+
     if (!isBrushToolActive) return;
     e.stopPropagation();
     e.preventDefault();
@@ -2342,12 +2979,129 @@ export default function BleedAndContourStudio({
   };
 
   const handleCanvasPointerMove = (e) => {
+    if (vectorDragRef.current.active && isVectorPathToolActive) {
+      e.stopPropagation();
+      const pt = clientPointToSheetMm(e.clientX, e.clientY);
+      if (!pt) return;
+      const drag = vectorDragRef.current;
+
+      if (drag.kind === 'bezier_anchor') {
+        setBezierDraft((prev) =>
+          prev
+            ? {
+                ...prev,
+                nodes: moveBezierAnchorMm(prev.nodes, drag.anchorIdx, pt.xMm, pt.yMm),
+              }
+            : prev
+        );
+        return;
+      }
+      if (drag.kind === 'bezier_handle') {
+        setBezierDraft((prev) =>
+          prev
+            ? {
+                ...prev,
+                nodes: moveBezierHandleMm(prev.nodes, drag.anchorIdx, drag.which, pt.xMm, pt.yMm, {
+                  breakSymmetry: Boolean(e.altKey),
+                }),
+              }
+            : prev
+        );
+        return;
+      }
+      if (
+        drag.kind === 'replace_span_draw' ||
+        drag.kind === 'region_bool' ||
+        drag.kind === 'vector_split'
+      ) {
+        const pts = drag.pointsMm;
+        const last = pts[pts.length - 1];
+        if (e.shiftKey && drag.kind === 'vector_split' && pts.length >= 1) {
+          // Hold Shift -> crisp straight vector cutting line from start point to current cursor!
+          const linePts = [pts[0], [pt.xMm, pt.yMm]];
+          drag.pointsMm = linePts;
+          setVectorSplitDraft({ pointsMm: linePts, result: null });
+          return;
+        }
+        if (!last || Math.hypot(pt.xMm - last[0], pt.yMm - last[1]) >= 0.18) {
+          pts.push([pt.xMm, pt.yMm]);
+          if (drag.kind === 'replace_span_draw') {
+            setSpanReplaceDraft((prev) => (prev ? { ...prev, drawnCurveMm: [...pts] } : prev));
+          } else if (drag.kind === 'region_bool') {
+            setRegionBoolDraft((prev) => (prev ? { ...prev, pointsMm: [...pts] } : prev));
+          } else if (drag.kind === 'vector_split') {
+            setVectorSplitDraft({ pointsMm: [...pts], result: null });
+          }
+        }
+      }
+      return;
+    }
+
     if (!brushStrokeRef.current.active || !isBrushToolActive) return;
     e.stopPropagation();
     paintBrushAtClientPoint(e.clientX, e.clientY, false);
   };
 
   const handleCanvasPointerUp = (e) => {
+    if (vectorDragRef.current.active) {
+      e.stopPropagation();
+      const drag = vectorDragRef.current;
+      vectorDragRef.current = { active: false, kind: null, anchorIdx: -1, pointsMm: [] };
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+
+      if (drag.kind === 'replace_span_draw' && drag.pointsMm.length >= 2) {
+        setSpanReplaceDraft((prev) => {
+          if (!prev || !prev.pointAMm || !prev.pointBMm) return prev;
+          const targetPoly = contoursMm.find((p, idx) => (p.compIdx ?? idx) === prev.compIdx);
+          if (!targetPoly) return prev;
+          const preview = replaceContourSpanWithCurveMm(
+            targetPoly,
+            prev.pointAMm,
+            prev.pointBMm,
+            drag.pointsMm,
+            { preferLongerSpan: Boolean(prev.preferLongArc), smoothTangentJoin: true }
+          );
+          return { ...prev, drawnCurveMm: [...drag.pointsMm], previewContour: preview };
+        });
+      } else if (drag.kind === 'region_bool' && drag.pointsMm.length >= 3) {
+        const targetIdx =
+          selectedStickerIdx !== null
+            ? contoursMm.findIndex((p, idx) => (p.compIdx ?? idx) === selectedStickerIdx)
+            : null;
+        const boolRes = applyBooleanRegionToContoursMm(contoursMm, drag.pointsMm, {
+          mode: drag.mode,
+          targetStickerIdx: targetIdx !== null && targetIdx >= 0 ? targetIdx : null,
+          bleedOffsetMm: showBleedContour ? bleedOffsetMm : 0,
+          totalWidthMm: sizeMm.w,
+          totalHeightMm: sizeMm.h,
+          minPieceAreaMm2: Math.max(1.0, minAreaMm2 * 0.25),
+        });
+        setRegionBoolDraft((prev) =>
+          prev
+            ? {
+                ...prev,
+                pointsMm: [...drag.pointsMm],
+                previewContours: boolRes.ok ? boolRes.contours : null,
+                modifiedIndices: boolRes.modifiedIndices || [],
+                errorReason: boolRes.ok ? null : boolRes.reason,
+              }
+            : prev
+        );
+      } else if (drag.kind === 'vector_split' && drag.pointsMm.length >= 2) {
+        const splitRes = splitContoursByVectorCurveMm(contoursMm, drag.pointsMm, {
+          minPieceAreaMm2: Math.max(2.5, minAreaMm2 * 0.4),
+          bleedOffsetMm: showBleedContour ? bleedOffsetMm : 0,
+          totalWidthMm: sizeMm.w,
+          totalHeightMm: sizeMm.h,
+        });
+        setVectorSplitDraft({
+          pointsMm: [...drag.pointsMm],
+          result: splitRes,
+        });
+      }
+      return;
+    }
+
     if (!brushStrokeRef.current.active) return;
     e.stopPropagation();
     brushStrokeRef.current.active = false;
@@ -2368,7 +3122,7 @@ export default function BleedAndContourStudio({
   };
 
   const handleMouseDown = (e) => {
-    if (isBrushToolActive || manualEditTool === MANUAL_EDIT_TOOLS.MERGE_STICKER) return;
+    if (isBrushToolActive || isVectorPathToolActive || manualEditTool === MANUAL_EDIT_TOOLS.MERGE_STICKER) return;
     if (e.button !== 0 || !viewportRef.current) return;
     panStateRef.current = {
       active: true,
@@ -2409,6 +3163,45 @@ export default function BleedAndContourStudio({
       }
     );
   }, [cutSpotPreset, customSpotName]);
+
+  const sheetClearanceAudit = useMemo(() => {
+    if (subMode !== 'contour' || !renderedCanvas || contoursMm.length <= 1) return null;
+    return auditSheetCutAndBleedClearanceMm(contoursMm, {
+      bleedOffsetMm: showBleedContour ? bleedOffsetMm : 0,
+      minBleedGapMm: 0.2,
+      sheetWidthMm: sizeMm.w,
+      sheetHeightMm: sizeMm.h,
+    });
+  }, [subMode, renderedCanvas, contoursMm, showBleedContour, bleedOffsetMm, sizeMm.w, sizeMm.h]);
+
+  const handleSpreadSheetWithBleedClearance = () => {
+    if (!renderedCanvas || contoursMm.length <= 1) return;
+    const effBleed = showBleedContour && bleedOffsetMm > 0 ? bleedOffsetMm : 2.0;
+    pushEditUndoSnapshot({ includeSheetSnap: true });
+    const spread = spreadStickersWithBleedClearance(
+      renderedCanvas,
+      effectiveTransparentArtworkCanvas || transparentArtworkCanvas,
+      sizeMm,
+      contoursMm,
+      {
+        bleedOffsetMm: effBleed,
+        minBleedGapMm: 0.6,
+        sheetMarginMm: effBleed + 1.5,
+      }
+    );
+    if (spread?.canvas && spread?.sizeMm && Array.isArray(spread?.contoursMm)) {
+      const nextApproved = {};
+      spread.contoursMm.forEach((poly, idx) => {
+        const key = poly.compIdx !== undefined ? poly.compIdx : idx;
+        const ser = serializeApprovedCustomCut(poly);
+        if (ser) nextApproved[key] = ser;
+      });
+      setApprovedCustomCuts(nextApproved);
+      setSizeDraft({ w: null, h: null });
+      setSizeMm(spread.sizeMm);
+      setRenderedCanvas(spread.canvas);
+    }
+  };
 
   const prepressQaReport = useMemo(() => {
     if (subMode !== 'contour' || !renderedCanvas || contoursMm.length === 0) return null;
@@ -2847,7 +3640,7 @@ export default function BleedAndContourStudio({
               onPointerMove={handleCanvasPointerMove}
               onPointerUp={handleCanvasPointerUp}
               onPointerCancel={handleCanvasPointerUp}
-              className={`block ${previewBackdrop === 'white' || subMode !== 'contour' ? 'bg-white' : ''} ${isBrushToolActive
+              className={`block ${previewBackdrop === 'white' || subMode !== 'contour' ? 'bg-white' : ''} ${isBrushToolActive || isVectorPathToolActive
                 ? 'cursor-crosshair touch-none'
                 : manualEditTool === MANUAL_EDIT_TOOLS.MERGE_STICKER
                   ? 'cursor-pointer'
@@ -3410,6 +4203,7 @@ export default function BleedAndContourStudio({
                     className="h-8 bg-white border border-[#CBD5E1] focus:border-[#087F5B] rounded-md px-2 text-[11px] font-semibold text-[#17212F]"
                   >
                     <option value="auto">Tự do (Freeform)</option>
+                    <option value="rounded_rect">Chữ nhật bo góc chuẩn</option>
                     <option value="circle">Ép Tròn chuẩn</option>
                     <option value="oval">Ép Oval / Elip</option>
                     <option value="rect">Ép Chữ nhật</option>
@@ -3708,6 +4502,394 @@ export default function BleedAndContourStudio({
               <div className="text-[10px] text-slate-400 pt-0.5 border-t border-slate-100">
                 Đường màu tím là đường bế sẽ xuất.
               </div>
+            </div>
+          )}
+
+          {/* ILLUSTRATOR-STYLE DIRECT BEZIER PATH EDITOR, VECTOR SPLIT & BLEED CLEARANCE SPREAD CARD */}
+          {subMode === 'contour' && renderedCanvas && contoursMm.length > 0 && (
+            <div className="rounded-2xl border border-emerald-200 bg-white p-3 flex flex-col gap-2 shadow-2xs">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[11px] font-extrabold text-[#064E3B] tracking-wide">
+                  SỬA ĐƯỜNG BẾ BÉZIER &amp; DÀN BÀI
+                </span>
+                {Object.keys(approvedCustomCuts).length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      pushEditUndoSnapshot();
+                      setApprovedCustomCuts({});
+                      setBezierDraft(null);
+                      setSpanReplaceDraft(null);
+                      setRegionBoolDraft(null);
+                      setVectorSplitDraft(null);
+                    }}
+                    className="text-[10px] font-bold text-rose-600 hover:underline cursor-pointer"
+                  >
+                    ↺ Bỏ path đã chốt ({Object.keys(approvedCustomCuts).length})
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                {[
+                  { id: MANUAL_EDIT_TOOLS.EDIT_BEZIER, label: '✒️ Sửa đường bế' },
+                  { id: MANUAL_EDIT_TOOLS.REPLACE_SPAN, label: '〰️ Thay đoạn viền' },
+                  { id: MANUAL_EDIT_TOOLS.ADD_REGION, label: '➕ Thêm vùng bế' },
+                  { id: MANUAL_EDIT_TOOLS.SUBTRACT_REGION, label: '➖ Bớt vùng bế' },
+                  { id: MANUAL_EDIT_TOOLS.VECTOR_SPLIT, label: '✂️ Chia tem theo đường vẽ' },
+                ].map((tool, tIdx) => {
+                  const active = manualEditTool === tool.id;
+                  return (
+                    <button
+                      key={tool.id}
+                      type="button"
+                      onClick={() => {
+                        const nextTool = active ? MANUAL_EDIT_TOOLS.NONE : tool.id;
+                        setManualEditTool(nextTool);
+                        setBezierDraft(null);
+                        setSpanReplaceDraft(null);
+                        setRegionBoolDraft(null);
+                        setVectorSplitDraft(null);
+                        if (nextTool === MANUAL_EDIT_TOOLS.EDIT_BEZIER && contoursMm.length > 0) {
+                          const targetPoly =
+                            (selectedStickerIdx !== null &&
+                              contoursMm.find((p, i) => (p.compIdx ?? i) === selectedStickerIdx)) ||
+                            contoursMm[0];
+                          const cIdx = targetPoly.compIdx ?? 0;
+                          setSelectedStickerIdx(cIdx);
+                          setBezierDraft({
+                            compIdx: cIdx,
+                            nodes: contourToBezierNodesMm(targetPoly),
+                            selectedAnchorIdx: 0,
+                            baseContour: targetPoly,
+                          });
+                        }
+                      }}
+                      className={`${tIdx === 4 ? 'col-span-2 ' : ''}py-1.5 px-2 rounded-lg border text-[10.5px] font-bold transition-all cursor-pointer ${active
+                        ? 'bg-[#ECFDF5] border-[#087F5B] text-[#064E3B] shadow-2xs'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                        }`}
+                    >
+                      {tool.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Active Panel: Direct Bezier Node & Handle Editor */}
+              {manualEditTool === MANUAL_EDIT_TOOLS.EDIT_BEZIER && (
+                <div className="flex flex-col gap-1.5 bg-[#F0FDF4] border border-emerald-200 rounded-lg p-2 text-[10px] text-emerald-950">
+                  <div className="leading-snug">
+                    Click tem để chọn · Kéo <b>điểm neo (■)</b> hoặc <b>tay nắm (●)</b> · Click lên đường cong để thêm điểm · <b>Alt+Click</b> điểm để đổi Góc ↔ Mượt ({bezierDraft?.nodes?.length || 0} điểm).
+                  </div>
+                  {bezierDraft && (
+                    <div className="flex flex-wrap gap-1">
+                      <button
+                        type="button"
+                        disabled={bezierDraft.selectedAnchorIdx === null}
+                        onClick={() =>
+                          setBezierDraft((prev) =>
+                            prev && prev.selectedAnchorIdx !== null
+                              ? {
+                                  ...prev,
+                                  nodes: toggleBezierAnchorTypeMm(prev.nodes, prev.selectedAnchorIdx),
+                                }
+                              : prev
+                          )
+                        }
+                        className="px-2 py-0.5 rounded bg-white border border-emerald-300 text-emerald-900 font-semibold cursor-pointer"
+                      >
+                        ⇄ Điểm góc ↔ Điểm mượt
+                      </button>
+                      <button
+                        type="button"
+                        disabled={bezierDraft.selectedAnchorIdx === null || bezierDraft.nodes.length <= 3}
+                        onClick={() =>
+                          setBezierDraft((prev) => {
+                            if (!prev || prev.selectedAnchorIdx === null || prev.nodes.length <= 3) return prev;
+                            const nextNodes = deleteBezierAnchorMm(prev.nodes, prev.selectedAnchorIdx);
+                            return {
+                              ...prev,
+                              nodes: nextNodes,
+                              selectedAnchorIdx: Math.min(prev.selectedAnchorIdx, nextNodes.length - 1),
+                            };
+                          })
+                        }
+                        className="px-2 py-0.5 rounded bg-white border border-rose-300 text-rose-700 font-semibold cursor-pointer disabled:opacity-40"
+                      >
+                        ✕ Xóa điểm neo
+                      </button>
+                      <div className="w-full flex gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const updated = bezierNodesToContourMm(bezierDraft.nodes, bezierDraft.baseContour);
+                            const ser = serializeApprovedCustomCut(updated);
+                            if (ser) {
+                              pushEditUndoSnapshot();
+                              setApprovedCustomCuts((prev) => ({ ...prev, [bezierDraft.compIdx]: ser }));
+                            }
+                            setBezierDraft(null);
+                            setManualEditTool(MANUAL_EDIT_TOOLS.NONE);
+                          }}
+                          className="flex-1 py-1 rounded bg-[#087F5B] hover:bg-[#064E3B] text-white font-bold cursor-pointer"
+                        >
+                          ✓ Chốt &amp; Lưu CUT
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBezierDraft(null);
+                            setManualEditTool(MANUAL_EDIT_TOOLS.NONE);
+                          }}
+                          className="px-2.5 py-1 rounded bg-white border border-slate-300 text-slate-600 font-bold cursor-pointer"
+                        >
+                          Huỷ
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Active Panel: Priority Span Replacement ("Thay đoạn viền") */}
+              {manualEditTool === MANUAL_EDIT_TOOLS.REPLACE_SPAN && (
+                <div className="flex flex-col gap-1.5 bg-amber-50/70 border border-amber-200 rounded-lg p-2 text-[10px] text-amber-950">
+                  <div className="leading-snug">
+                    {!spanReplaceDraft?.pointAMm
+                      ? 'Bước 1/3: Click chọn điểm đầu (A) trên nét CUT cần thay.'
+                      : !spanReplaceDraft?.pointBMm
+                        ? 'Bước 2/3: Click chọn điểm cuối (B) trên nét CUT (đoạn cam đứt nét sẽ được thay).'
+                        : 'Bước 3/3: Kéo chuột vẽ cung mới nối từ A sang B (tự bắt dính 2 đầu & khớp tiếp tuyến êm).'}
+                  </div>
+                  {spanReplaceDraft?.pointAMm && spanReplaceDraft?.pointBMm && (
+                    <div className="flex flex-wrap gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSpanReplaceDraft((prev) => {
+                            if (!prev) return prev;
+                            const nextLong = !prev.preferLongArc;
+                            const targetPoly = contoursMm.find((p, idx) => (p.compIdx ?? idx) === prev.compIdx);
+                            const preview =
+                              targetPoly && prev.drawnCurveMm?.length >= 2
+                                ? replaceContourSpanWithCurveMm(
+                                    targetPoly,
+                                    prev.pointAMm,
+                                    prev.pointBMm,
+                                    prev.drawnCurveMm,
+                                    { preferLongerSpan: nextLong, smoothTangentJoin: true }
+                                  )
+                                : null;
+                            return { ...prev, preferLongArc: nextLong, previewContour: preview };
+                          })
+                        }
+                        className="px-2 py-0.5 rounded bg-white border border-amber-300 text-amber-900 font-semibold cursor-pointer"
+                      >
+                        ⇄ Đổi phía đoạn thay
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSpanReplaceDraft(null)}
+                        className="px-2 py-0.5 rounded bg-white border border-slate-300 text-slate-700 font-semibold cursor-pointer"
+                      >
+                        Chọn lại A–B
+                      </button>
+                      {spanReplaceDraft.previewContour && (
+                        <div className="w-full flex gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const ser = serializeApprovedCustomCut(spanReplaceDraft.previewContour);
+                              if (ser) {
+                                pushEditUndoSnapshot();
+                                setApprovedCustomCuts((prev) => ({
+                                  ...prev,
+                                  [spanReplaceDraft.compIdx]: ser,
+                                }));
+                              }
+                              setSpanReplaceDraft(null);
+                              setManualEditTool(MANUAL_EDIT_TOOLS.NONE);
+                            }}
+                            className="flex-1 py-1 rounded bg-[#087F5B] hover:bg-[#064E3B] text-white font-bold cursor-pointer"
+                          >
+                            ✓ Áp dụng đoạn mới
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSpanReplaceDraft(null)}
+                            className="px-2.5 py-1 rounded bg-white border border-slate-300 text-slate-600 font-bold cursor-pointer"
+                          >
+                            Huỷ
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Active Panel: Boolean Add / Subtract Region */}
+              {(manualEditTool === MANUAL_EDIT_TOOLS.ADD_REGION ||
+                manualEditTool === MANUAL_EDIT_TOOLS.SUBTRACT_REGION) && (
+                <div className="flex flex-col gap-1.5 bg-sky-50/70 border border-sky-200 rounded-lg p-2 text-[10px] text-sky-950">
+                  <div className="leading-snug">
+                    {manualEditTool === MANUAL_EDIT_TOOLS.ADD_REGION
+                      ? 'Khoanh một vùng kín trên ảnh để HỢP (Pathfinder Unite) mở rộng đường bế.'
+                      : 'Khoanh một vùng kín cắt qua nét bế để TRỪ (Pathfinder Minus Front) bớt vùng bế.'}
+                  </div>
+                  {regionBoolDraft?.errorReason && (
+                    <div className="text-rose-700 font-semibold">{regionBoolDraft.errorReason}</div>
+                  )}
+                  {regionBoolDraft?.previewContours && (
+                    <div className="flex gap-1.5 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          pushEditUndoSnapshot();
+                          const nextMap = { ...approvedCustomCuts };
+                          const groupedByOrig = new Map();
+                          regionBoolDraft.previewContours.forEach((poly, idx) => {
+                            const origIdx =
+                              regionBoolDraft.modifiedIndices?.length === 1
+                                ? regionBoolDraft.modifiedIndices[0]
+                                : idx;
+                            const origPoly = contoursMm[origIdx] || poly;
+                            const key = origPoly.compIdx !== undefined ? origPoly.compIdx : origIdx;
+                            if (
+                              !regionBoolDraft.modifiedIndices ||
+                              regionBoolDraft.modifiedIndices.includes(origIdx)
+                            ) {
+                              const ser = serializeApprovedCustomCut(poly);
+                              if (ser) {
+                                if (!groupedByOrig.has(key)) groupedByOrig.set(key, []);
+                                groupedByOrig.get(key).push(ser);
+                              }
+                            }
+                          });
+                          for (const [k, list] of groupedByOrig.entries()) {
+                            nextMap[k] = list.length === 1 ? list[0] : list;
+                          }
+                          setApprovedCustomCuts(nextMap);
+                          setRegionBoolDraft(null);
+                        }}
+                        className="flex-1 py-1 rounded bg-[#087F5B] hover:bg-[#064E3B] text-white font-bold cursor-pointer"
+                      >
+                        ✓ Áp dụng vùng bế
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRegionBoolDraft(null)}
+                        className="px-2.5 py-1 rounded bg-white border border-slate-300 text-slate-600 font-bold cursor-pointer"
+                      >
+                        Huỷ
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Active Panel: Vector Curve Split ("Chia tem theo đường vẽ") */}
+              {manualEditTool === MANUAL_EDIT_TOOLS.VECTOR_SPLIT && (
+                <div className="flex flex-col gap-1.5 bg-sky-50/80 border border-sky-200 rounded-lg p-2 text-[10px] text-sky-950">
+                  <div className="leading-snug">
+                    Vẽ đường cong (hoặc giữ <b>Shift + kéo chuột</b> để kẻ đường thẳng) xuyên qua nét CUT để chia thành 2 đường bế khép kín.
+                  </div>
+                  {vectorSplitDraft?.result && !vectorSplitDraft.result.ok && (
+                    <div className="p-1.5 rounded bg-rose-50 border border-rose-200 text-rose-800 font-semibold leading-snug">
+                      ⚠️ {vectorSplitDraft.result.reason}
+                    </div>
+                  )}
+                  {vectorSplitDraft?.result?.ok && (
+                    <div className="flex flex-col gap-1">
+                      <div className="text-emerald-800 font-bold">
+                        ✓ Xem trước: Tách thành {vectorSplitDraft.result.piecesCreated} đường bế kín hợp lệ (tổng {vectorSplitDraft.result.contours.length} tem).
+                      </div>
+                      <div className="flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const splitRes = vectorSplitDraft.result;
+                            if (Array.isArray(splitRes?.pieces) && splitRes.pieces.length >= 2) {
+                              const byParent = new Map();
+                              for (const pc of splitRes.pieces) {
+                                const pKey = pc.parentCompIdx;
+                                if (pKey === undefined || pKey === null) continue;
+                                const ser = serializeApprovedCustomCut(pc);
+                                if (!ser) continue;
+                                if (!byParent.has(pKey)) byParent.set(pKey, []);
+                                byParent.get(pKey).push(ser);
+                              }
+                              if (byParent.size > 0) {
+                                pushEditUndoSnapshot();
+                                setApprovedCustomCuts((prev) => {
+                                  const next = { ...prev };
+                                  for (const [k, list] of byParent.entries()) {
+                                    if (list.length >= 2) next[k] = list;
+                                  }
+                                  return next;
+                                });
+                              }
+                            }
+                            setVectorSplitDraft(null);
+                          }}
+                          className="flex-1 py-1 rounded bg-[#087F5B] hover:bg-[#064E3B] text-white font-bold cursor-pointer"
+                        >
+                          ✓ Áp dụng chia tem
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setVectorSplitDraft(null)}
+                          className="px-2.5 py-1 rounded bg-white border border-slate-300 text-slate-600 font-bold cursor-pointer"
+                        >
+                          Huỷ
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Sheet Bleed Clearance & Auto-Spread Dàn Bài (> 4 mm for 2 mm Bleed) */}
+              {contoursMm.length > 1 && showBleedContour && bleedOffsetMm > 0 && sheetClearanceAudit && (
+                <div
+                  className={`p-2 rounded-lg border flex flex-col gap-1.5 text-[10px] ${
+                    sheetClearanceAudit.insufficientPairs.length > 0
+                      ? 'bg-amber-50/80 border-amber-300 text-amber-950'
+                      : 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                  }`}
+                >
+                  <div className="flex items-center justify-between font-bold">
+                    <span>
+                      {sheetClearanceAudit.insufficientPairs.length > 0
+                        ? `⚠️ ${sheetClearanceAudit.insufficientPairs.length} cặp tem cách nhau < ${(bleedOffsetMm * 2).toFixed(1)} mm`
+                        : `✓ Tất cả cặp tem đều cách > ${(bleedOffsetMm * 2).toFixed(1)} mm`}
+                    </span>
+                    <span className="font-mono">
+                      Min: {Number.isFinite(sheetClearanceAudit.minPairCutDistMm) ? `${sheetClearanceAudit.minPairCutDistMm.toFixed(2)} mm` : '—'}
+                    </span>
+                  </div>
+                  {sheetClearanceAudit.insufficientPairs.length > 0 && (
+                    <>
+                      <div className="text-[9.5px] leading-snug opacity-90">
+                        Cặp sát nhất:{' '}
+                        {sheetClearanceAudit.insufficientPairs
+                          .slice(0, 3)
+                          .map((p) => `#${p.stickerA}–#${p.stickerB} (${p.cutDistanceMm.toFixed(2)} mm)`)
+                          .join(', ')}
+                        . Bấm dàn bài để dời các đường CUT cách nhau &gt; {(bleedOffsetMm * 2).toFixed(1)} mm (giữ 100% cỡ thành phẩm).
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleSpreadSheetWithBleedClearance}
+                        className="w-full py-1.5 px-2 rounded-md bg-[#087F5B] hover:bg-[#064E3B] text-white text-[10.5px] font-bold cursor-pointer shadow-2xs"
+                      >
+                        📐 Dàn bài đủ khe Bleed (&gt; {(bleedOffsetMm * 2).toFixed(1)} mm)
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -4185,6 +5367,7 @@ export default function BleedAndContourStudio({
                               >
                                 <option value="default">Theo mặc định chung</option>
                                 <option value="auto">Tự do (Freeform)</option>
+                                <option value="rounded_rect">Chữ nhật bo góc chuẩn</option>
                                 <option value="rect">Chữ nhật vuông</option>
                                 <option value="circle">Hình tròn</option>
                                 <option value="oval">Hình Oval</option>
@@ -4217,6 +5400,34 @@ export default function BleedAndContourStudio({
                               />
                             </div>
                           </div>
+                          {contoursMm.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const masterIdx = contoursMm.findIndex(
+                                  (p, i) => (p.compIdx ?? i) === selectedStickerIdx
+                                );
+                                if (masterIdx < 0) return;
+                                const stamped = applyMasterCutToCongruentCopiesMm(contoursMm, masterIdx, {
+                                  sizeToleranceMm: 1.2,
+                                });
+                                if (stamped.appliedIndices.length > 0) {
+                                  pushEditUndoSnapshot();
+                                  const nextApproved = { ...approvedCustomCuts };
+                                  for (const idx of [masterIdx, ...stamped.appliedIndices]) {
+                                    const poly = stamped.contours[idx];
+                                    const key = poly?.compIdx !== undefined ? poly.compIdx : idx;
+                                    const ser = serializeApprovedCustomCut(poly);
+                                    if (ser) nextApproved[key] = ser;
+                                  }
+                                  setApprovedCustomCuts(nextApproved);
+                                }
+                              }}
+                              className="w-full py-1 px-2 rounded-lg bg-white hover:bg-purple-100 border border-purple-300 text-purple-800 text-[10px] font-bold cursor-pointer"
+                            >
+                              📐 Áp dụng khuôn này cho các bản sao cùng mẫu
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>

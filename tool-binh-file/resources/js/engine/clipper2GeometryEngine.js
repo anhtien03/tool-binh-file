@@ -579,6 +579,27 @@ export function fitSchneiderBeziersMm(
     anchors.push(...[...distinct].sort((a, b) => a - b));
   }
 
+  // Subdivide ultra-long smooth spans (> 68 vertices) at G1-continuous checkpoints (hardCornerFlags === 0)
+  // so recursive Schneider Newton-Raphson stays O(N) instead of O(N^2) while keeping 100% smooth G1 joins!
+  if (n > 80 && anchors.length >= 2) {
+    const MAX_SPAN_PTS = 68;
+    const expandedAnchors = [];
+    for (let a = 0; a < anchors.length; a++) {
+      const i0 = anchors[a];
+      const i1 = anchors[(a + 1) % anchors.length];
+      expandedAnchors.push(i0);
+      const spanVerts = i1 > i0 ? i1 - i0 : n - i0 + i1;
+      if (spanVerts > MAX_SPAN_PTS) {
+        const parts = Math.ceil(spanVerts / MAX_SPAN_PTS);
+        for (let p = 1; p < parts; p++) {
+          expandedAnchors.push((i0 + Math.round((spanVerts * p) / parts)) % n);
+        }
+      }
+    }
+    anchors.length = 0;
+    anchors.push(...expandedAnchors);
+  }
+
   const startIdx = anchors[0];
   let cmds = [{ type: 'M', to: [round4(pts[startIdx][0]), round4(pts[startIdx][1])] }];
 
@@ -753,7 +774,7 @@ function offsetRawLoopMm(ptsCW, deltaMm, { arcToleranceMm = 0.003, joinType = 'r
  * Completely immune to the upstream `const prev` bug in `clipper2-js@1.2.4` `ClipperOffset.offsetPolygon`.
  */
 function exactClipper2OffsetPts(pts, deltaMm, { arcToleranceMm = 0.003, joinType = 'round', miterLimit = 2.5 } = {}) {
-  const cleanPts = removeNearCollinearInterior(pts, 0.0004);
+  const cleanPts = removeNearCollinearInterior(pts, deltaMm < 0 ? 0.012 : 0.0004);
   if (cleanPts.length < 3) return new Paths64();
   const sArea = signedAreaMm2(cleanPts);
   const ptsCW = sArea >= 0 ? cleanPts : [...cleanPts].reverse();
@@ -1109,14 +1130,111 @@ export function clipper2BridgeSatellitesLocallyMm(
       return { distMm: Math.sqrt(bestD2), pA, pB };
     };
 
+    const makeRoundPill64 = (ax, ay, bx, by, rMm, capSteps = 14) => {
+      const dx = bx - ax;
+      const dy = by - ay;
+      const len = Math.hypot(dx, dy);
+      if (len < 1e-5) return makeDisk64(ax, ay, rMm, capSteps * 2);
+      const baseAng = Math.atan2(dy, dx);
+      const pts = [];
+      for (let s = 0; s <= capSteps; s++) {
+        const ang = baseAng + Math.PI * 0.5 + (Math.PI * s) / capSteps;
+        pts.push([ax + rMm * Math.cos(ang), ay + rMm * Math.sin(ang)]);
+      }
+      for (let s = 0; s <= capSteps; s++) {
+        const ang = baseAng - Math.PI * 0.5 + (Math.PI * s) / capSteps;
+        pts.push([bx + rMm * Math.cos(ang), by + rMm * Math.sin(ang)]);
+      }
+      return ptsToPath64(pts, true);
+    };
+
+    const computeCentroidAndMinHalf = (pts) => {
+      let sx = 0, sy = 0, x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (let i = 0; i < pts.length; i++) {
+        const x = pts[i][0], y = pts[i][1];
+        sx += x;
+        sy += y;
+        if (x < x0) x0 = x;
+        if (y < y0) y0 = y;
+        if (x > x1) x1 = x;
+        if (y > y1) y1 = y;
+      }
+      const n = Math.max(1, pts.length);
+      return { cx: sx / n, cy: sy / n, minHalf: Math.min(x1 - x0, y1 - y0) * 0.5 };
+    };
+
+    // Find additional nearby contacts in distinct angular sectors (>= 62° apart around satellite centroid)
+    // so pinched pockets (e.g. small left star <-> hoodie shoulder, or right lower star <-> curled tail bay)
+    // receive smooth wide tangent bridges instead of narrow dead-end crevices!
+    const findSecondarySectorContacts = (ptsListA, satPts, satInfo, primaryPair, maxDistMm) => {
+      const primAng = Math.atan2(primaryPair.pA[1] - satInfo.cy, primaryPair.pA[0] - satInfo.cx);
+      const chosenAngles = [primAng];
+      const contacts = [];
+      const minAngSep = (64 * Math.PI) / 180;
+      const maxD2 = maxDistMm * maxDistMm;
+
+      // Sample 8 angular bins around sat centroid
+      const BINS = 8;
+      const binBest = Array.from({ length: BINS }, () => null);
+      const stepB = Math.max(1, Math.floor(satPts.length / 72));
+
+      for (let li = 0; li < ptsListA.length; li++) {
+        const ptsA = ptsListA[li];
+        const stepA = Math.max(1, Math.floor(ptsA.length / 180));
+        for (let ia = 0; ia < ptsA.length; ia += stepA) {
+          const ax = ptsA[ia][0], ay = ptsA[ia][1];
+          const ang = Math.atan2(ay - satInfo.cy, ax - satInfo.cx);
+          let tooCloseToPrim = false;
+          let da0 = Math.abs(ang - primAng);
+          if (da0 > Math.PI) da0 = Math.PI * 2 - da0;
+          if (da0 < minAngSep) tooCloseToPrim = true;
+          if (tooCloseToPrim) continue;
+
+          const bin = Math.min(BINS - 1, Math.max(0, Math.floor(((ang + Math.PI) / (Math.PI * 2)) * BINS)));
+          for (let ib = 0; ib < satPts.length; ib += stepB) {
+            const dx = ax - satPts[ib][0];
+            const dy = ay - satPts[ib][1];
+            const d2 = dx * dx + dy * dy;
+            if (d2 > maxD2) continue;
+            if (!binBest[bin] || d2 < binBest[bin].d2) {
+              binBest[bin] = { d2, distMm: Math.sqrt(d2), pA: ptsA[ia], pB: satPts[ib], ang };
+            }
+          }
+        }
+      }
+
+      const sortedBins = binBest.filter(Boolean).sort((a, b) => a.d2 - b.d2);
+      for (const cand of sortedBins) {
+        let sepOk = true;
+        for (const prevAng of chosenAngles) {
+          let da = Math.abs(cand.ang - prevAng);
+          if (da > Math.PI) da = Math.PI * 2 - da;
+          if (da < minAngSep) {
+            sepOk = false;
+            break;
+          }
+        }
+        if (sepOk) {
+          chosenAngles.push(cand.ang);
+          contacts.push(cand);
+          if (contacts.length >= 1) break;
+        }
+      }
+      return contacts;
+    };
+
     let mergedPaths = new Paths64();
     mergedPaths.push(initOuters[0].path);
     for (const h of initHoles) mergedPaths.push(h.path);
     const mergedPtsList = [path64ToPtsMm(initOuters[0].path)];
-    const remaining = initOuters.slice(1).map((o) => ({
-      path: o.path,
-      pts: path64ToPtsMm(o.path),
-    }));
+    const remaining = initOuters.slice(1).map((o) => {
+      const pts = path64ToPtsMm(o.path);
+      return {
+        path: o.path,
+        pts,
+        info: computeCentroidAndMinHalf(pts),
+      };
+    });
 
     while (remaining.length > 0) {
       let bestRemIdx = -1;
@@ -1132,78 +1250,122 @@ export function clipper2BridgeSatellitesLocallyMm(
       if (bestRemIdx < 0 || !bestPair || bestPair.distMm > bridgeGapMm) break;
 
       const sat = remaining.splice(bestRemIdx, 1)[0];
-      const d = bestPair.distMm;
-      const mx = (bestPair.pA[0] + bestPair.pB[0]) * 0.5;
-      const my = (bestPair.pA[1] + bestPair.pB[1]) * 0.5;
-      const halfNeck = Math.max(0.48, d * 0.65);
-      const outerWin64 = makeDisk64(mx, my, d * 0.5 + halfNeck * 1.75, 24);
-      const clipWin64 = makeDisk64(mx, my, d * 0.5 + halfNeck * 1.25, 24);
-
-      const pairSubj = new Paths64();
-      for (let k = 0; k < mergedPaths.length; k++) {
-        if (Clipper.area(mergedPaths[k]) > 0) pairSubj.push(mergedPaths[k]);
-      }
-      pairSubj.push(sat.path);
-
-      let neckPatch = new Paths64();
-      if (outerWin64 && clipWin64) {
-        const winArr = new Paths64();
-        winArr.push(outerWin64);
-        const localPieces = Clipper.Intersect(pairSubj, winArr, FillRule.NonZero);
-        const expanded = new Paths64();
-        for (let k = 0; k < localPieces.length; k++) {
-          if (Clipper.area(localPieces[k]) <= 0) continue;
-          const e = exactClipper2OffsetPts(path64ToPtsMm(localPieces[k]), halfNeck, { arcToleranceMm: 0.006 });
-          for (let m = 0; m < e.length; m++) expanded.push(e[m]);
-        }
-        const uniLocal = Clipper.Union(expanded, new Paths64(), FillRule.NonZero);
-        const eroded = new Paths64();
-        for (let k = 0; k < uniLocal.length; k++) {
-          if (Clipper.area(uniLocal[k]) <= 0) continue;
-          const er = exactClipper2OffsetPts(path64ToPtsMm(uniLocal[k]), -halfNeck * 0.86, { arcToleranceMm: 0.006 });
-          for (let m = 0; m < er.length; m++) eroded.push(er[m]);
-        }
-        const clipArr = new Paths64();
-        clipArr.push(clipWin64);
-        neckPatch = Clipper.Intersect(eroded.length > 0 ? eroded : uniLocal, clipArr, FillRule.NonZero);
-      }
-
-      // Guarantee bridge connection even for ultra-sharp needle tips via slender tangent capsule
-      const vx = bestPair.pB[0] - bestPair.pA[0];
-      const vy = bestPair.pB[1] - bestPair.pA[1];
-      const vLen = Math.hypot(vx, vy) || 1;
-      const ux = vx / vLen, uy = vy / vLen;
-      const nx = -uy, ny = ux;
-      const capR = Math.max(0.45, Math.min(0.85, d * 0.42));
-      const ext = Math.min(0.35, capR * 0.85);
-      const ax = bestPair.pA[0] - ux * ext, ay = bestPair.pA[1] - uy * ext;
-      const bx = bestPair.pB[0] + ux * ext, by = bestPair.pB[1] + uy * ext;
-      const cap64 = ptsToPath64(
-        [
-          [ax + nx * capR, ay + ny * capR],
-          [bx + nx * capR, by + ny * capR],
-          [bx - nx * capR, by - ny * capR],
-          [ax - nx * capR, ay - ny * capR],
-        ],
-        true
-      );
+      const extraContacts =
+        bestPair.distMm <= 2.85
+          ? findSecondarySectorContacts(
+              mergedPtsList,
+              sat.pts,
+              sat.info,
+              bestPair,
+              Math.min(3.55, Math.max(2.2, bestPair.distMm * 2.35))
+            )
+          : [];
+      const allContacts = [bestPair, ...extraContacts];
 
       const nextSubj = new Paths64();
       for (let k = 0; k < mergedPaths.length; k++) nextSubj.push(mergedPaths[k]);
       nextSubj.push(sat.path);
-      for (let k = 0; k < neckPatch.length; k++) {
-        if (Clipper.area(neckPatch[k]) > 0) nextSubj.push(neckPatch[k]);
-      }
-      if (cap64) nextSubj.push(cap64);
 
-      mergedPaths = Clipper.Union(nextSubj, new Paths64(), FillRule.NonZero);
+      const bridgeZones = [];
+      for (let cIdx = 0; cIdx < allContacts.length; cIdx++) {
+        const contact = allContacts[cIdx];
+        const cd = Math.max(0.05, contact.distMm);
+        const vx = contact.pB[0] - contact.pA[0];
+        const vy = contact.pB[1] - contact.pA[1];
+        const vLen = Math.hypot(vx, vy) || 1;
+        const ux = vx / vLen;
+        const uy = vy / vLen;
+
+        // Round-cap pill inset smoothly inside BOTH interiors -> zero 90° rectangular ears sticking out!
+        const capR = cIdx === 0
+          ? Math.max(0.58, Math.min(1.05, cd * 0.48))
+          : Math.max(0.68, Math.min(1.35, cd * 0.42));
+        const inA = Math.min(1.15, capR * 1.15);
+        const inB = Math.min(0.95, Math.max(0.28, sat.info.minHalf * 0.46), capR * 1.05);
+        // Aim B-inset gently toward sat centroid so narrow star tips never poke out the far side
+        const toCentX = sat.info.cx - contact.pB[0];
+        const toCentY = sat.info.cy - contact.pB[1];
+        const toCentLen = Math.hypot(toCentX, toCentY) || 1;
+        const bx = contact.pB[0] + (ux * 0.45 + (toCentX / toCentLen) * 0.55) * inB;
+        const by = contact.pB[1] + (uy * 0.45 + (toCentY / toCentLen) * 0.55) * inB;
+        const ax = contact.pA[0] - ux * inA;
+        const ay = contact.pA[1] - uy * inA;
+
+        const pill64 = makeRoundPill64(ax, ay, bx, by, capR, 14);
+        if (pill64) nextSubj.push(pill64);
+
+        const filletR = cIdx === 0
+          ? Math.max(1.15, Math.min(2.15, cd * 0.92))
+          : Math.max(1.45, Math.min(2.75, cd * 0.85));
+        bridgeZones.push({
+          mx: (contact.pA[0] + contact.pB[0]) * 0.5,
+          my: (contact.pA[1] + contact.pB[1]) * 0.5,
+          cd,
+          filletR,
+        });
+      }
+
+      let preFillet = Clipper.Union(nextSubj, new Paths64(), FillRule.NonZero);
+
+      // Exact 1:1 Local Morphological Tangent Fillet (batched across all contacts of this satellite in 1 pass!):
+      // Expand by `+maxFilletR` and erode by EXACT `-1.000 * maxFilletR` inside the union of local windows.
+      // Because expansion and erosion radii are 1:1 identical, offset away from concave bridge junctions is 0.0000 mm!
+      if (bridgeZones.length > 0) {
+        let filletR = 0;
+        const winArr = new Paths64();
+        const keepArr = new Paths64();
+        for (const bz of bridgeZones) {
+          if (bz.filletR > filletR) filletR = bz.filletR;
+          const outerWin64 = makeDisk64(bz.mx, bz.my, bz.cd * 0.5 + bz.filletR * 2.35, 18);
+          const keepWin64 = makeDisk64(bz.mx, bz.my, bz.cd * 0.5 + bz.filletR * 1.4, 18);
+          if (outerWin64) winArr.push(outerWin64);
+          if (keepWin64) keepArr.push(keepWin64);
+        }
+        const posPre = new Paths64();
+        for (let k = 0; k < preFillet.length; k++) {
+          if (Clipper.area(preFillet[k]) > 0) posPre.push(preFillet[k]);
+        }
+        const localClip = Clipper.Intersect(posPre, winArr, FillRule.NonZero);
+        if (localClip && localClip.length > 0) {
+          const expanded = new Paths64();
+          for (let k = 0; k < localClip.length; k++) {
+            if (Clipper.area(localClip[k]) <= 0) continue;
+            const e = exactClipper2OffsetPts(path64ToPtsMm(localClip[k]), filletR, { arcToleranceMm: 0.068 });
+            for (let m = 0; m < e.length; m++) expanded.push(e[m]);
+          }
+          const uniExp = expanded.length > 1 ? Clipper.Union(expanded, new Paths64(), FillRule.NonZero) : expanded;
+          const closedLocal = new Paths64();
+          for (let k = 0; k < uniExp.length; k++) {
+            if (Clipper.area(uniExp[k]) <= 0) continue;
+            const er = exactClipper2OffsetPts(path64ToPtsMm(uniExp[k]), -filletR, { arcToleranceMm: 0.068 });
+            for (let m = 0; m < er.length; m++) closedLocal.push(er[m]);
+          }
+          if (closedLocal.length > 0) {
+            const crescents = Clipper.Difference(closedLocal, localClip, FillRule.NonZero);
+            if (crescents && crescents.length > 0) {
+              const safeCrescents = Clipper.Intersect(crescents, keepArr, FillRule.NonZero);
+              if (safeCrescents && safeCrescents.length > 0) {
+                const withFillets = new Paths64();
+                for (let k = 0; k < preFillet.length; k++) withFillets.push(preFillet[k]);
+                for (let k = 0; k < safeCrescents.length; k++) {
+                  if (Clipper.area(safeCrescents[k]) > 0) withFillets.push(safeCrescents[k]);
+                }
+                preFillet = Clipper.Union(withFillets, new Paths64(), FillRule.NonZero);
+              }
+            }
+          }
+        }
+      }
+
+      mergedPaths = preFillet;
       mergedPtsList.push(sat.pts);
     }
 
     for (const rem of remaining) {
       mergedPaths.push(rem.path);
     }
-    working = Clipper.Union(mergedPaths, new Paths64(), FillRule.NonZero);
+    const rawUnioned = Clipper.Union(mergedPaths, new Paths64(), FillRule.NonZero);
+    working = Clipper.simplifyPaths(rawUnioned, Math.max(1, Math.round(0.0025 * CLIPPER_SCALE)), true);
   }
 
   const outers = [];
@@ -1236,9 +1398,131 @@ export function clipper2BridgeSatellitesLocallyMm(
       return buildStudioContourFromPts(pts, {
         maxBezierErrorMm,
         cornerAngleDeg,
+        illustratorLowNode: true,
         holes: attachedHoles,
         baseContour: contours[0],
         fallbackMethod: 'clipper2-local-bridge',
+      });
+    })
+    .filter(Boolean);
+}
+
+/**
+ * Exact 64-bit Clipper2 Pathfinder Boolean (`union` | `difference` | `intersect`) on Studio contours,
+ * returning clean closed CW Studio contours with fitted Cubic Béziers and preserved interior CCW holes.
+ */
+export function clipper2BooleanContoursMm(
+  subjectContours,
+  clipContours,
+  operation = 'union',
+  {
+    flatnessMm = 0.008,
+    maxBezierErrorMm = 0.018,
+    cornerAngleDeg = 48,
+    illustratorLowNode = true,
+    minAreaMm2 = 0.08,
+  } = {}
+) {
+  const toPaths64 = (list) => {
+    const arr = Array.isArray(list) && typeof list[0]?.[0] === 'number' ? [list] : (list || []);
+    const ps = new Paths64();
+    for (const poly of arr) {
+      const pts = flattenContourToPointsMm(poly, flatnessMm);
+      if (pts.length < 3) continue;
+      const cw = signedAreaMm2(pts) >= 0 ? pts : [...pts].reverse();
+      const p64 = ptsToPath64(cw, true);
+      if (p64) ps.push(p64);
+      if (Array.isArray(poly?.holesMm)) {
+        for (const h of poly.holesMm) {
+          const hPts = flattenContourToPointsMm(h, flatnessMm);
+          if (hPts.length < 3) continue;
+          const ccw = signedAreaMm2(hPts) < 0 ? hPts : [...hPts].reverse();
+          const h64 = ptsToPath64(ccw, true);
+          if (h64) ps.push(h64);
+        }
+      }
+    }
+    return ps;
+  };
+
+  const subj = toPaths64(subjectContours);
+  const clip = toPaths64(clipContours);
+  if (subj.length === 0) return [];
+
+  let rawResult;
+  if (operation === 'difference') {
+    rawResult = Clipper.Difference(subj, clip, FillRule.NonZero);
+  } else if (operation === 'intersect') {
+    rawResult = Clipper.Intersect(subj, clip, FillRule.NonZero);
+  } else {
+    const combined = new Paths64();
+    for (let i = 0; i < subj.length; i++) combined.push(subj[i]);
+    for (let i = 0; i < clip.length; i++) combined.push(clip[i]);
+    rawResult = Clipper.Union(combined, new Paths64(), FillRule.NonZero);
+  }
+
+  const simplified = Clipper.simplifyPaths(rawResult, Math.max(1, Math.round(0.0015 * CLIPPER_SCALE)), true);
+  const outers = [];
+  const holes = [];
+  for (let i = 0; i < simplified.length; i++) {
+    const a = Clipper.area(simplified[i]);
+    const areaMm2 = Math.abs(a) / (CLIPPER_SCALE * CLIPPER_SCALE);
+    if (areaMm2 < minAreaMm2) continue;
+    if (a > 0) outers.push({ path: simplified[i], area: a });
+    else if (a < 0) holes.push({ path: simplified[i], area: Math.abs(a) });
+  }
+  outers.sort((a, b) => b.area - a.area);
+
+  const baseRef = Array.isArray(subjectContours) && typeof subjectContours[0]?.[0] === 'number'
+    ? subjectContours
+    : subjectContours?.[0] || null;
+
+  return outers
+    .map((o) => {
+      const pts = path64ToPtsMm(o.path);
+      if (pts.length < 3) return null;
+      const oBox = pts.reduce(
+        (acc, [x, y]) => ({
+          minX: Math.min(acc.minX, x),
+          minY: Math.min(acc.minY, y),
+          maxX: Math.max(acc.maxX, x),
+          maxY: Math.max(acc.maxY, y),
+        }),
+        { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity }
+      );
+      const ownedHoles = [];
+      for (const h of holes) {
+        if (h._claimed) continue;
+        const hPts = path64ToPtsMm(h.path);
+        if (hPts.length < 3) continue;
+        const pt0 = hPts[0];
+        if (pt0[0] <= oBox.minX || pt0[0] >= oBox.maxX || pt0[1] <= oBox.minY || pt0[1] >= oBox.maxY) continue;
+        // Point-in-polygon check
+        let inside = false;
+        for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+          const xi = pts[i][0], yi = pts[i][1];
+          const xj = pts[j][0], yj = pts[j][1];
+          if ((yi > pt0[1]) !== (yj > pt0[1]) && pt0[0] < ((xj - xi) * (pt0[1] - yi)) / (yj - yi) + xi) {
+            inside = !inside;
+          }
+        }
+        if (!inside) continue;
+        h._claimed = true;
+        const ccw = signedAreaMm2(hPts) > 0 ? [...hPts].reverse() : hPts;
+        const hp = ccw.map(([x, y]) => [round4(x), round4(y)]);
+        hp.beziersMm = fitSchneiderBeziersMm(ccw, { maxErrorMm: maxBezierErrorMm, cornerAngleDeg });
+        hp.closed = true;
+        hp.isHole = true;
+        hp.winding = 'CCW';
+        ownedHoles.push(hp);
+      }
+      return buildStudioContourFromPts(pts, {
+        maxBezierErrorMm,
+        cornerAngleDeg,
+        illustratorLowNode,
+        holes: ownedHoles,
+        baseContour: baseRef,
+        fallbackMethod: `clipper2-${operation}`,
       });
     })
     .filter(Boolean);

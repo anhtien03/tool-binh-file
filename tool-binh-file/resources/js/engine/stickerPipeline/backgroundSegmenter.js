@@ -50,12 +50,13 @@ function getScratchRawBuf(minLen) {
  * @param {number} iso
  * @returns {{ field: Float32Array, binMask: Uint8Array, maskRowActive: Uint8Array }}
  */
-function smoothFieldAndThresholdBinomial3x3(raw, rowActive, pw, ph, iso) {
+function smoothFieldAndThresholdBinomial3x3(raw, rowActive, pw, ph, iso, exteriorBgMask = null) {
   const total = pw * ph;
   const field = new Float32Array(total);
   const binMask = new Uint8Array(total);
   const maskRowActive = new Uint8Array(ph);
   const iso16 = iso * 16;
+  const maxExtVal = Math.max(0, iso - 0.5);
 
   for (let y = 1; y < ph - 1; y++) {
     if (rowActive && (rowActive[y - 1] | rowActive[y] | rowActive[y + 1]) === 0) {
@@ -72,6 +73,12 @@ function smoothFieldAndThresholdBinomial3x3(raw, rowActive, pw, ph, iso) {
         raw[rDn + x - 1] + (raw[rDn + x] << 1) + raw[rDn + x + 1];
       if (sum16 === 0) continue;
       const p = row + x;
+      if (exteriorBgMask && exteriorBgMask[p]) {
+        // Never allow 3x3 binomial smoothing across concave U-bends to flip a confirmed exterior paper pixel into foreground!
+        const val = sum16 * 0.0625;
+        field[p] = val < maxExtVal ? val : maxExtVal;
+        continue;
+      }
       field[p] = sum16 * 0.0625;
       if (sum16 >= iso16) {
         binMask[p] = 1;
@@ -501,7 +508,9 @@ export function segmentStickerBackground(
       const dg = g - bgG;
       const db = b - bgB;
       const dSq = dr * dr + dg * dg + db * db;
-      if (dSq > maxBgDistSq || (dSq > 30.25 && localSobelGradientMag(rgba, sw, sh, ix, iy) >= 16)) {
+      if (dSq > maxBgDistSq) {
+        paperCand[dstRow + ix] = 0;
+      } else if (dSq > 30.25 && localSobelGradientMag(rgba, sw, sh, ix, iy) >= 16) {
         paperCand[dstRow + ix] = 0;
       }
     }
@@ -559,6 +568,130 @@ export function segmentStickerBackground(
     if (!isExteriorBg[n2] && paperCand[n2]) { isExteriorBg[n2] = 1; queue[tail++] = n2; }
     const n3 = p + pw;
     if (!isExteriorBg[n3] && paperCand[n3]) { isExteriorBg[n3] = 1; queue[tail++] = n3; }
+  }
+
+  // Surgical Narrow White-Paper Slot Opener (strictly 4-connected so 1-px diagonal black strokes are NEVER crossed!):
+  // Opens small trapped exterior white-paper bays (e.g. Car lightning slot under rear wheel & Panda bamboo leaf armpits)
+  // that were pinched at a 1-px Sobel halo mouth, WITHOUT ever entering printed-dieline moats or interior white character fur.
+  const openedBay = new Uint8Array(totalPadded);
+  {
+    const maxBayAreaPx = Math.max(750, Math.min(1600, Math.round(sw * sh * 0.0009)));
+    const bayCand = new Uint8Array(totalPadded);
+    for (let iy = 0; iy < sh; iy++) {
+      const srcRow = iy * sw;
+      const dstRow = (iy + effPad) * pw + effPad;
+      for (let ix = 0; ix < sw; ix++) {
+        const p = dstRow + ix;
+        if (isExteriorBg[p]) continue;
+        const idx = (srcRow + ix) * 4;
+        if (rgba[idx + 3] < 64) continue;
+        const r = rgba[idx], g = rgba[idx + 1], b = rgba[idx + 2];
+        if (r < effWhiteThreshold || g < effWhiteThreshold || b < effWhiteThreshold) continue;
+        const mx = r > g ? (r > b ? r : b) : g > b ? g : b;
+        const mn = r < g ? (r < b ? r : b) : g < b ? g : b;
+        if (mx - mn > 10) continue;
+        const dr = r - bgR, dg = g - bgG, db = b - bgB;
+        if (dr * dr + dg * dg + db * db <= maxBgDistSq) {
+          bayCand[p] = 1;
+        }
+      }
+    }
+
+    const bayVisited = new Uint8Array(totalPadded);
+    const compPixels = [];
+    const nOff4 = [-1, 1, -pw, pw];
+    const nDx4 = [-1, 1, 0, 0];
+    const nDy4 = [0, 0, -1, 1];
+
+    for (let iy = 1; iy < sh - 1; iy++) {
+      const dstRow = (iy + effPad) * pw + effPad;
+      for (let ix = 1; ix < sw - 1; ix++) {
+        const seedP = dstRow + ix;
+        if (!bayCand[seedP] || bayVisited[seedP]) continue;
+        // Must start from a pixel directly 4-adjacent to confirmed exterior background (1-px pinched slot mouth!)
+        if (
+          !isExteriorBg[seedP - 1] &&
+          !isExteriorBg[seedP + 1] &&
+          !isExteriorBg[seedP - pw] &&
+          !isExteriorBg[seedP + pw]
+        ) {
+          continue;
+        }
+
+        compPixels.length = 0;
+        bayVisited[seedP] = 1;
+        compPixels.push(seedP);
+        let bHead = 0;
+        let overflowed = false;
+        let extMouthContacts = 0;
+        let inkRimSamples = 0;
+        let solidInkBehindCount = 0;
+
+        while (bHead < compPixels.length) {
+          const p = compPixels[bHead++];
+          const py = (p / pw) | 0;
+          const px = p - py * pw;
+          let pTouchesExt = false;
+          for (let dir = 0; dir < 4; dir++) {
+            const q = p + nOff4[dir];
+            if (isExteriorBg[q]) {
+              pTouchesExt = true;
+            } else if (bayCand[q]) {
+              if (!bayVisited[q]) {
+                bayVisited[q] = 1;
+                compPixels.push(q);
+                if (compPixels.length > maxBayAreaPx) {
+                  overflowed = true;
+                }
+              }
+            } else if (!overflowed) {
+              // Non-white 4-neighbor boundary: verify thick dark/chromatic sticker ink 2 AND 4 px behind it!
+              const dx = nDx4[dir];
+              const dy = nDy4[dir];
+              const sx2 = px + dx * 2 - effPad;
+              const sy2 = py + dy * 2 - effPad;
+              const sx4 = px + dx * 4 - effPad;
+              const sy4 = py + dy * 4 - effPad;
+              if (sx4 >= 0 && sx4 < sw && sy4 >= 0 && sy4 < sh && sx2 >= 0 && sx2 < sw && sy2 >= 0 && sy2 < sh) {
+                const gp2 = (sy2 + effPad) * pw + (sx2 + effPad);
+                const gp4 = (sy4 + effPad) * pw + (sx4 + effPad);
+                if (!isExteriorBg[gp2] && !isExteriorBg[gp4]) {
+                  inkRimSamples++;
+                  const si2 = (sy2 * sw + sx2) * 4;
+                  const si4 = (sy4 * sw + sx4) * 4;
+                  const mx2 = Math.max(rgba[si2], rgba[si2 + 1], rgba[si2 + 2]);
+                  const mn2 = Math.min(rgba[si2], rgba[si2 + 1], rgba[si2 + 2]);
+                  const mx4 = Math.max(rgba[si4], rgba[si4 + 1], rgba[si4 + 2]);
+                  const mn4 = Math.min(rgba[si4], rgba[si4 + 1], rgba[si4 + 2]);
+                  if ((mx2 < 185 || mx2 - mn2 >= 28) && (mx4 < 205 || mx4 - mn4 >= 28)) {
+                    solidInkBehindCount++;
+                  }
+                }
+              }
+            }
+          }
+          if (pTouchesExt) extMouthContacts++;
+        }
+
+        // Reject wide outer perimeter strips (mouth > 6 px); true narrow slots have a narrow pinched mouth (1..6 px)!
+        const solidRatio = inkRimSamples > 0 ? solidInkBehindCount / inkRimSamples : 0;
+        if (
+          !overflowed &&
+          compPixels.length >= 6 &&
+          compPixels.length <= maxBayAreaPx &&
+          extMouthContacts >= 1 &&
+          extMouthContacts <= Math.max(6, Math.round(Math.sqrt(compPixels.length) * 0.45)) &&
+          inkRimSamples >= 8 &&
+          solidRatio >= 0.72
+        ) {
+          for (let k = 0; k < compPixels.length; k++) {
+            const bp = compPixels[k];
+            isExteriorBg[bp] = 1;
+            openedBay[bp] = 1;
+          }
+        }
+      }
+    }
   }
 
   // Two-pass local-contrast sub-pixel coverage field:
@@ -630,7 +763,7 @@ export function segmentStickerBackground(
     if (nonZero) rowActive[dstY] = 1;
   }
 
-  const { field, binMask } = smoothFieldAndThresholdBinomial3x3(raw, rowActive, pw, ph, iso);
+  const { field, binMask } = smoothFieldAndThresholdBinomial3x3(raw, rowActive, pw, ph, iso, openedBay);
 
   return {
     field,

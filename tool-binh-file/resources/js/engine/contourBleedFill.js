@@ -9,7 +9,13 @@
  */
 
 import { PDFDocument, cmyk, pushGraphicsState, popGraphicsState, moveTo, lineTo, appendBezierCurve, closePath, stroke, setStrokingColor, setLineWidth } from 'pdf-lib';
-import { clipper2GenerateBleedFromCutMm, flattenContourToPointsMm } from './clipper2GeometryEngine.js';
+import {
+  clipper2BooleanContoursMm,
+  clipper2ContoursOverlapMm,
+  clipper2GenerateBleedFromCutMm,
+  clipper2OffsetContourMm,
+  flattenContourToPointsMm,
+} from './clipper2GeometryEngine.js';
 import { exactDisjointPolygonDistanceMm, tessellateAndVerifyContourMm } from './productionBleedSafetyH22.js';
 
 const SPLIT_MM_TO_PT = 72 / 25.4;
@@ -2620,22 +2626,44 @@ function paintStickerBleedZone(
                 return sampleStickerDominantArtColor(sourceCanvas, cutPolyMm, totalWmm, totalHmm, fallbackHex);
               }
 
-              /** Resolve a manual override before sampling the sticker's bleed color. */
-              function resolvePerStickerHex(rawCanvas, cutPolyMm, idx, sizeMm, perStickerColors, fallbackHex) {
+              /** Resolve a manual override before sampling the sticker's bleed color (with cluster-level color harmonization for identical Master Dies). */
+              export function resolvePerStickerHex(rawCanvas, cutPolyMm, idx, sizeMm, perStickerColors, fallbackHex, allContoursMm = null) {
                 const cIdx = cutPolyMm?.compIdx !== undefined ? cutPolyMm.compIdx : idx;
                 const override = perStickerColors?.[cIdx] || perStickerColors?.[idx];
                 if (typeof override === 'string' && override.startsWith('#') && override.length >= 4) {
                   return override;
                 }
-                return sampleStickerBleedColor(rawCanvas, cutPolyMm, sizeMm.w, sizeMm.h, fallbackHex || '#ffffff');
+                const ownHex = sampleStickerBleedColor(rawCanvas, cutPolyMm, sizeMm.w, sizeMm.h, fallbackHex || '#ffffff');
+                const clusterId = cutPolyMm?.canonicalShape?.masterClusterId;
+                if (clusterId && Array.isArray(allContoursMm) && allContoursMm.length > 1) {
+                  const [r0, g0, b0] = parseHexToRgbTuple(ownHex, [255, 255, 255]);
+                  const peers = [];
+                  for (let j = 0; j < allContoursMm.length; j++) {
+                    const peer = allContoursMm[j];
+                    if (!peer || peer.canonicalShape?.masterClusterId !== clusterId) continue;
+                    const pHex = sampleStickerBleedColor(rawCanvas, peer, sizeMm.w, sizeMm.h, fallbackHex || '#ffffff');
+                    const [pr, pg, pb] = parseHexToRgbTuple(pHex, [255, 255, 255]);
+                    if (Math.max(Math.abs(pr - r0), Math.abs(pg - g0), Math.abs(pb - b0)) <= 18) {
+                      peers.push([pr, pg, pb]);
+                    }
+                  }
+                  if (peers.length >= 2) {
+                    const med = (ch) => {
+                      const arr = peers.map((t) => t[ch]).sort((a, b) => a - b);
+                      return arr[Math.floor(arr.length / 2)];
+                    };
+                    return rgbToHexStr(med(0), med(1), med(2));
+                  }
+                }
+                return ownHex;
               }
 
               /**
                * Build a 0mm-guided `per_sticker` vector-themed composite patch:
-               *  - Fills 100% of exterior bleed, `+offsetMm` margin, and star/heart bridge pockets with crisp solid `bgHex`
-               *    (clipped cleanly at the Voronoi midline against neighboring stickers on shared sheets!).
+               *  - Fills 100% of exterior bleed, `+offsetMm` margin, and star/heart bridge pockets with crisp anti-aliased vector `bgHex`
+               *    (clipped cleanly at the Voronoi midline against neighboring stickers on shared sheets, with ZERO 1-bit `ctx.clip()` staircasing!).
                *  - Preserves 100% of interior white artwork (Astronaut helmet, Panda face, Cat paws & `GOOD` text) inside 0mm `artMask`.
-               *  - Un-mattes white paper on the 1-2px 0mm outer edge directly onto `bgHex` so zero white JPEG fringe exists!
+               *  - Adaptively un-mattes exterior-connected neutral white halo (1-4px measured halo band) directly onto `bgHex`.
                */
               function buildStickerThemedBackingPatch(
                 rawCanvas,
@@ -2644,7 +2672,7 @@ function paintStickerBleedZone(
                 clipPolyMm,
                 sizeMm,
                 bgHex,
-                { allContoursMm = null, stickerIndex = -1, bleedDepthMm = 1.75 } = {}
+                { allContoursMm = null, stickerIndex = -1, bleedDepthMm = 1.75, artworkOnly = false } = {}
               ) {
                 if (!rawCanvas || !Array.isArray(cutPolyMm) || cutPolyMm.length < 3 || typeof document === 'undefined') return null;
                 const trueZero = resolveTrueZeroLoopsMm(cutPolyMm, allContoursMm, stickerIndex);
@@ -2777,7 +2805,67 @@ function paintStickerBleedZone(
                   }
                 }
 
-                const curSeed = new Uint8Array(total);
+                // Adaptive Exterior-Connected Neutral Halo Detection (1..4 px measured width based on pxPerMm):
+                // Only enters neutral bright anti-aliased edge pixels (or semi-transparent RGBA fringe) connected to !artMask
+                // that sit directly in front of darker/chromatic ink, leaving enclosed interior white 100% untouched.
+                const maxHaloPx = Math.max(2, Math.min(4, Math.round(0.32 * pxPerMm)));
+                const strongInk = new Uint8Array(total);
+                for (let y = offY; y < offY + ih; y++) {
+                  const row = y * bw;
+                  for (let x = offX; x < offX + iw; x++) {
+                    const p = row + x;
+                    if (!artMask[p]) continue;
+                    const i4 = p * 4;
+                    if (hasAlphaPixels && srcData[i4 + 3] < 175) continue;
+                    const sr = srcData[i4], sg = srcData[i4 + 1], sb = srcData[i4 + 2];
+                    const sLum = 0.299 * sr + 0.587 * sg + 0.114 * sb;
+                    const sSat = Math.max(sr, sg, sb) - Math.min(sr, sg, sb);
+                    if (sLum < 132 || sSat >= 34) strongInk[p] = 1;
+                  }
+                }
+
+                const hasStrongInkWithin = (cx, cy, rad) => {
+                  const xMin = Math.max(offX, cx - rad);
+                  const xMax = Math.min(offX + iw - 1, cx + rad);
+                  const yMin = Math.max(offY, cy - rad);
+                  const yMax = Math.min(offY + ih - 1, cy + rad);
+                  for (let ny = yMin; ny <= yMax; ny++) {
+                    const nRow = ny * bw;
+                    for (let nx = xMin; nx <= xMax; nx++) {
+                      if (strongInk[nRow + nx]) return true;
+                    }
+                  }
+                  return false;
+                };
+
+                const canEnterHalo = (p, x, y, step) => {
+                  const i4 = p * 4;
+                  if (hasAlphaPixels) {
+                    if (srcData[i4 + 3] < 246) return true;
+                    if (step <= 2) {
+                      const sr = srcData[i4], sg = srcData[i4 + 1], sb = srcData[i4 + 2];
+                      const sSat = Math.max(sr, sg, sb) - Math.min(sr, sg, sb);
+                      if (sr >= 232 && sg >= 232 && sb >= 232 && sSat <= 24 && hasStrongInkWithin(x, y, maxHaloPx)) {
+                        return true;
+                      }
+                    }
+                    return false;
+                  }
+                  const sr = srcData[i4], sg = srcData[i4 + 1], sb = srcData[i4 + 2];
+                  const sLum = 0.299 * sr + 0.587 * sg + 0.114 * sb;
+                  const sSat = Math.max(sr, sg, sb) - Math.min(sr, sg, sb);
+                  if (sLum >= 138 && sSat <= 34) {
+                    if (step === 1) return true;
+                    if (step <= maxHaloPx && hasStrongInkWithin(x, y, maxHaloPx)) return true;
+                  }
+                  return false;
+                };
+
+                const haloDist = new Uint8Array(total);
+                const haloQueue = new Int32Array(total);
+                let hHead = 0;
+                let hTail = 0;
+
                 for (let y = offY; y < offY + ih; y++) {
                   const row = y * bw;
                   const atTop = y === offY && iy0 === 0;
@@ -2785,15 +2873,122 @@ function paintStickerBleedZone(
                   for (let x = offX; x < offX + iw; x++) {
                     const p = row + x;
                     if (!artMask[p]) continue;
-                    if (hasAlphaPixels && srcData[p * 4 + 3] < 235) continue;
                     const atLeft = x === offX && ix0 === 0;
                     const atRight = x === offX + iw - 1 && ix1 === w - 1;
                     const okL = atLeft || (x > 0 && artMask[p - 1]);
                     const okR = atRight || (x + 1 < bw && artMask[p + 1]);
                     const okU = atTop || (y > 0 && artMask[p - bw]);
                     const okD = atBot || (y + 1 < bh && artMask[p + bw]);
-                    if (okL && okR && okU && okD) curSeed[p] = 1;
+                    if (!(okL && okR && okU && okD) && canEnterHalo(p, x, y, 1)) {
+                      haloDist[p] = 1;
+                      haloQueue[hTail++] = p;
+                    }
                   }
+                }
+
+                while (hHead < hTail) {
+                  const p = haloQueue[hHead++];
+                  const step = haloDist[p];
+                  if (step >= maxHaloPx) continue;
+                  const x = p % bw;
+                  const y = (p - x) / bw;
+                  for (let dy = -1; dy <= 1; dy++) {
+                    const ny = y + dy;
+                    if (ny < offY || ny >= offY + ih) continue;
+                    const nRow = ny * bw;
+                    for (let dx = -1; dx <= 1; dx++) {
+                      if (dx === 0 && dy === 0) continue;
+                      const nx = x + dx;
+                      if (nx < offX || nx >= offX + iw) continue;
+                      const np = nRow + nx;
+                      if (!artMask[np] || haloDist[np] !== 0) continue;
+                      if (canEnterHalo(np, nx, ny, step + 1)) {
+                        haloDist[np] = step + 1;
+                        haloQueue[hTail++] = np;
+                      }
+                    }
+                  }
+                }
+
+                const curSeed = new Uint8Array(total);
+                for (let p = 0; p < total; p++) {
+                  if (artMask[p] && haloDist[p] === 0) curSeed[p] = 1;
+                }
+
+                // Rasterize outer bleed polygon (bPoly / clipPolyMm) with anti-aliased Canvas2D vector fill
+                // so the outer bleed edge has smooth 256-level sub-pixel anti-aliasing instead of 1-bit ctx.clip()!
+                const patchCanvas = document.createElement('canvas');
+                patchCanvas.width = bw;
+                patchCanvas.height = bh;
+                const pCtx = patchCanvas.getContext('2d', { willReadFrequently: true });
+                if (!pCtx || typeof pCtx.createImageData !== 'function' || typeof pCtx.putImageData !== 'function') {
+                  return null;
+                }
+
+                const outerBleedPoly = clipPolyMm && !clipPolyMm.invalid && clipPolyMm.length >= 3 ? clipPolyMm : cutPolyMm;
+                let bPolyAlpha = null;
+                if (
+                  typeof pCtx.getImageData === 'function' &&
+                  typeof pCtx.beginPath === 'function' &&
+                  typeof pCtx.fill === 'function'
+                ) {
+                  if (typeof pCtx.clearRect === 'function') pCtx.clearRect(0, 0, bw, bh);
+                  pCtx.beginPath();
+                  let tracedLocal = false;
+                  if (Array.isArray(outerBleedPoly.beziersMm) && outerBleedPoly.beziersMm.length >= 2 && typeof pCtx.bezierCurveTo === 'function') {
+                    for (const cmd of outerBleedPoly.beziersMm) {
+                      if (cmd.type === 'M' && cmd.to) {
+                        pCtx.moveTo(cmd.to[0] * pxPerMmX - bx0, cmd.to[1] * pxPerMmY - by0);
+                        tracedLocal = true;
+                      } else if (cmd.type === 'L' && cmd.to) {
+                        pCtx.lineTo(cmd.to[0] * pxPerMmX - bx0, cmd.to[1] * pxPerMmY - by0);
+                        tracedLocal = true;
+                      } else if (cmd.type === 'C' && cmd.c1 && cmd.c2 && cmd.to) {
+                        pCtx.bezierCurveTo(
+                          cmd.c1[0] * pxPerMmX - bx0,
+                          cmd.c1[1] * pxPerMmY - by0,
+                          cmd.c2[0] * pxPerMmX - bx0,
+                          cmd.c2[1] * pxPerMmY - by0,
+                          cmd.to[0] * pxPerMmX - bx0,
+                          cmd.to[1] * pxPerMmY - by0
+                        );
+                        tracedLocal = true;
+                      }
+                    }
+                  } else if (outerBleedPoly.length >= 3) {
+                    for (let k = 0; k < outerBleedPoly.length; k++) {
+                      const lx = outerBleedPoly[k][0] * pxPerMmX - bx0;
+                      const ly = outerBleedPoly[k][1] * pxPerMmY - by0;
+                      if (k === 0) pCtx.moveTo(lx, ly);
+                      else pCtx.lineTo(lx, ly);
+                    }
+                    tracedLocal = true;
+                  }
+                  if (tracedLocal) {
+                    if (typeof pCtx.closePath === 'function') pCtx.closePath();
+                    pCtx.fillStyle = bgHex || '#ffffff';
+                    pCtx.fill();
+                  }
+                  const aaData = pCtx.getImageData(0, 0, bw, bh).data;
+                  let anyCoverage = false;
+                  for (let p = 0; p < total; p += Math.max(1, Math.floor(total / 512))) {
+                    if (aaData[p * 4 + 3] > 0) {
+                      anyCoverage = true;
+                      break;
+                    }
+                  }
+                  if (anyCoverage) {
+                    bPolyAlpha = new Uint8Array(total);
+                    for (let p = 0; p < total; p++) {
+                      bPolyAlpha[p] = aaData[p * 4 + 3];
+                    }
+                  }
+                }
+                if (!bPolyAlpha) {
+                  const bLocal = flattenPolyToLocalPx(outerBleedPoly, bx0, by0, pxPerMmX, pxPerMmY);
+                  const bFallback = rasterizeMultiRingsMaskLocal([bLocal], [], bw, bh);
+                  bPolyAlpha = new Uint8Array(total);
+                  for (let p = 0; p < total; p++) bPolyAlpha[p] = bFallback[p] ? 255 : 0;
                 }
 
                 const selfDistSq = computeUnsignedDistSqToMask(artMask, bw, bh);
@@ -2804,38 +2999,77 @@ function paintStickerBleedZone(
                 const outRgba = new Uint8ClampedArray(total * 4);
                 for (let p = 0; p < total; p++) {
                   const i4 = p * 4;
+                  const covA = bPolyAlpha[p];
+                  if (covA === 0) {
+                    outRgba[i4 + 3] = 0;
+                    continue;
+                  }
                   if (curSeed[p]) {
                     outRgba[i4] = srcData[i4];
                     outRgba[i4 + 1] = srcData[i4 + 1];
                     outRgba[i4 + 2] = srcData[i4 + 2];
-                    outRgba[i4 + 3] = 255;
+                    outRgba[i4 + 3] = covA;
                   } else if (artMask[p]) {
-                    if (hasAlphaPixels) {
+                    if (hasAlphaPixels && srcData[i4 + 3] < 246) {
                       const sa = srcData[i4 + 3] / 255;
                       const tr = transData ? transData[i4] : srcData[i4];
                       const tg = transData ? transData[i4 + 1] : srcData[i4 + 1];
                       const tb = transData ? transData[i4 + 2] : srcData[i4 + 2];
-                      outRgba[i4] = Math.round(tr * sa + bgR * (1 - sa));
-                      outRgba[i4 + 1] = Math.round(tg * sa + bgG * (1 - sa));
-                      outRgba[i4 + 2] = Math.round(tb * sa + bgB * (1 - sa));
-                      outRgba[i4 + 3] = 255;
+                      if (artworkOnly) {
+                        outRgba[i4] = Math.round(tr * sa + bgR * (1 - sa));
+                        outRgba[i4 + 1] = Math.round(tg * sa + bgG * (1 - sa));
+                        outRgba[i4 + 2] = Math.round(tb * sa + bgB * (1 - sa));
+                        outRgba[i4 + 3] = Math.min(covA, Math.max(srcData[i4 + 3], haloDist[p] >= 2 ? 255 : Math.round(sa * 255)));
+                      } else {
+                        outRgba[i4] = Math.round(tr * sa + bgR * (1 - sa));
+                        outRgba[i4 + 1] = Math.round(tg * sa + bgG * (1 - sa));
+                        outRgba[i4 + 2] = Math.round(tb * sa + bgB * (1 - sa));
+                        outRgba[i4 + 3] = covA;
+                      }
                     } else {
                       const sr = srcData[i4], sg = srcData[i4 + 1], sb = srcData[i4 + 2];
                       const sLum = 0.299 * sr + 0.587 * sg + 0.114 * sb;
                       const sSat = Math.max(sr, sg, sb) - Math.min(sr, sg, sb);
-                      if (sLum > 140 && sSat <= 32) {
-                        const alphaInk = Math.max(0, Math.min(1, (248 - sLum) / 110));
-                        outRgba[i4] = Math.round(sr * alphaInk + bgR * (1 - alphaInk));
-                        outRgba[i4 + 1] = Math.round(sg * alphaInk + bgG * (1 - alphaInk));
-                        outRgba[i4 + 2] = Math.round(sb * alphaInk + bgB * (1 - alphaInk));
+                      if (sLum >= 138 && sSat <= 34) {
+                        // Exact white-matte removal (Photoshop Remove White Matte model) onto bgHex:
+                        const minCh = Math.min(sr, sg, sb);
+                        const maxCh = Math.max(sr, sg, sb);
+                        const paperLvl = Math.max(244, maxCh);
+                        const alphaInk = Math.max(0, Math.min(1, (244 - minCh) / 224));
+                        if (alphaInk <= 0.01) {
+                          outRgba[i4] = bgR;
+                          outRgba[i4 + 1] = bgG;
+                          outRgba[i4 + 2] = bgB;
+                          outRgba[i4 + 3] = artworkOnly ? 0 : covA;
+                        } else {
+                          const invA = 1 - alphaInk;
+                          const ir = Math.max(0, Math.min(255, (sr - paperLvl * invA) / alphaInk));
+                          const ig = Math.max(0, Math.min(255, (sg - paperLvl * invA) / alphaInk));
+                          const ib = Math.max(0, Math.min(255, (sb - paperLvl * invA) / alphaInk));
+                          outRgba[i4] = Math.round(ir * alphaInk + bgR * invA);
+                          outRgba[i4 + 1] = Math.round(ig * alphaInk + bgG * invA);
+                          outRgba[i4 + 2] = Math.round(ib * alphaInk + bgB * invA);
+                          outRgba[i4 + 3] = covA;
+                        }
                       } else {
                         outRgba[i4] = sr;
                         outRgba[i4 + 1] = sg;
                         outRgba[i4 + 2] = sb;
+                        outRgba[i4 + 3] = covA;
                       }
-                      outRgba[i4 + 3] = 255;
                     }
                   } else {
+                    if (artworkOnly) {
+                      if (holeOnlyMask && holeOnlyMask[p] && selfDistSq[p] <= maxHoleBleedSq) {
+                        outRgba[i4] = bgR;
+                        outRgba[i4 + 1] = bgG;
+                        outRgba[i4 + 2] = bgB;
+                        outRgba[i4 + 3] = covA;
+                      } else {
+                        outRgba[i4 + 3] = 0;
+                      }
+                      continue;
+                    }
                     if (holeOnlyMask && holeOnlyMask[p] && selfDistSq[p] > maxHoleBleedSq) {
                       outRgba[i4 + 3] = 0;
                       continue;
@@ -2847,17 +3081,10 @@ function paintStickerBleedZone(
                     outRgba[i4] = bgR;
                     outRgba[i4 + 1] = bgG;
                     outRgba[i4 + 2] = bgB;
-                    outRgba[i4 + 3] = 255;
+                    outRgba[i4 + 3] = covA;
                   }
                 }
 
-                const patchCanvas = document.createElement('canvas');
-                patchCanvas.width = bw;
-                patchCanvas.height = bh;
-                const pCtx = patchCanvas.getContext('2d');
-                if (!pCtx || typeof pCtx.createImageData !== 'function' || typeof pCtx.putImageData !== 'function') {
-                  return null;
-                }
                 const pImg = pCtx.createImageData(bw, bh);
                 pImg.data.set(outRgba);
                 pCtx.putImageData(pImg, 0, 0);
@@ -3048,33 +3275,20 @@ function paintStickerBleedZone(
                 { perStickerColors, solidColorHex, allContoursMm = null, safetyStrokePx = 0, x0 = 0, y0 = 0, w0 = 0, h0 = 0 }
               ) {
                 if (!cutPoly || cutPoly.invalid || cutPoly.length < 3) return;
-                const colHex = resolvePerStickerHex(rawCanvas, cutPoly, idx, sizeMm, perStickerColors, solidColorHex);
+                const colHex = resolvePerStickerHex(rawCanvas, cutPoly, idx, sizeMm, perStickerColors, solidColorHex, allContoursMm);
                 const themedPatch = buildStickerThemedBackingPatch(rawCanvas, transparentCanvas, cutPoly, bPoly, sizeMm, colHex, {
                   allContoursMm,
                   stickerIndex: allContoursMm ? idx : -1,
                 });
                 if (themedPatch) {
-                  ctx.save();
-                  if (traceContourPathOnCtx(ctx, bPoly, padMm, scaleX, scaleY)) {
-                    if (!Array.isArray(allContoursMm) || allContoursMm.length <= 1) {
-                      ctx.fillStyle = colHex;
-                      ctx.fill();
-                      if (safetyStrokePx > 0) {
-                        ctx.strokeStyle = colHex;
-                        ctx.lineWidth = safetyStrokePx;
-                        ctx.stroke();
-                      }
-                    }
-                    ctx.clip();
-                    ctx.drawImage(
-                      themedPatch.canvas,
-                      (padMm + themedPatch.xMm) * scaleX,
-                      (padMm + themedPatch.yMm) * scaleY,
-                      themedPatch.wMm * scaleX,
-                      themedPatch.hMm * scaleY
-                    );
-                  }
-                  ctx.restore();
+                  // Draw directly WITHOUT 1-bit ctx.clip() so the anti-aliased Cubic Bézier vector outer boundary of bPoly stays silky smooth!
+                  ctx.drawImage(
+                    themedPatch.canvas,
+                    (padMm + themedPatch.xMm) * scaleX,
+                    (padMm + themedPatch.yMm) * scaleY,
+                    themedPatch.wMm * scaleX,
+                    themedPatch.hMm * scaleY
+                  );
                   return;
                 }
 
@@ -3314,6 +3528,14 @@ function paintStickerBleedZone(
                 if (poly.winding !== undefined) shifted.winding = poly.winding;
                 if (poly.sourceMeta !== undefined) shifted.sourceMeta = poly.sourceMeta;
                 if (poly.mergedFrom !== undefined) shifted.mergedFrom = poly.mergedFrom;
+                if (poly.splitByNegativeOffset !== undefined) shifted.splitByNegativeOffset = poly.splitByNegativeOffset;
+                if (poly.canonicalShape && typeof poly.canonicalShape === 'object') {
+                  shifted.canonicalShape = {
+                    ...poly.canonicalShape,
+                    cxMm: Number.isFinite(poly.canonicalShape.cxMm) ? poly.canonicalShape.cxMm + dxMm : poly.canonicalShape.cxMm,
+                    cyMm: Number.isFinite(poly.canonicalShape.cyMm) ? poly.canonicalShape.cyMm + dyMm : poly.canonicalShape.cyMm,
+                  };
+                }
                 return shifted;
               }
 
@@ -3443,11 +3665,18 @@ function paintStickerBleedZone(
                 if (contoursMm.alphaEngineDiagnostics !== undefined) {
                   shiftedContours.alphaEngineDiagnostics = contoursMm.alphaEngineDiagnostics;
                 }
+                if (Array.isArray(contoursMm.draftInspectionMarkers)) {
+                  shiftedContours.draftInspectionMarkers = contoursMm.draftInspectionMarkers.map((mk) => ({
+                    ...mk,
+                    pointMm: Array.isArray(mk.pointMm) ? [mk.pointMm[0] + padMm, mk.pointMm[1] + padMm] : mk.pointMm,
+                  }));
+                }
 
                 return {
                   canvas: out,
                   sizeMm: { w: newWmm, h: newHmm },
                   contoursMm: shiftedContours,
+                  padMm,
                 };
               }
 
@@ -3893,9 +4122,13 @@ function paintStickerBleedZone(
                     bleedOffsetMm,
                   }
                 );
-                // Mask out any residual pixels outside all BLEED (or CUT when bleed is off) contours so background is 100% pure alpha=0!
+                // For `per_sticker` vector-AA bleed mode, `padded.canvas` ALREADY has pure alpha=0 outside all bPoly
+                // contours with smooth 256-level anti-aliased vector edges — skip 1-bit `ctx.clip()` so zero staircasing is introduced!
                 const src = padded.canvas;
                 if (!src || typeof document === 'undefined') return src;
+                if (effectiveFill && mode === 'per_sticker') {
+                  return src;
+                }
                 const out = document.createElement('canvas');
                 out.width = src.width;
                 out.height = src.height;
@@ -3929,4 +4162,170 @@ function paintStickerBleedZone(
                   ctx.restore();
                 }
                 return out;
+              }
+
+              /**
+               * Build a transparent `0 mm` artwork-only sheet canvas + pure Vector Cubic Bézier Bleed polygons (`vectorBleedItems`)
+               * so PDF exports (`exportStandalonePrintPdf`, `exportCombinedPrintAndCutPdf`) keep the `+2 mm` flat bleed layer
+               * as 100% infinite-resolution Vector Paths underneath crisp decontaminated raster artwork!
+               */
+              export function buildArtworkOnlySheetCanvasAndVectorBleeds(
+                rawCanvas,
+                transparentCanvas,
+                sourceSizeMm,
+                sourceContoursMm,
+                {
+                  padMm = 0,
+                  paddedSizeMm = null,
+                  shiftedContoursMm = null,
+                  mode = 'per_sticker',
+                  solidColorHex = '#ffffff',
+                  perStickerColors = null,
+                  bleedOffsetMm = 2.0,
+                } = {}
+              ) {
+                if (!rawCanvas || !Array.isArray(sourceContoursMm) || sourceContoursMm.length === 0) {
+                  return { artworkOnlyCanvas: null, vectorBleedItems: [] };
+                }
+                const sContours = Array.isArray(shiftedContoursMm) && shiftedContoursMm.length === sourceContoursMm.length
+                  ? shiftedContoursMm
+                  : sourceContoursMm.map((c) => shiftSingleContourMm(c, padMm, padMm));
+                const srcBleeds = Array.isArray(sourceContoursMm.bleedContoursMm) ? sourceContoursMm.bleedContoursMm : [];
+                const sBleeds = Array.isArray(sContours.bleedContoursMm) && sContours.bleedContoursMm.length > 0
+                  ? sContours.bleedContoursMm
+                  : srcBleeds.map((b) => shiftSingleContourMm(b, padMm, padMm));
+
+                const targetSizeMm = paddedSizeMm || {
+                  w: sourceSizeMm.w + padMm * 2,
+                  h: sourceSizeMm.h + padMm * 2,
+                };
+                const scaleX = rawCanvas.width / Math.max(0.1, sourceSizeMm.w);
+                const scaleY = rawCanvas.height / Math.max(0.1, sourceSizeMm.h);
+
+                const vectorBleedItems = [];
+                const inwardBleedMm = Math.max(0, Number(bleedOffsetMm) || 0);
+
+                for (let i = 0; i < sourceContoursMm.length; i++) {
+                  const cutPoly = sourceContoursMm[i];
+                  const sCut = sContours[i];
+                  const sBleed = sBleeds[i] && !sBleeds[i].invalid ? sBleeds[i] : sCut;
+                  if (!sBleed || sBleed.length < 3) continue;
+
+                  const colHex =
+                    mode === 'solid'
+                      ? solidColorHex || '#ffffff'
+                      : resolvePerStickerHex(rawCanvas, cutPoly, i, sourceSizeMm, perStickerColors, solidColorHex, sourceContoursMm);
+
+                  // Subtract any overlapping neighbor's CUT polygon on unspread sheets so vector bleed never intrudes under neighbor edges
+                  const overlappingNeighborCuts = [];
+                  for (let j = 0; j < sContours.length; j++) {
+                    if (j === i) continue;
+                    const nbCut = sContours[j];
+                    if (!Array.isArray(nbCut) || nbCut.length < 3) continue;
+                    if (clipper2ContoursOverlapMm(sBleed, nbCut, { minAreaMm2: 0.005 }).overlaps) {
+                      overlappingNeighborCuts.push(nbCut);
+                    }
+                  }
+                  const polygonsMm =
+                    overlappingNeighborCuts.length > 0
+                      ? clipper2BooleanContoursMm([sBleed], overlappingNeighborCuts, 'difference')
+                      : [sBleed];
+
+                  const punchHolesMm = [];
+                  if (Array.isArray(sCut?.holesMm) && sCut.holesMm.length > 0) {
+                    if (inwardBleedMm <= 0.01) {
+                      for (const hPoly of sCut.holesMm) {
+                        if (hPoly && hPoly.length >= 3) punchHolesMm.push(hPoly);
+                      }
+                    } else {
+                      for (const hPoly of sCut.holesMm) {
+                        if (!hPoly || hPoly.length < 3) continue;
+                        const eroded = clipper2OffsetContourMm(hPoly, -inwardBleedMm, { offsetHoles: false });
+                        if (eroded && eroded.length >= 3) {
+                          punchHolesMm.push(eroded);
+                          if (Array.isArray(eroded.islands)) {
+                            for (const isl of eroded.islands) {
+                              if (isl && isl.length >= 3) punchHolesMm.push(isl);
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+
+                  vectorBleedItems.push({
+                    stickerIndex: i,
+                    colorHex: colHex,
+                    polygonsMm: polygonsMm.filter((p) => Array.isArray(p) && p.length >= 3),
+                    punchHolesMm,
+                  });
+                }
+
+                let artworkOnlyCanvas = null;
+                if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+                  const candidate = document.createElement('canvas');
+                  candidate.width = Math.max(16, Math.round(targetSizeMm.w * scaleX));
+                  candidate.height = Math.max(16, Math.round(targetSizeMm.h * scaleY));
+                  const aCtx = candidate.getContext('2d');
+                  if (aCtx && typeof aCtx.clearRect === 'function' && typeof aCtx.drawImage === 'function') {
+                    aCtx.clearRect(0, 0, candidate.width, candidate.height);
+                    let drewAny = false;
+                    for (let i = 0; i < sourceContoursMm.length; i++) {
+                      const cutPoly = sourceContoursMm[i];
+                      if (!cutPoly || cutPoly.invalid || cutPoly.length < 3) continue;
+                      const bPoly = srcBleeds[i] && !srcBleeds[i].invalid ? srcBleeds[i] : cutPoly;
+                      const colHex =
+                        mode === 'solid'
+                          ? solidColorHex || '#ffffff'
+                          : resolvePerStickerHex(rawCanvas, cutPoly, i, sourceSizeMm, perStickerColors, solidColorHex, sourceContoursMm);
+                      const artPatch = buildStickerThemedBackingPatch(
+                        rawCanvas,
+                        transparentCanvas,
+                        cutPoly,
+                        bPoly,
+                        sourceSizeMm,
+                        colHex,
+                        {
+                          allContoursMm: sourceContoursMm,
+                          stickerIndex: i,
+                          bleedDepthMm: bleedOffsetMm || 1.75,
+                          artworkOnly: true,
+                        }
+                      );
+                      if (artPatch) {
+                        aCtx.drawImage(
+                          artPatch.canvas,
+                          (padMm + artPatch.xMm) * scaleX,
+                          (padMm + artPatch.yMm) * scaleY,
+                          artPatch.wMm * scaleX,
+                          artPatch.hMm * scaleY
+                        );
+                        drewAny = true;
+                      } else {
+                        const fallbackPatch = buildStickerMoatKnockedOutPatch(rawCanvas, cutPoly, sourceSizeMm);
+                        if (fallbackPatch) {
+                          aCtx.save();
+                          const rule = traceCutMinusHolesOnCtx(aCtx, cutPoly, padMm, scaleX, scaleY);
+                          if (rule) {
+                            aCtx.clip(rule);
+                            aCtx.drawImage(
+                              fallbackPatch.canvas,
+                              (padMm + fallbackPatch.xMm) * scaleX,
+                              (padMm + fallbackPatch.yMm) * scaleY,
+                              fallbackPatch.wMm * scaleX,
+                              fallbackPatch.hMm * scaleY
+                            );
+                            drewAny = true;
+                          }
+                          aCtx.restore();
+                        }
+                      }
+                    }
+                    if (drewAny) {
+                      artworkOnlyCanvas = candidate;
+                    }
+                  }
+                }
+
+                return { artworkOnlyCanvas, vectorBleedItems };
               }

@@ -48,7 +48,11 @@ import {
   clipper2OffsetContourMm,
   flattenContourToPointsMm,
 } from './clipper2GeometryEngine.js';
-import { buildPaddedHandoffCanvasAndContours, buildPaperTransparentCanvas } from './contourBleedFill.js';
+import {
+  buildArtworkOnlySheetCanvasAndVectorBleeds,
+  buildPaddedHandoffCanvasAndContours,
+  buildPaperTransparentCanvas,
+} from './contourBleedFill.js';
 import { readPngPhysicalDpi } from './contourEditHelpers.js';
 
 export const PREPRESS_FAULT_CATEGORIES = Object.freeze({
@@ -451,6 +455,114 @@ function buildSpotBezierStrokeOps(poly, toPdfPt, { csKey, gsKey, thicknessPt = 0
   return ops;
 }
 
+function parseHexColor01(hexStr) {
+  const clean = String(hexStr || '#ffffff').trim().replace(/^#/, '');
+  if (clean.length === 3) {
+    const r = parseInt(clean[0] + clean[0], 16);
+    const g = parseInt(clean[1] + clean[1], 16);
+    const b = parseInt(clean[2] + clean[2], 16);
+    return [
+      Number.isFinite(r) ? r / 255 : 1,
+      Number.isFinite(g) ? g / 255 : 1,
+      Number.isFinite(b) ? b / 255 : 1,
+    ];
+  }
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return [
+    Number.isFinite(r) ? r / 255 : 1,
+    Number.isFinite(g) ? g / 255 : 1,
+    Number.isFinite(b) ? b / 255 : 1,
+  ];
+}
+
+function appendRingSubpathPdfOps(ops, poly, toPdfPt) {
+  const beziers = poly?.beziersMm;
+  if (Array.isArray(beziers) && beziers.length >= 2) {
+    let started = false;
+    for (const cmd of beziers) {
+      if (cmd.type === 'M' && cmd.to) {
+        const [x, y] = toPdfPt(cmd.to[0], cmd.to[1]);
+        ops.push(moveTo(x, y));
+        started = true;
+      } else if (cmd.type === 'L' && cmd.to) {
+        const [x, y] = toPdfPt(cmd.to[0], cmd.to[1]);
+        ops.push(started ? lineTo(x, y) : moveTo(x, y));
+        started = true;
+      } else if (cmd.type === 'C' && cmd.c1 && cmd.c2 && cmd.to) {
+        const [x1, y1] = toPdfPt(cmd.c1[0], cmd.c1[1]);
+        const [x2, y2] = toPdfPt(cmd.c2[0], cmd.c2[1]);
+        const [x3, y3] = toPdfPt(cmd.to[0], cmd.to[1]);
+        ops.push(appendBezierCurve(x1, y1, x2, y2, x3, y3));
+      }
+    }
+    if (!started) return false;
+    ops.push(closePath());
+    return true;
+  }
+  if (Array.isArray(poly) && poly.length >= 3) {
+    const [sx, sy] = toPdfPt(poly[0][0], poly[0][1]);
+    ops.push(moveTo(sx, sy));
+    for (let i = 1; i < poly.length; i++) {
+      const [lx, ly] = toPdfPt(poly[i][0], poly[i][1]);
+      ops.push(lineTo(lx, ly));
+    }
+    ops.push(closePath());
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Emit pure PDF Cubic Bézier vector fill operators (`rg`, `m`, `l`/`c`, `h`, `f`/`f*`)
+ * so the `+2 mm` flat bleed layer remains 100% infinite-resolution vector inside exported PDFs.
+ */
+function buildVectorBleedFillPdfOps(vectorBleedItems, toPdfPt) {
+  if (!Array.isArray(vectorBleedItems) || vectorBleedItems.length === 0) return [];
+  const allOps = [];
+  for (const item of vectorBleedItems) {
+    if (!item || !Array.isArray(item.polygonsMm) || item.polygonsMm.length === 0) continue;
+    const [r01, g01, b01] = parseHexColor01(item.colorHex);
+    const ops = [
+      pushGraphicsState(),
+      PDFOperator.of('rg', [
+        PDFNumber.of(Number(r01.toFixed(4))),
+        PDFNumber.of(Number(g01.toFixed(4))),
+        PDFNumber.of(Number(b01.toFixed(4))),
+      ]),
+    ];
+    let subpaths = 0;
+    for (const poly of item.polygonsMm) {
+      if (appendRingSubpathPdfOps(ops, poly, toPdfPt)) subpaths++;
+      if (Array.isArray(poly?.holesMm)) {
+        for (const hPoly of poly.holesMm) {
+          if (appendRingSubpathPdfOps(ops, hPoly, toPdfPt)) subpaths++;
+        }
+      }
+    }
+    if (Array.isArray(item.punchHolesMm)) {
+      for (const pHole of item.punchHolesMm) {
+        if (appendRingSubpathPdfOps(ops, pHole, toPdfPt)) subpaths++;
+      }
+    }
+    if (subpaths > 0) {
+      ops.push(PDFOperator.of(subpaths > 1 ? 'f*' : 'f'), popGraphicsState());
+      allOps.push(...ops);
+    }
+  }
+  return allOps;
+}
+
+function canCanvasExportPng(canvas) {
+  return Boolean(
+    canvas &&
+      (typeof canvas.toPngBytes === 'function' ||
+        typeof canvas.toBlob === 'function' ||
+        typeof canvas.toDataURL === 'function')
+  );
+}
+
 function drawRegistrationMarksPdf(page, marks, sheetHPt) {
   const regBlack = cmyk(0, 0, 0, 1);
   for (const m of marks) {
@@ -520,8 +632,11 @@ export function prepareAlignedPrintAndCutSheet(
   );
 
   // Mask exterior pixels outside all BLEED (or CUT when bleed is off) contours to alpha=0 so zero stray white paper exists!
+  // Note: for `per_sticker` vector-AA bleed mode, `padded.canvas` ALREADY has pure alpha=0 outside all bPoly
+  // with smooth 256-level anti-aliased vector edges — skip 1-bit `mCtx.clip()` to preserve vector smoothness!
   let cleanPrintCanvas = padded.canvas;
   if (
+    !(applyBleedFill && mode === 'per_sticker') &&
     cleanPrintCanvas &&
     typeof document !== 'undefined' &&
     typeof document.createElement === 'function' &&
@@ -626,8 +741,37 @@ export function prepareAlignedPrintAndCutSheet(
     ? buildSheetRegistrationMarksMm(sheetWidthMm, sheetHeightMm, { marginMm: 2.0, markSizeMm: 3.5 })
     : [];
 
+  let vectorBleedItems = [];
+  let artworkOnlyCanvas = null;
+  if (
+    applyBleedFill &&
+    (mode === 'per_sticker' || mode === 'solid') &&
+    Array.isArray(contoursMm) &&
+    contoursMm.length > 0
+  ) {
+    const vecLayer = buildArtworkOnlySheetCanvasAndVectorBleeds(
+      rawCanvas,
+      effTrans,
+      sizeMm,
+      contoursMm,
+      {
+        padMm: Number(padded.padMm) || 0,
+        paddedSizeMm: padded.sizeMm,
+        shiftedContoursMm: padded.contoursMm,
+        mode,
+        solidColorHex,
+        perStickerColors,
+        bleedOffsetMm,
+      }
+    );
+    vectorBleedItems = vecLayer.vectorBleedItems || [];
+    artworkOnlyCanvas = vecLayer.artworkOnlyCanvas || null;
+  }
+
   return {
     printCanvas: cleanPrintCanvas,
+    artworkOnlyCanvas,
+    vectorBleedItems,
     artWidthMm: padded.sizeMm.w,
     artHeightMm: padded.sizeMm.h,
     outerPadMm,
@@ -674,7 +818,24 @@ export async function exportStandalonePrintPdf(
     aligned.artHeightMm * MM_TO_PT
   );
 
-  const pngBytes = await canvasToPngBytesUniversal(aligned.printCanvas);
+  const toPdfPt = (xMm, yMm) => [
+    (aligned.outerPadMm + xMm) * MM_TO_PT,
+    sheetHPt - (aligned.outerPadMm + yMm) * MM_TO_PT,
+  ];
+
+  const useVectorBleedPdf =
+    Array.isArray(aligned.vectorBleedItems) &&
+    aligned.vectorBleedItems.length > 0;
+  if (useVectorBleedPdf) {
+    const vecBleedOps = buildVectorBleedFillPdfOps(aligned.vectorBleedItems, toPdfPt);
+    if (vecBleedOps.length > 0) page.pushOperators(...vecBleedOps);
+  }
+
+  const rasterCanvasForPdf =
+    useVectorBleedPdf && canCanvasExportPng(aligned.artworkOnlyCanvas)
+      ? aligned.artworkOnlyCanvas
+      : aligned.printCanvas;
+  const pngBytes = await canvasToPngBytesUniversal(rasterCanvasForPdf);
   const img = await doc.embedPng(pngBytes);
   page.drawImage(img, {
     x: aligned.outerPadMm * MM_TO_PT,
@@ -981,9 +1142,25 @@ export async function exportCombinedPrintAndCutPdf(
     cmykFallback: spotCmykFallback,
   });
 
-  // 1. Layer PRINT_ARTWORK
+  const toPdfPt = (xMm, yMm) => [
+    (aligned.outerPadMm + xMm) * MM_TO_PT,
+    sheetHPt - (aligned.outerPadMm + yMm) * MM_TO_PT,
+  ];
+
+  // 1. Layer PRINT_ARTWORK (Pure Vector Cubic Bézier Flat Bleed Fills underneath Transparent Halo-Free Artwork PNG!)
   page.pushOperators(...beginOcgLayerOps(ocgKeys.PRINT_ARTWORK));
-  const pngBytes = await canvasToPngBytesUniversal(aligned.printCanvas);
+  const useVectorBleedPdf =
+    Array.isArray(aligned.vectorBleedItems) &&
+    aligned.vectorBleedItems.length > 0;
+  if (useVectorBleedPdf) {
+    const vecBleedOps = buildVectorBleedFillPdfOps(aligned.vectorBleedItems, toPdfPt);
+    if (vecBleedOps.length > 0) page.pushOperators(...vecBleedOps);
+  }
+  const rasterCanvasForPdf =
+    useVectorBleedPdf && canCanvasExportPng(aligned.artworkOnlyCanvas)
+      ? aligned.artworkOnlyCanvas
+      : aligned.printCanvas;
+  const pngBytes = await canvasToPngBytesUniversal(rasterCanvasForPdf);
   const img = await doc.embedPng(pngBytes);
   page.drawImage(img, {
     x: aligned.outerPadMm * MM_TO_PT,
@@ -992,11 +1169,6 @@ export async function exportCombinedPrintAndCutPdf(
     height: aligned.artHeightMm * MM_TO_PT,
   });
   page.pushOperators(...endOcgLayerOps());
-
-  const toPdfPt = (xMm, yMm) => [
-    (aligned.outerPadMm + xMm) * MM_TO_PT,
-    sheetHPt - (aligned.outerPadMm + yMm) * MM_TO_PT,
-  ];
 
   // 2. Optional Layer REGISTRATION_MARKS
   if (aligned.registrationMarks.length > 0 && ocgKeys.REGISTRATION_MARKS) {
