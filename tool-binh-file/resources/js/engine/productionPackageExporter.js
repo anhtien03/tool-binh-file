@@ -347,13 +347,20 @@ function appendCutSubpaths(operations, commands, closed, requires = [], line = f
  * Build a 1:1 millimeter SVG cut file with exact separated groups (`RegMark`, `KissCut`, `ThruCut`).
  * Compatible with CameraCut, CorelDRAW, Illustrator, LightBurn, SignMaster, and Cutting Master.
  */
-export function buildSheetCutSvgMm(sheet, { deviceProfile = CAMERACUT_DEVICE_PROFILES.cameracut_standard, knifeRole = KNIFE_ROLES.KISS_CUT } = {}) {
+export function buildSheetCutSvgMm(
+  sheet,
+  {
+    deviceProfile = CAMERACUT_DEVICE_PROFILES.cameracut_standard,
+    knifeRole = KNIFE_ROLES.KISS_CUT,
+    toolpathPreset = 'banded',
+  } = {}
+) {
   const W = Number(sheet?.widthMm || sheet?.sheetWidthMm) || 330;
   const H = Number(sheet?.heightMm || sheet?.sheetHeightMm) || 390;
   const regLayer = deviceProfile.regMarkLayer || 'RegMark';
   const kissLayer = deviceProfile.kissCutLayer || 'KissCut';
   const thruLayer = deviceProfile.thruCutLayer || 'ThruCut';
-  const { layers: cutLayers, kissCount, thruCount } = getSheetCutToolpath(sheet, knifeRole);
+  const { layers: cutLayers, kissCount, thruCount } = getSheetCutToolpath(sheet, knifeRole, toolpathPreset);
 
   const lines = [
     `<?xml version="1.0" encoding="UTF-8"?>`,
@@ -421,13 +428,20 @@ export function buildSheetCutSvgMm(sheet, { deviceProfile = CAMERACUT_DEVICE_PRO
  * Build a 1:1 millimeter AutoCAD R2000 DXF (`$INSUNITS = 4`, origin Bottom-Left Y-up)
  * with explicit TABLE LAYER definitions for `RegMark`, `KissCut`, and `ThruCut`.
  */
-export function buildSheetCutDxfMm(sheet, { deviceProfile = CAMERACUT_DEVICE_PROFILES.cameracut_standard, knifeRole = KNIFE_ROLES.KISS_CUT } = {}) {
+export function buildSheetCutDxfMm(
+  sheet,
+  {
+    deviceProfile = CAMERACUT_DEVICE_PROFILES.cameracut_standard,
+    knifeRole = KNIFE_ROLES.KISS_CUT,
+    toolpathPreset = 'banded',
+  } = {}
+) {
   const W = Number(sheet?.widthMm || sheet?.sheetWidthMm) || 330;
   const H = Number(sheet?.heightMm || sheet?.sheetHeightMm) || 390;
   const regLayer = deviceProfile.regMarkLayer || 'RegMark';
   const kissLayer = deviceProfile.kissCutLayer || 'KissCut';
   const thruLayer = deviceProfile.thruCutLayer || 'ThruCut';
-  const { layers: cutLayers, kissCount, thruCount } = getSheetCutToolpath(sheet, knifeRole);
+  const { layers: cutLayers, kissCount, thruCount } = getSheetCutToolpath(sheet, knifeRole, toolpathPreset);
 
   const out = [
     '0', 'SECTION',
@@ -721,7 +735,7 @@ export async function exportProductionPackage({
       const sh = cameraCutSheets?.[sIdx] || previewSheets[sIdx];
       const suffix = previewSheets.length > 1 ? `_T${sIdx + 1}` : '';
       if (includeSvg) {
-        const svgRes = buildSheetCutSvgMm(sh, { deviceProfile, knifeRole });
+        const svgRes = buildSheetCutSvgMm(sh, { deviceProfile, knifeRole, toolpathPreset });
         files.push({
           fileName: `CUT_CameraCut_${stem}${suffix}.svg`,
           mimeType: 'image/svg+xml',
@@ -730,7 +744,7 @@ export async function exportProductionPackage({
         });
       }
       if (includeDxf) {
-        const dxfRes = buildSheetCutDxfMm(sh, { deviceProfile, knifeRole });
+        const dxfRes = buildSheetCutDxfMm(sh, { deviceProfile, knifeRole, toolpathPreset });
         files.push({
           fileName: `CUT_CameraCut_${stem}${suffix}.dxf`,
           mimeType: 'application/dxf',
@@ -793,7 +807,7 @@ export async function exportProductionPackage({
     for (let sIdx = 0; sIdx < previewSheets.length; sIdx++) {
       const sh = previewSheets[sIdx];
       const suffix = previewSheets.length > 1 ? `_T${sIdx + 1}` : '';
-      const svgRes = buildSheetCutSvgMm(sh, { deviceProfile, knifeRole });
+      const svgRes = buildSheetCutSvgMm(sh, { deviceProfile, knifeRole, toolpathPreset });
       files.push({
         fileName: `CUT_Corel_${stem}${suffix}.svg`,
         mimeType: 'image/svg+xml',

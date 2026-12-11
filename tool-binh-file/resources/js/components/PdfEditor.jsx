@@ -426,6 +426,7 @@ export default function PdfEditor() {
   const [stickerBackSource, setStickerBackSource] = useState(null); // { fileName, mimeType, bytes, img, pageIndex }
   const [duplexPreviewMode, setDuplexPreviewMode] = useState('front'); // 'front' | 'back' | 'duplex_overlay' | 'cut_only'
   const [stickerKnifeRole, setStickerKnifeRole] = useState(KNIFE_ROLES.KISS_CUT); // 'kiss_cut' | 'thru_cut' | 'both'
+  const [toolpathPreset, setToolpathPreset] = useState('banded'); // 'banded' | 'fastest' | 'original'
 
   // Stage A & C: Unified Intake Errors, Preview Layer Toggles, Error Zoom, Mirror Bleed & 1-Click Production Package
   const [intakeErrors, setIntakeErrors] = useState([]);
@@ -2388,6 +2389,7 @@ export default function PdfEditor() {
           backPageIndex: stickerBackSource?.pageIndex || 0,
         },
         knifeRole: stickerKnifeRole,
+        toolpathPreset,
         deviceProfile: activeDeviceProfile,
         pontType,
         markColorMode,
@@ -2397,6 +2399,7 @@ export default function PdfEditor() {
         orientationDotsCount: resolvedOrientationDotsCount,
         safePolygonMm: parametricMarkLayout?.safePolygonMm || null,
         straightGridCutlines: effectiveStraightGrid1Dao ? straightGridSummary : null,
+        toolpathPreset,
         includeDxf: cameraCutIncludeDxf,
         includeSvg: cameraCutIncludeSvg,
         cameraCutSheets: canvasPreviewPlan?.sheets,
@@ -2830,6 +2833,7 @@ export default function PdfEditor() {
         orientationDotsCount: resolvedOrientationDotsCount,
         safePolygonMm: parametricMarkLayout?.safePolygonMm || null,
         straightGridCutlines: effectiveStraightGrid1Dao ? straightGridSummary : null,
+        toolpathPreset,
       });
 
       const rawPrintFiles = Array.isArray(pairRes?.printFiles) ? pairRes.printFiles : [];
@@ -2956,6 +2960,7 @@ export default function PdfEditor() {
             includeBleedOutline: false,
             safePolygonMm: parametricMarkLayout?.safePolygonMm || null,
             straightGridCutlines: effectiveStraightGrid1Dao ? straightGridSummary : null,
+            toolpathPreset,
           });
           if (!aiFiles || aiFiles.length === 0) {
             throw new Error('Không tạo được dữ liệu file .ai phân lớp.');
@@ -5337,6 +5342,8 @@ export default function PdfEditor() {
                   duplexBackDescriptor={mode === 'sticker' && stickerDuplexMirror ? duplexBackDescriptor : null}
                   duplexBackArtwork={mode === 'sticker' && stickerDuplexMirror ? stickerBackSource?.previewCanvas || null : null}
                   knifeRole={mode === 'sticker' ? stickerKnifeRole : 'kiss_cut'}
+                  toolpathPreset={toolpathPreset}
+                  onToolpathPresetChange={setToolpathPreset}
                   onFileParseError={(fileName, msg) => {
                     setIntakeErrors((prev) => [
                       ...prev.filter((e) => e.name !== fileName),

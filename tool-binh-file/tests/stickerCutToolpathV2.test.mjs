@@ -6,6 +6,11 @@ import {
   estimateStickerRapidSeconds,
   TOOLPATH_PRESETS,
 } from '../resources/js/engine/stickerCutToolpath.js';
+import {
+  getSheetCutSvgPaths,
+  buildSheetCutSvgMm,
+  buildSheetCutDxfMm,
+} from '../resources/js/engine/productionPackageExporter.js';
 
 function makeRectPath(x, y, w, h, requires = [], meta = {}) {
   return {
@@ -97,4 +102,61 @@ test('Y-Band preset dramatically reduces back-feed (reverse Y travel) on scrambl
     `Banded backFeedMm (${banded.backFeedMm.toFixed(1)}) should be much smaller than baseline (${banded.baselineBackFeedMm.toFixed(1)})`
   );
   assert.ok(banded.travelMm < banded.baselineTravelMm * 0.5, 'Banded travelMm should cut >50% vs scrambled');
+});
+
+test('160-sticker sheet with collinear Y-bands completes fast (< 500 ms) in both banded & fastest presets', () => {
+  const paths = [];
+  for (let r = 0; r < 16; r++) {
+    for (let c = 0; c < 10; c++) {
+      // Exact same Y per row — previously triggered O(R^3) hang in buildNeighbors
+      paths.push(makeRectPath(15 + c * 30, 15 + r * 22, 24, 18));
+    }
+  }
+  assert.equal(paths.length, 160);
+  for (const presetKey of ['banded', 'fastest']) {
+    const t0 = performance.now();
+    const res = optimizeStickerCutLayerWithStats(paths, [10, 10], TOOLPATH_PRESETS[presetKey].options);
+    const elapsedMs = performance.now() - t0;
+    assert.equal(res.paths.length, 160);
+    assert.ok(
+      elapsedMs < 500,
+      `[${presetKey}] 160 stickers took ${elapsedMs.toFixed(1)} ms (must be < 500 ms)`
+    );
+  }
+});
+
+test('Preview, CameraCut SVG, and DXF stay 100% synced for original vs banded toolpathPreset', () => {
+  const sheet = {
+    widthMm: 200,
+    heightMm: 100,
+    pontMarks: [{ cx: 5, cy: 5, size: 5, type: 'circle5mm' }],
+    stickerCutPaths: [
+      {
+        kind: 'poly',
+        closed: true,
+        beziersMm: makeRectPath(130, 20, 20, 20).commands,
+      },
+      {
+        kind: 'poly',
+        closed: true,
+        beziersMm: makeRectPath(6, 20, 20, 20).commands,
+      },
+    ],
+  };
+
+  // Original preset: must preserve X=130 -> X=6 across Preview, SVG, and DXF
+  const prevOrig = getSheetCutSvgPaths(sheet, 'kiss_cut', 'original');
+  const svgOrig = buildSheetCutSvgMm(sheet, { knifeRole: 'kiss_cut', toolpathPreset: 'original' }).svgText;
+  const dxfOrig = buildSheetCutDxfMm(sheet, { knifeRole: 'kiss_cut', toolpathPreset: 'original' }).dxfText;
+  assert.match(prevOrig[0].d, /^M 130\.0000 /);
+  assert.ok(svgOrig.indexOf('M 130.0000') < svgOrig.indexOf('M 6.0000'), 'SVG original must keep X=130 before X=6');
+  assert.ok(dxfOrig.indexOf('130.0000') < dxfOrig.indexOf('6.0000'), 'DXF original must keep X=130 before X=6');
+
+  // Banded preset: must optimize to X=6 -> X=130 across Preview, SVG, and DXF
+  const prevBand = getSheetCutSvgPaths(sheet, 'kiss_cut', 'banded');
+  const svgBand = buildSheetCutSvgMm(sheet, { knifeRole: 'kiss_cut', toolpathPreset: 'banded' }).svgText;
+  const dxfBand = buildSheetCutDxfMm(sheet, { knifeRole: 'kiss_cut', toolpathPreset: 'banded' }).dxfText;
+  assert.match(prevBand[0].d, /^M (6|26)\.0000 /);
+  assert.ok(svgBand.indexOf('20.0000') < svgBand.indexOf('130.0000'), 'SVG banded must cut X=6 sticker before X=130');
+  assert.ok(dxfBand.indexOf('6.0000') < dxfBand.indexOf('130.0000'), 'DXF banded must cut X=6 sticker before X=130');
 });

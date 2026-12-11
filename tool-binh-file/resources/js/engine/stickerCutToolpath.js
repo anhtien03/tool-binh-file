@@ -314,11 +314,31 @@ function buildNeighbors(points, k) {
   const n = points.length;
   k = Math.min(k, n - 1);
   if (k <= 0) return points.map(() => []);
+
+  // Fast exact O(n²) path for typical sticker sheets & bands (n <= 256 takes < 0.5 ms, immune to collinearity)
+  if (n <= 256) {
+    return points.map((p, i) => {
+      const dists = [];
+      for (let j = 0; j < n; j++) {
+        if (j === i) continue;
+        const dx = p[0] - points[j][0];
+        const dy = p[1] - points[j][1];
+        dists.push([j, dx * dx + dy * dy]);
+      }
+      dists.sort((a, b) => a[1] - b[1]);
+      return dists.slice(0, k).map(([j]) => j);
+    });
+  }
+
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const [x, y] of points) {
     x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
   }
-  const cell = Math.max(1e-3, Math.sqrt((((x1 - x0) || 1) * ((y1 - y0) || 1)) / n) * 1.5);
+  const spanX = x1 - x0;
+  const spanY = y1 - y0;
+  // Use max(spanX, spanY) so collinear/thin bands never collapse cell size to ~0
+  const maxSpan = Math.max(spanX, spanY, 1);
+  const cell = Math.max(1e-3, (maxSpan / Math.sqrt(n)) * 1.5);
   const key = (gx, gy) => gx * 1e6 + gy;
   const cellOf = ([x, y]) => [Math.floor((x - x0) / cell), Math.floor((y - y0) / cell)];
   const grid = new Map();
@@ -327,18 +347,31 @@ function buildNeighbors(points, k) {
     if (!grid.has(kk)) grid.set(kk, []);
     grid.get(kk).push(i);
   });
-  const maxR = Math.ceil(Math.max(x1 - x0, y1 - y0) / cell) + 1;
+  const maxR = Math.min(64, Math.ceil(maxSpan / cell) + 1);
   return points.map((p, i) => {
     const [gx, gy] = cellOf(p);
     const found = [];
-    for (let r = 0; r <= maxR; r++) {
+    const visitCell = (cx, cy) => {
+      const bucket = grid.get(key(cx, cy));
+      if (!bucket) return;
+      for (const j of bucket) if (j !== i) found.push(j);
+    };
+    visitCell(gx, gy);
+    for (let r = 1; r <= maxR; r++) {
+      // Scan ONLY the 4 perimeter edges of ring r (O(r) instead of O(r²))
       for (let dx = -r; dx <= r; dx++) {
-        for (let dy = -r; dy <= r; dy++) {
-          if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
-          for (const j of grid.get(key(gx + dx, gy + dy)) || []) if (j !== i) found.push(j);
-        }
+        visitCell(gx + dx, gy - r);
+        visitCell(gx + dx, gy + r);
       }
-      if (found.length >= k && r >= 1) break;
+      for (let dy = -r + 1; dy <= r - 1; dy++) {
+        visitCell(gx - r, gy + dy);
+        visitCell(gx + r, gy + dy);
+      }
+      if (found.length >= k) break;
+    }
+    if (found.length < k) {
+      // Fallback for extreme outliers beyond 64 grid cells
+      for (let j = 0; j < n; j++) if (j !== i) found.push(j);
     }
     return found
       .map((j) => [j, distance(p, points[j])])
