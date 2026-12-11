@@ -8040,29 +8040,43 @@ export default function PdfEditor() {
                       </button>
                       {openStickerSubSection === 'pont' && (
                         <div className="flex flex-col gap-2 pt-1 border-t border-slate-100">
-                          <div className="flex flex-col gap-1">
-                            <label className="text-[10px] font-bold text-slate-500">KIỂU BOONG</label>
-                            <select
-                              value={activeMachineProfile?.id || (machineProfileId === 'custom' ? 'custom' : 'cn_circle')}
-                              onChange={(e) => {
-                                const nextId = e.target.value;
-                                setMachineProfileId(nextId);
-                                const prof = getMachineProfile(nextId);
+                          <div className="flex flex-col gap-1.5">
+                            <label className="text-[10px] font-bold text-slate-500">BOONG ĐỊNH VỊ</label>
+                            <MarkShapePicker
+                              value={pontType}
+                              onChange={(nextPont) => {
+                                setPontType(nextPont);
+                                const nextProfileId =
+                                  nextPont === 'circle5mm' || nextPont === 'circleHollow'
+                                    ? 'cn_circle'
+                                    : nextPont === 'square'
+                                      ? 'cn_square'
+                                      : nextPont === 'graphtec'
+                                        ? 'sheet_l_inward'
+                                        : nextPont === 'graphtecType2'
+                                          ? 'graphtec_arms_t2'
+                                          : 'custom';
+                                setMachineProfileId(nextProfileId);
+                                const prof = getMachineProfile(nextProfileId);
                                 if (prof) {
-                                  setPontType(prof.pontType);
                                   setPontSizeMm(prof.markSizeMm);
                                   setPontMarginMm(Math.max(prof.minMarkInsetMm ?? 7, prof.defaultMarkInsetMm ?? 10));
                                 }
                               }}
-                              className="w-full bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-semibold"
-                            >
-                              {listVisibleMachineProfiles().map((mp) => (
-                                <option key={mp.id} value={mp.id}>
-                                  {String(mp.label || '').replace(/^[^—]+—\s*/, '')}
-                                </option>
-                              ))}
-                              <option value="custom">Tùy chỉnh</option>
-                            </select>
+                            />
+                            {(pontType === 'graphtec' || pontType === 'graphtecType2') && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextPont = pontType === 'graphtec' ? 'graphtecType2' : 'graphtec';
+                                  setPontType(nextPont);
+                                  setMachineProfileId(nextPont === 'graphtecType2' ? 'graphtec_arms_t2' : 'sheet_l_inward');
+                                }}
+                                className="mt-0.5 px-2 py-1 rounded-lg bg-slate-100 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 text-[10px] font-bold text-slate-700 hover:text-emerald-800 cursor-pointer transition-colors"
+                              >
+                                ⇄ Lật hướng boong ({pontType === 'graphtec' ? 'sang Type 2: ┘ └ ┐ ┌' : 'sang Type 1: ┌ ┐ └ ┘'})
+                              </button>
+                            )}
                           </div>
                           {activeMachineProfile && (
                             <div
@@ -8093,67 +8107,6 @@ export default function PdfEditor() {
                               })()}
                             </div>
                           )}
-                          <div className="flex flex-col gap-1.5">
-                            <label className="text-[10px] font-bold text-slate-500">BOONG ĐỊNH VỊ</label>
-                            <MarkShapePicker
-                              value={pontType}
-                              onChange={(nextPont) => {
-                                setPontType(nextPont);
-                                if (nextPont === 'circle5mm' || nextPont === 'circleHollow') {
-                                  setMachineProfileId('cn_circle');
-                                } else if (nextPont === 'square') {
-                                  setMachineProfileId('cn_square');
-                                } else if (nextPont === 'graphtec') {
-                                  setMachineProfileId('sheet_l_inward');
-                                } else if (nextPont === 'graphtecType2') {
-                                  setMachineProfileId('graphtec_arms_t2');
-                                } else {
-                                  setMachineProfileId('custom');
-                                }
-                              }}
-                            />
-                            {inspectorTab === 'advanced' && (
-                              <select
-                                value={pontType}
-                                onChange={(e) => {
-                                  const nextPont = e.target.value;
-                                  setPontType(nextPont);
-                                  if (nextPont === 'circle5mm' || nextPont === 'circleHollow') {
-                                    setMachineProfileId('cn_circle');
-                                  } else if (nextPont === 'square') {
-                                    setMachineProfileId('cn_square');
-                                  } else if (nextPont === 'graphtec') {
-                                    setMachineProfileId('sheet_l_inward');
-                                  } else if (nextPont === 'graphtecType2') {
-                                    setMachineProfileId('graphtec_arms_t2');
-                                  } else {
-                                    setMachineProfileId('custom');
-                                  }
-                                }}
-                                className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-semibold"
-                              >
-                                <option value="circle5mm">Boong tròn đặc ● (5mm)</option>
-                                <option value="circleHollow">Boong tròn rỗng ○</option>
-                                <option value="square">Boong vuông ■</option>
-                                <option value="graphtec">Boong góc L ôm trong (┌ ┐ └ ┘)</option>
-                                <option value="graphtecType2">Boong góc L ngược (┘ └ ┐ ┌)</option>
-                                <option value="none">Không dùng boong</option>
-                              </select>
-                            )}
-                            {(pontType === 'graphtec' || pontType === 'graphtecType2') && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const nextPont = pontType === 'graphtec' ? 'graphtecType2' : 'graphtec';
-                                  setPontType(nextPont);
-                                  setMachineProfileId(nextPont === 'graphtecType2' ? 'graphtec_arms_t2' : 'sheet_l_inward');
-                                }}
-                                className="mt-0.5 px-2 py-1 rounded-lg bg-slate-100 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 text-[10px] font-bold text-slate-700 hover:text-emerald-800 cursor-pointer transition-colors"
-                              >
-                                ⇄ Lật hướng boong ({pontType === 'graphtec' ? 'sang Type 2: ┘ └ ┐ ┌' : 'sang Type 1: ┌ ┐ └ ┘'})
-                              </button>
-                            )}
-                          </div>
                           <div className="flex flex-col gap-1">
                             <label className="text-[10px] font-bold text-slate-500">Màu boong theo chất liệu decal</label>
                             <select

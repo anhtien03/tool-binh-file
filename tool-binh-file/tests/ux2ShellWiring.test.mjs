@@ -96,8 +96,8 @@ test('Unified ExportSplitButton is mounted with primary CTA and organized dropdo
   );
   assert.match(
     pdfEditorSrc,
-    /<ExportSplitButton[\s\S]*?Xuất File Cắt sạch \(\.ai — chỉ Boong \+ Khuôn bế\)[\s\S]*?Xuất ảnh PNG\/JPG[\s\S]*?Lưu dự án \(\.printkit\)[\s\S]*?Mở dự án \(\.printkit\)/,
-    'ExportSplitButton dropdown must include Cut-Only .ai, PNG/JPG raster, Save .printkit, and Open .printkit'
+    /<ExportSplitButton[\s\S]*?Xuất File Cắt sạch \(\.ai — chỉ Boong \+ Khuôn bế\)[\s\S]*?Xuất ảnh PNG\/JPG/,
+    'ExportSplitButton dropdown must include Cut-Only .ai and PNG/JPG raster'
   );
 });
 

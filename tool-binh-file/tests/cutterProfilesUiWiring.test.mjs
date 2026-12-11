@@ -44,10 +44,9 @@ test('PdfEditor.jsx imports all required cutter profile, mark color, and 1-dao g
   assert.equal(typeof layeredAiExporter.exportLayeredAiFiles, 'function');
 });
 
-test('Machine Profile dropdown uses listVisibleMachineProfiles() with 4 Vietnamese profiles + legacy fallback', () => {
-  assert.ok(pdfEditorSrc.includes('listVisibleMachineProfiles().map('), 'Dropdown must iterate listVisibleMachineProfiles()');
-  assert.ok(!pdfEditorSrc.includes('listMachineProfiles('), 'Dropdown must not use old listMachineProfiles()');
-  assert.ok(pdfEditorSrc.includes('<option value="custom">Tùy chỉnh</option>'), 'Dropdown must include Tùy chỉnh option');
+test('Machine Profile engine provides 4 Vietnamese profiles + legacy fallback and MarkShapePicker syncs profile', () => {
+  assert.ok(pdfEditorSrc.includes('<MarkShapePicker'), 'PdfEditor.jsx must render unified MarkShapePicker');
+  assert.ok(!pdfEditorSrc.includes('listMachineProfiles('), 'Must not use old listMachineProfiles()');
 
   const visible = machineProfiles.listVisibleMachineProfiles();
   assert.equal(visible.length, 4, 'listVisibleMachineProfiles() must return 4 visible profiles');
@@ -72,7 +71,6 @@ test('Machine Profile dropdown uses listVisibleMachineProfiles() with 4 Vietname
 });
 
 test('PdfEditor.jsx wires square pontType, profile auto-apply, and compact stroke/safe-margin badge', () => {
-  assert.ok(pdfEditorSrc.includes('<option value="square">Boong vuông ■</option>'), 'Missing square pontType option');
   assert.ok(pdfEditorSrc.includes("nextPont === 'square'"), 'Missing square pontType -> cn_square mapping');
   assert.ok(pdfEditorSrc.includes('setPontSizeMm(prof.markSizeMm)'), 'Profile change must auto-apply markSizeMm');
   assert.ok(
