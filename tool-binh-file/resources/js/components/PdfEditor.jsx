@@ -1158,6 +1158,7 @@ export default function PdfEditor() {
     cancelActiveComputeWorker();
     setSelectedImpositionOptionId(null);
     setStickerLayout(nextLayout);
+    setV1MultiShapeTrueNest(nextLayout === 'nesting');
     if (nextLayout === 'honeycomb' || nextLayout === 'nesting') {
       setSingleCut1Dao(false);
       setStraightGridCutlines1Dao(false);
@@ -1739,7 +1740,18 @@ export default function PdfEditor() {
     stickerQtyInput,
     v1FillSpareSlots,
     v1RepeatCompleteSetsActive,
+    v1MultiShapeTrueNest,
+    v1MultiNestAllocationMode,
   ]);
+
+  const appliedStickerMargins = isV1StickerActive && !v1PlanLoading && v1PlanState?.supported
+    ? v1PlanState.effectiveMarginsMm
+    : null;
+  const stickerMarginsConstrained = appliedStickerMargins && [
+    [appliedStickerMargins.top, marginTop], [appliedStickerMargins.bottom, marginBottom],
+    [appliedStickerMargins.left, marginLeft], [appliedStickerMargins.right, marginRight],
+  ].some(([effective, entered]) => Math.abs(effective - Number(entered)) > 0.01);
+  const minStickerBonInsetMm = Math.max(7, activeMachineProfile?.minMarkInsetMm ?? 7);
 
   const plan = isV1StickerActive
     ? v1PlanState?.previewPlan || {
@@ -5978,6 +5990,41 @@ export default function PdfEditor() {
                 />
                 Lề bao gồm cả bon cắt
               </label>
+              {isV1StickerActive && pontType !== 'none' && (
+                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
+                  <label htmlFor="v1-basic-bon-inset">Lề đặt bon (mm)</label>
+                  <input
+                    key={pontMarginMm}
+                    id="v1-basic-bon-inset"
+                    type="number"
+                    min={minStickerBonInsetMm}
+                    max="40"
+                    step="0.5"
+                    defaultValue={pontMarginMm}
+                    onBlur={(event) => {
+                      const entered = event.currentTarget.valueAsNumber;
+                      const inset = Number.isFinite(entered)
+                        ? Math.min(40, Math.max(minStickerBonInsetMm, entered))
+                        : pontMarginMm;
+                      event.currentTarget.value = String(inset);
+                      setPontMarginMm(inset);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key !== 'Enter') return;
+                      event.preventDefault();
+                      event.currentTarget.blur();
+                    }}
+                    className="w-20 rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-xs"
+                  />
+                </div>
+              )}
+              {stickerMarginsConstrained && (
+                <p className="text-[11px] text-slate-600" data-testid="v1-effective-margin-note">
+                  Lề thực dùng (trên/dưới/trái/phải) {[
+                    appliedStickerMargins.top, appliedStickerMargins.bottom, appliedStickerMargins.left, appliedStickerMargins.right,
+                  ].map((value) => value.toLocaleString('vi-VN', { maximumFractionDigits: 2 })).join(' / ')} mm để chừa vùng đọc bon.
+                </p>
+              )}
             </div>
               </>
             )}
@@ -7422,10 +7469,25 @@ export default function PdfEditor() {
                         <span>
                           <strong>Nhân bộ để đầy tờ</strong>
                           <span className="block text-slate-600">So sánh lưới và lồng ghép, giữ đủ tem trong mỗi bộ và giữ khe bleed.</span>
-                          {v1RepeatCompleteSets && !v1PlanLoading && v1PlanState?.completeSetFill && (
-                            <span className="block font-semibold text-emerald-800">
-                              {v1PlanState.completeSetFill.setsPerSheet} bộ/tờ · {v1PlanState.summary.stickersPerSheet} tem · {v1PlanState.completeSetFill.method === 'grid' ? 'Xếp lưới' : 'Lồng ghép'}
-                            </span>
+                          {v1RepeatCompleteSetsActive && (isRecomputingPlan || v1PlanLoading) && (
+                            <span className="block text-slate-600" role="status">Đang tính lại số bộ vừa trên tờ…</span>
+                          )}
+                          {v1RepeatCompleteSetsActive && !isRecomputingPlan && !v1PlanLoading && v1PlanState?.completeSetFill && (
+                            <>
+                              <span className="block font-semibold text-emerald-800">
+                                {v1PlanState.completeSetFill.setsPerSheet} bộ/tờ · {v1PlanState.summary.stickersPerSheet} tem · {v1PlanState.completeSetFill.method === 'grid' ? 'Xếp lưới' : 'Lồng ghép'}
+                              </span>
+                              {(v1PlanState.summary.cutGapXMm > Number(gutterX) + 0.01 || v1PlanState.summary.cutGapYMm > Number(gutterY) + 0.01) && (
+                                <span className="block text-slate-600">
+                                  Khe CUT thực dùng {v1PlanState.summary.cutGapXMm.toLocaleString('vi-VN')} × {v1PlanState.summary.cutGapYMm.toLocaleString('vi-VN')} mm để giữ bleed tách nhau.
+                                </span>
+                              )}
+                              {v1PlanState.completeSetFill.method === 'grid' && v1PlanState.completeSetFill.gridCapacity > 0 && (
+                                <span className="block text-slate-600">
+                                  Lưới có {v1PlanState.completeSetFill.gridCapacity} ô. Muốn thêm một bộ cần {v1PlanState.summary.stickersPerSheet + v1PlanState.completeSetFill.sourceCount} ô.
+                                </span>
+                              )}
+                            </>
                           )}
                         </span>
                       </label>
@@ -7591,6 +7653,16 @@ export default function PdfEditor() {
                         <span className="absolute right-1.5 text-[9px] font-mono text-slate-400">Y</span>
                       </div>
                     </div>
+                    {isV1StickerActive &&
+                      v1BleedPolicy === 'strict' &&
+                      (Number(v1StickerPayload?.bleedOffsetMm) || 0) > 0 &&
+                      Math.min(Number(gutterX) || 0, Number(gutterY) || 0) <
+                        (Number(v1StickerPayload?.bleedOffsetMm) || 0) * 2 && (
+                        <div className="col-span-2 text-[9.5px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1 leading-snug">
+                          Đang giữ khe an toàn tối thiểu{' '}
+                          <strong>{((Number(v1StickerPayload?.bleedOffsetMm) || 0) * 2).toFixed(1)} mm</strong> (2×bleed) để không chạm nền. Tăng vượt mức này hoặc bật <em>Cho phép chồng tràn nền vùng rác</em> ở Bước 3 để co hẹp hơn.
+                        </div>
+                      )}
                   </div>
                 ) : (
                   <div className="grid grid-cols-[88px_1fr] items-center gap-2">
