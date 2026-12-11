@@ -63,6 +63,8 @@ export default function PdfCanvasPreview({
   duplexBackDescriptor = null,
   duplexBackArtwork = null,
   knifeRole = 'kiss_cut',
+  toolpathPreset: controlledToolpathPreset = null,
+  onToolpathPresetChange = null,
   onFileParseError = null,
 }) {
   const effectiveViewMode =
@@ -75,7 +77,12 @@ export default function PdfCanvasPreview({
   const [loadProgress, setLoadProgress] = useState({ pct: 0, page: 0, total: 0, fileName: '', stage: '' });
   const [cursorMm, setCursorMm] = useState(null);
   const [toolpathOpen, setToolpathOpen] = useState(false);
-  const [toolpathPreset, setToolpathPreset] = useState('banded');
+  const [localToolpathPreset, setLocalToolpathPreset] = useState('banded');
+  const toolpathPreset = controlledToolpathPreset || localToolpathPreset;
+  const setToolpathPreset = (nextPreset) => {
+    setLocalToolpathPreset(nextPreset);
+    if (typeof onToolpathPresetChange === 'function') onToolpathPresetChange(nextPreset);
+  };
   const [vpBox, setVpBox] = useState({ w: 680, h: 540 });
   const [rulerOrigin, setRulerOrigin] = useState({ x: 40, y: 40 });
   const canvasRef = useRef(null);

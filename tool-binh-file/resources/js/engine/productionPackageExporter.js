@@ -657,6 +657,7 @@ export async function exportProductionPackage({
   baseName = 'tem',
   duplexConfig = {},
   knifeRole = KNIFE_ROLES.KISS_CUT,
+  toolpathPreset = 'banded',
   deviceProfile = CAMERACUT_DEVICE_PROFILES.cameracut_standard,
   pontType = 'graphtec',
   markColorMode = 'standard_k100',
@@ -758,6 +759,7 @@ export async function exportProductionPackage({
       exportMode: 'full',
       safePolygonMm,
       straightGridCutlines,
+      toolpathPreset,
     });
     const layeredNames = [];
     for (let i = 0; i < layered.length; i++) {
@@ -815,6 +817,7 @@ export async function exportProductionPackage({
       orientationDotsCount,
       safePolygonMm,
       straightGridCutlines,
+      toolpathPreset,
     });
     for (const pf of pairRes.printFiles || []) {
       files.push({ fileName: pf.fileName, mimeType: 'application/pdf', bytes: pf.bytes });

@@ -578,6 +578,7 @@ export async function exportLayeredAiFiles({
   includeVungInLayer,
   exportMode = 'full',
   layerScheme = 'default',
+  toolpathPreset = 'banded',
 } = {}) {
   const imp = v1PlanState?.checkpoint?.batchPlan?.impositionPlan;
   const jobs = v1PlanState?.jobs || [];
@@ -761,7 +762,7 @@ export async function exportLayeredAiFiles({
           : null;
 
       const toolpathStart = [markInsetMm, markInsetMm];
-      const toolpathOpts = TOOLPATH_PRESETS.banded.options;
+      const toolpathOpts = TOOLPATH_PRESETS[toolpathPreset]?.options || TOOLPATH_PRESETS.banded.options;
 
       if (gridLines && gridLines.length > 0) {
         const lineOps = gridLines.map((ln) => ({
