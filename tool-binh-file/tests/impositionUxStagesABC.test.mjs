@@ -678,7 +678,7 @@ test('UI-WIRING: PdfEditor, BleedAndContourStudio, PdfCanvasPreview & VisualCont
   assert.match(editorSrc, /sticker-duplex-basic-card/);
   assert.match(editorSrc, /duplex-mirror-artwork-checkbox/);
   assert.match(editorSrc, /duplex-offset-reset-btn/);
-  assert.match(editorSrc, /sop-btn-cameracut/);
+  assert.match(editorSrc, /kts-mark-style-pills/);
   assert.match(editorSrc, /StickerLayoutCardPicker/);
   assert.match(editorSrc, /sticker-yield-inline-summary/);
   assert.match(editorSrc, /print-order-info-details/);

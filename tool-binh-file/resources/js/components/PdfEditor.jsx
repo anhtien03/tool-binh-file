@@ -2786,11 +2786,9 @@ export default function PdfEditor() {
         printPdfBytes,
         layerScheme: resolvedLayerScheme,
         pontType:
-          sopMachineId === 'avitech_sop'
-            ? 'graphtec'
-            : sopMachineId === 'graphtec_sop'
-              ? 'graphtecType2'
-              : pontType,
+          sopMachineId === 'graphtec_sop'
+            ? 'graphtecType2'
+            : pontType || 'graphtec',
         requireSpotCutContour,
         spotColorName: 'CutContour',
         baseFileName: base,
@@ -6731,22 +6729,22 @@ export default function PdfEditor() {
                   )}
                 </div>
 
-                {/* CHUẨN XƯỞNG BẾ KTS (GRAPHTEC / AVITECH / CAMERACUT) */}
+                {/* CHUẨN XƯỞNG BẾ KTS (GRAPHTEC / MÁY KTS) */}
                 <div
                   data-testid="diecut-sop-card"
                   className="rounded-xl border border-[#087F5B]/30 bg-gradient-to-b from-[#DDF5EC]/55 to-white p-2.5 flex flex-col gap-2 shadow-2xs"
                 >
                   <div className="flex items-center justify-between gap-1.5">
                     <span className="text-[10.5px] font-extrabold tracking-wide text-[#064E3B] uppercase">
-                      CHỌN MÁY BẾ (GRAPHTEC / AVITECH / CAMERACUT)
+                      CHỌN MÁY BẾ (GRAPHTEC / MÁY KTS)
                     </span>
-                    {activeSopPreset ? (
+                    {sopMachineId === 'graphtec_sop' ? (
                       <span className="px-1.5 py-0.5 rounded bg-[#087F5B] text-white text-[9.5px] font-bold shrink-0">
-                        {activeSopPreset.shortLabelVi}
+                        Graphtec
                       </span>
-                    ) : activeMachineChoice === 'cameracut' ? (
-                      <span className="px-1.5 py-0.5 rounded bg-sky-700 text-white text-[9.5px] font-bold shrink-0">
-                        CameraCut
+                    ) : sopMachineId === 'avitech_sop' ? (
+                      <span className="px-1.5 py-0.5 rounded bg-[#087F5B] text-white text-[9.5px] font-bold shrink-0">
+                        Máy KTS
                       </span>
                     ) : (
                       <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9.5px] font-semibold shrink-0">
@@ -6755,7 +6753,7 @@ export default function PdfEditor() {
                     )}
                   </div>
 
-                  {/* 3 Nút Chọn Máy: Graphtec | Avitech | CameraCut */}
+                  {/* 2 Nút Chọn Hệ Máy: Graphtec | Máy KTS (Avitech / CameraCut) */}
                   <div className="grid grid-cols-1 gap-1.5">
                     <button
                       type="button"
@@ -6794,9 +6792,9 @@ export default function PdfEditor() {
                       }`}
                     >
                       <div className="min-w-0">
-                        <div className="text-[11px] font-bold leading-tight">Máy Avitech</div>
+                        <div className="text-[11px] font-bold leading-tight">Máy KTS (Avitech / CameraCut)</div>
                         <div className={`text-[9.5px] leading-tight mt-0.5 ${sopMachineId === 'avitech_sop' ? 'text-white/85' : 'text-slate-500'}`}>
-                          Bon L 5mm ..┘ · Khoét 90°
+                          Plugin CameraCut AI/Corel · Khoét 90°
                         </div>
                       </div>
                       <span
@@ -6809,70 +6807,81 @@ export default function PdfEditor() {
                         ≥ {SOP_CONSTANTS.AVITECH_MIN_AREA_CM2} cm²
                       </span>
                     </button>
-                    <button
-                      type="button"
-                      data-testid="sop-btn-cameracut"
-                      onClick={() => applyMachineChoice('cameracut')}
-                      className={`w-full px-2.5 py-1.5 rounded-lg border text-left transition-all cursor-pointer flex items-center justify-between gap-1.5 ${
-                        activeMachineChoice === 'cameracut'
-                          ? 'bg-sky-700 text-white border-sky-700 shadow-2xs'
-                          : 'bg-white hover:bg-sky-50 text-slate-800 border-slate-200 hover:border-sky-400'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="text-[11px] font-bold leading-tight">CameraCut / CNC</div>
-                        <div className={`text-[9.5px] leading-tight mt-0.5 ${activeMachineChoice === 'cameracut' ? 'text-white/85' : 'text-slate-500'}`}>
-                          Bon tròn 5mm · SVG / DXF chuẩn mm
-                        </div>
-                      </div>
-                      <span
-                        className={`text-[9.5px] font-mono px-1.5 py-0.5 rounded whitespace-nowrap shrink-0 ${
-                          activeMachineChoice === 'cameracut'
-                            ? 'bg-white/20 text-white'
-                            : 'bg-slate-100 text-slate-600'
-                        }`}
-                      >
-                        RegMark
-                      </span>
-                    </button>
                   </div>
 
-                  {/* Quick Avitech Inset Pills: 7 mm (32×33) | 8 mm | 10 mm (32×36) */}
+                  {/* Kiểu boong & Inset cho Máy KTS (chỉ khác nhau về boong: L / Tròn / Vuông) */}
                   {sopMachineId === 'avitech_sop' && (
-                  <div
-                    data-testid="avitech-inset-pills"
-                    className="flex flex-col gap-1 bg-white/90 border border-[#087F5B]/20 rounded-lg px-2 py-1.5"
-                  >
-                    <span className="text-[10px] font-bold text-slate-600">Inset boong Avitech:</span>
-                    <div className="grid grid-cols-3 gap-1">
-                      {[
-                        { mm: 7, label: '7mm (32×33)' },
-                        { mm: 8, label: '8mm' },
-                        { mm: 10, label: '10mm (32×36)' },
-                      ].map((pill) => {
-                        const isActive =
-                          sopMachineId === 'avitech_sop' && Math.abs(Number(pontMarginMm) - pill.mm) < 0.05;
-                        return (
-                          <button
-                            key={pill.mm}
-                            type="button"
-                            data-testid={`avitech-inset-pill-${pill.mm}`}
-                            onClick={() => {
-                              if (sopMachineId !== 'avitech_sop') {
-                                applySopMachinePreset('avitech_sop');
-                              }
-                              setPontMarginMm(pill.mm);
-                            }}
-                            className={`px-1 py-1 rounded text-[9.5px] font-mono font-bold whitespace-nowrap text-center border transition-colors cursor-pointer ${
-                              isActive
-                                ? 'bg-[#087F5B] text-white border-[#087F5B]'
-                                : 'bg-white hover:bg-[#DDF5EC]/70 text-slate-700 border-slate-200 hover:border-[#087F5B]/50'
-                            }`}
-                          >
-                            {pill.label}
-                          </button>
-                        );
-                      })}
+                  <div className="flex flex-col gap-1.5">
+                    <div
+                      data-testid="kts-mark-style-pills"
+                      className="flex flex-col gap-1 bg-white/90 border border-[#087F5B]/20 rounded-lg px-2 py-1.5"
+                    >
+                      <span className="text-[10px] font-bold text-slate-600">Kiểu boong Máy KTS:</span>
+                      <div className="grid grid-cols-3 gap-1">
+                        {[
+                          { type: 'graphtec', profile: 'sheet_l_inward', label: 'Bon L 5mm ..┘' },
+                          { type: 'circle5mm', profile: 'cn_circle', label: 'Bon tròn 5mm ●' },
+                          { type: 'square', profile: 'cn_square', label: 'Bon vuông ■' },
+                        ].map((mk) => {
+                          const isMarkActive = pontType === mk.type;
+                          return (
+                            <button
+                              key={mk.type}
+                              type="button"
+                              data-testid={`kts-mark-pill-${mk.type}`}
+                              onClick={() => {
+                                setPontType(mk.type);
+                                setMachineProfileId(mk.profile);
+                                setPontSizeMm(5);
+                              }}
+                              className={`px-1 py-1 rounded text-[9.5px] font-bold whitespace-nowrap text-center border transition-colors cursor-pointer ${
+                                isMarkActive
+                                  ? 'bg-[#087F5B] text-white border-[#087F5B]'
+                                  : 'bg-white hover:bg-[#DDF5EC]/70 text-slate-700 border-slate-200 hover:border-[#087F5B]/50'
+                              }`}
+                            >
+                              {mk.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div
+                      data-testid="avitech-inset-pills"
+                      className="flex flex-col gap-1 bg-white/90 border border-[#087F5B]/20 rounded-lg px-2 py-1.5"
+                    >
+                      <span className="text-[10px] font-bold text-slate-600">Inset boong Máy KTS:</span>
+                      <div className="grid grid-cols-3 gap-1">
+                        {[
+                          { mm: 7, label: '7mm (32×33)' },
+                          { mm: 8, label: '8mm' },
+                          { mm: 10, label: '10mm (32×36)' },
+                        ].map((pill) => {
+                          const isActive =
+                            sopMachineId === 'avitech_sop' && Math.abs(Number(pontMarginMm) - pill.mm) < 0.05;
+                          return (
+                            <button
+                              key={pill.mm}
+                              type="button"
+                              data-testid={`avitech-inset-pill-${pill.mm}`}
+                              onClick={() => {
+                                if (sopMachineId !== 'avitech_sop') {
+                                  applySopMachinePreset('avitech_sop');
+                                }
+                                setPontMarginMm(pill.mm);
+                              }}
+                              className={`px-1 py-1 rounded text-[9.5px] font-mono font-bold whitespace-nowrap text-center border transition-colors cursor-pointer ${
+                                isActive
+                                  ? 'bg-[#087F5B] text-white border-[#087F5B]'
+                                  : 'bg-white hover:bg-[#DDF5EC]/70 text-slate-700 border-slate-200 hover:border-[#087F5B]/50'
+                              }`}
+                            >
+                              {pill.label}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
                   </div>
                   )}
