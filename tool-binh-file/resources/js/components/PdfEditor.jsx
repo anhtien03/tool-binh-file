@@ -20,6 +20,7 @@ import {
   QuickCutPresetCards,
   StickerLayoutCardPicker,
   DuplexFlipDiagram,
+  HoverHelpBadge,
 } from './VisualControls';
 import { PkIcon, PkShortcutsModal } from './PrintKitUI';
 import {
@@ -6604,22 +6605,16 @@ export default function PdfEditor() {
                   <div className="flex items-center justify-between gap-1.5">
                     <div className="flex items-center gap-1.5">
                       <span className="text-[10.5px] font-bold text-slate-800">Số mặt in &amp; chế độ dao</span>
-                      <span className="group/duplexhelp relative inline-flex items-center justify-center w-4 h-4 rounded-full bg-slate-100 hover:bg-emerald-100 border border-slate-300 text-[10px] font-extrabold text-slate-600 hover:text-emerald-800 cursor-help">
-                        ?
-                        <span
-                          role="tooltip"
-                          className="pointer-events-none invisible opacity-0 group-hover/duplexhelp:visible group-hover/duplexhelp:opacity-100 transition-opacity duration-150 absolute left-0 top-full mt-1.5 z-50 w-64 rounded-lg bg-slate-900 text-white text-[10.5px] font-normal leading-snug px-2.5 py-2 shadow-lg whitespace-normal"
-                        >
-                          <span className="block font-bold text-emerald-300 mb-1">Số mặt in:</span>
-                          <span className="block">• <b>1 mặt:</b> In decal 1 mặt bình thường.</span>
-                          <span className="block">• <b>2 mặt giống:</b> Mặt sau giống hệt mặt trước (tự lật trục).</span>
-                          <span className="block mb-1.5">• <b>2 mặt khác:</b> Nạp thêm file mặt sau riêng + bù lệch X/Y.</span>
-                          <span className="block font-bold text-emerald-300 mb-1">Chế độ dao bế:</span>
-                          <span className="block">• <b>Bế demi:</b> Chỉ cắt lớp mặt decal, giữ lớp đế để bóc dán.</span>
-                          <span className="block">• <b>Bế đứt:</b> Cắt xuyên cả đế để tem/thẻ rớt rời từng miếng.</span>
-                          <span className="block">• <b>Cả hai dao:</b> Xuất cả 2 lớp dao demi + đứt rời.</span>
-                        </span>
-                      </span>
+                      <HoverHelpBadge ariaLabel="Giải thích Số mặt in và chế độ dao" widthPx={268}>
+                        <span className="block font-bold text-emerald-300 mb-1">Số mặt in:</span>
+                        <span className="block">• <b>1 mặt:</b> In decal 1 mặt bình thường.</span>
+                        <span className="block">• <b>2 mặt giống:</b> Mặt sau giống hệt mặt trước (tự lật trục).</span>
+                        <span className="block mb-1.5">• <b>2 mặt khác:</b> Nạp thêm file mặt sau riêng + bù lệch X/Y.</span>
+                        <span className="block font-bold text-emerald-300 mb-1">Chế độ dao bế:</span>
+                        <span className="block">• <b>Bế demi:</b> Chỉ cắt lớp mặt decal, giữ lớp đế để bóc dán.</span>
+                        <span className="block">• <b>Bế đứt:</b> Cắt xuyên cả đế để tem/thẻ rớt rời từng miếng.</span>
+                        <span className="block">• <b>Cả hai dao:</b> Xuất cả 2 lớp dao demi + đứt rời.</span>
+                      </HoverHelpBadge>
                     </div>
                     <span className="text-[9.5px] font-mono text-slate-500">
                       {stickerDuplexMode === STICKER_DUPLEX_MODES.SINGLE
@@ -7341,19 +7336,13 @@ export default function PdfEditor() {
                 <div className="flex flex-col gap-1.5 pt-1 border-t border-slate-100">
                   <div className="flex items-center justify-between gap-1.5">
                     <span className="text-xs font-bold text-slate-800">Bước 2 · Kiểu xếp &amp; Số lượng</span>
-                    <span className="group/step2help relative inline-flex items-center justify-center w-4 h-4 rounded-full bg-slate-100 hover:bg-emerald-100 border border-slate-300 text-[10px] font-extrabold text-slate-600 hover:text-emerald-800 cursor-help">
-                      ?
-                      <span
-                        role="tooltip"
-                        className="pointer-events-none invisible opacity-0 group-hover/step2help:visible group-hover/step2help:opacity-100 transition-opacity duration-150 absolute right-0 top-full mt-1.5 z-50 w-64 rounded-lg bg-slate-900 text-white text-[10.5px] font-normal leading-snug px-2.5 py-2 shadow-lg whitespace-normal"
-                      >
-                        <span className="block font-bold text-emerald-300 mb-1">Hướng dẫn chọn kiểu xếp:</span>
-                        <span className="block">• <b>Lưới thẳng:</b> Xếp thẳng hàng 0°, dễ cắt/bế 1 dao.</span>
-                        <span className="block">• <b>Tự xoay 0–90°:</b> Tự xoay ngang/dọc để được nhiều tem nhất.</span>
-                        <span className="block">• <b>Tổ Ong:</b> Xếp so le, tối ưu cho tem tròn / bầu dục.</span>
-                        <span className="block">• <b>Lồng ghép:</b> Lồng khít tem dáng tự do vào hốc trống.</span>
-                      </span>
-                    </span>
+                    <HoverHelpBadge ariaLabel="Hướng dẫn chọn kiểu xếp tem" widthPx={268}>
+                      <span className="block font-bold text-emerald-300 mb-1">Hướng dẫn chọn kiểu xếp:</span>
+                      <span className="block">• <b>Lưới thẳng:</b> Xếp thẳng hàng 0°, dễ cắt/bế 1 dao.</span>
+                      <span className="block">• <b>Tự xoay 0–90°:</b> Tự xoay ngang/dọc để được nhiều tem nhất.</span>
+                      <span className="block">• <b>Tổ Ong:</b> Xếp so le, tối ưu cho tem tròn / bầu dục.</span>
+                      <span className="block">• <b>Lồng ghép:</b> Lồng khít tem dáng tự do vào hốc trống.</span>
+                    </HoverHelpBadge>
                   </div>
                   <StickerLayoutCardPicker
                     value={stickerLayout}

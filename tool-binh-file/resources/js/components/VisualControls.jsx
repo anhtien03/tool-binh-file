@@ -1,5 +1,86 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { PkIcon } from './PrintKitUI';
+
+/**
+ * Reusable viewport-clamped hover tooltip badge ("?").
+ * Renders into document.body via React Portal so overflow-y-auto sidebars never clip it.
+ */
+export function HoverHelpBadge({
+  children,
+  ariaLabel = 'Giải thích chức năng',
+  widthPx = 256,
+  className = '',
+  stopPropagation = false,
+}) {
+  const triggerRef = useRef(null);
+  const [pos, setPos] = useState(null);
+
+  const openTooltip = () => {
+    const el = triggerRef.current;
+    if (!el || typeof window === 'undefined') return;
+    const rect = el.getBoundingClientRect();
+    const margin = 10;
+    const effW = Math.min(widthPx, Math.max(180, window.innerWidth - margin * 2));
+    let left = rect.left + rect.width / 2 - effW / 2;
+    if (left + effW > window.innerWidth - margin) left = window.innerWidth - margin - effW;
+    if (left < margin) left = margin;
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const placeAbove = spaceBelow < 180 && rect.top > spaceBelow;
+    setPos({
+      left,
+      top: placeAbove ? rect.top - 8 : rect.bottom + 8,
+      placeAbove,
+      width: effW,
+    });
+  };
+
+  const closeTooltip = () => setPos(null);
+
+  return (
+    <>
+      <span
+        ref={triggerRef}
+        tabIndex={0}
+        onMouseEnter={openTooltip}
+        onMouseLeave={closeTooltip}
+        onFocus={openTooltip}
+        onBlur={closeTooltip}
+        onClick={(e) => {
+          if (stopPropagation) e.stopPropagation();
+          if (pos) closeTooltip();
+          else openTooltip();
+        }}
+        aria-label={ariaLabel}
+        className={
+          className ||
+          'inline-flex items-center justify-center shrink-0 w-4 h-4 rounded-full bg-slate-100 hover:bg-emerald-100 border border-slate-300 text-[10px] font-extrabold text-slate-600 hover:text-emerald-800 cursor-help focus:outline-none focus-visible:ring-2 focus-visible:ring-[#087F5B]'
+        }
+      >
+        ?
+      </span>
+      {pos && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              role="tooltip"
+              style={{
+                position: 'fixed',
+                left: `${Math.round(pos.left)}px`,
+                top: `${Math.round(pos.top)}px`,
+                width: `${Math.round(pos.width)}px`,
+                transform: pos.placeAbove ? 'translateY(-100%)' : 'none',
+                zIndex: 9999,
+              }}
+              className="pointer-events-none rounded-lg bg-slate-900/95 text-white text-[11px] font-normal leading-relaxed px-3 py-2.5 shadow-xl border border-slate-700/80 whitespace-normal"
+            >
+              {children}
+            </div>,
+            document.body
+          )
+        : null}
+    </>
+  );
+}
 
 const ACTIVE_CARD_CLS =
   'border-[#087F5B] bg-[#E6F4EF] text-[#087F5B] shadow-[0_0_0_1px_rgba(8,127,91,0.18)]';
@@ -1227,9 +1308,8 @@ export function StickerLayoutCardPicker({ value = 'optimal', allowNesting = true
 
   return (
     <div className="grid grid-cols-2 gap-1.5" role="radiogroup" aria-label="Kiểu xếp tem">
-      {options.map((opt, idx) => {
+      {options.map((opt) => {
         const active = value === opt.id;
-        const alignRight = idx % 2 === 1;
         return (
           <div key={opt.id} className="relative">
             <button
@@ -1246,22 +1326,15 @@ export function StickerLayoutCardPicker({ value = 'optimal', allowNesting = true
                 <span className="shrink-0">{opt.svg}</span>
                 <span className="text-[11px] font-bold leading-tight truncate">{opt.label}</span>
               </span>
-              <span
-                className="group/help relative shrink-0 w-4 h-4 rounded-full border border-current/35 flex items-center justify-center text-[9.5px] font-extrabold opacity-70 hover:opacity-100"
-                onClick={(e) => e.stopPropagation()}
-                aria-label={`Giải thích: ${opt.label}`}
+              <HoverHelpBadge
+                ariaLabel={`Giải thích: ${opt.label}`}
+                widthPx={230}
+                stopPropagation
+                className="inline-flex items-center justify-center shrink-0 w-4 h-4 rounded-full border border-current/35 text-[9.5px] font-extrabold opacity-70 hover:opacity-100 cursor-help"
               >
-                ?
-                <span
-                  role="tooltip"
-                  className={`pointer-events-none invisible opacity-0 group-hover/help:visible group-hover/help:opacity-100 transition-opacity duration-150 absolute bottom-full ${
-                    alignRight ? 'right-0' : 'left-0'
-                  } mb-1.5 z-50 w-52 rounded-lg bg-slate-900 text-white text-[10.5px] font-normal leading-snug px-2.5 py-2 shadow-lg whitespace-normal`}
-                >
-                  <span className="block font-bold text-emerald-300 mb-0.5">{opt.label}</span>
-                  {opt.tip}
-                </span>
-              </span>
+                <span className="block font-bold text-emerald-300 mb-0.5">{opt.label}</span>
+                {opt.tip}
+              </HoverHelpBadge>
             </button>
           </div>
         );
