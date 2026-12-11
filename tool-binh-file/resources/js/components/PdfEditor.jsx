@@ -4061,38 +4061,6 @@ export default function PdfEditor() {
             />
           </label>
 
-          <button
-            type="button"
-            onClick={handleSavePrintKitProject}
-            disabled={loading || (sourceFiles.length === 0 && !isV1StickerActive)}
-            title="Lưu toàn bộ thông số & file nguồn thành gói dự án .printkit"
-            className="h-8 px-2.5 rounded-md bg-white hover:bg-[#F3F5F7] border border-[#CBD5E1] text-xs font-semibold text-[#17212F] cursor-pointer flex items-center gap-1.5 transition-colors disabled:opacity-45 disabled:cursor-not-allowed shrink-0"
-          >
-            <PkIcon name="download" className="w-3.5 h-3.5 text-[#087F5B] shrink-0" />
-            <span className="hidden 2xl:inline whitespace-nowrap">Lưu dự án (.printkit)</span>
-          </button>
-
-          <label
-            title="Mở lại gói dự án .printkit đã lưu (khôi phục thông số & file nguồn)"
-            className="h-8 px-2.5 rounded-md bg-white hover:bg-[#F3F5F7] border border-[#CBD5E1] text-xs font-semibold text-[#17212F] cursor-pointer flex items-center gap-1.5 transition-colors shrink-0"
-          >
-            <PkIcon name="folder" className="w-3.5 h-3.5 text-[#0284C7] shrink-0" />
-            <span className="hidden 2xl:inline whitespace-nowrap">Mở dự án (.printkit)</span>
-            <input
-              ref={projectImportInputRef}
-              type="file"
-              accept=".printkit,application/zip"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) {
-                  handleOpenPrintKitProject(f);
-                  e.target.value = '';
-                }
-              }}
-            />
-          </label>
-
           {(activeStudio === 'viewer' ||
             activeStudio === 'namecard' ||
             activeStudio === 'sticker' ||
@@ -10322,18 +10290,6 @@ export default function PdfEditor() {
                             ? !v1PlanState?.supported || !v1PlanState?.checkpoint
                             : sourceFiles.length === 0),
                         onClick: handleExportRaster,
-                      },
-                      {
-                        id: 'save_printkit',
-                        label: 'Lưu dự án (.printkit)',
-                        disabled: loading || (sourceFiles.length === 0 && !isV1StickerActive),
-                        onClick: handleSavePrintKitProject,
-                      },
-                      {
-                        id: 'open_printkit',
-                        label: 'Mở dự án (.printkit)',
-                        disabled: loading,
-                        onClick: () => projectImportInputRef.current?.click(),
                       },
                     ]}
                   />
