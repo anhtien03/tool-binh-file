@@ -1168,9 +1168,9 @@ export function StickerLayoutCardPicker({ value = 'optimal', allowNesting = true
     {
       id: 'simple',
       label: 'Lưới thẳng',
-      tip: 'Xếp hàng cột thẳng 0° (nhanh, dễ bế 1 dao)',
+      tip: 'Xếp hàng cột thẳng hàng (0°). Nhanh, thẳng tắp, phù hợp tem vuông/chữ nhật hoặc bế 1 dao chung đường.',
       svg: (
-        <svg viewBox="0 0 40 26" className="w-9 h-6" fill="none">
+        <svg viewBox="0 0 40 26" className="w-8 h-5" fill="none">
           {[0, 1, 2].map((c) =>
             [0, 1].map((r) => (
               <rect key={`${c}-${r}`} x={3 + c * 12} y={3 + r * 11} width="9.5" height="8.5" rx="1.2" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.1" />
@@ -1182,9 +1182,9 @@ export function StickerLayoutCardPicker({ value = 'optimal', allowNesting = true
     {
       id: 'optimal',
       label: 'Tự xoay 0–90°',
-      tip: 'Tự động xoay 0°/90° tối ưu số con/tờ',
+      tip: 'Tự động thử xoay tem 0° và 90° (kết hợp dải ngang/dọc) để xếp được nhiều tem nhất trên tờ giấy.',
       svg: (
-        <svg viewBox="0 0 40 26" className="w-9 h-6" fill="none">
+        <svg viewBox="0 0 40 26" className="w-8 h-5" fill="none">
           <rect x="3" y="3" width="11" height="8.5" rx="1.2" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.1" />
           <rect x="16" y="3" width="11" height="8.5" rx="1.2" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.1" />
           <rect x="3" y="14" width="11" height="8.5" rx="1.2" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.1" />
@@ -1196,9 +1196,9 @@ export function StickerLayoutCardPicker({ value = 'optimal', allowNesting = true
     {
       id: 'honeycomb',
       label: 'Tổ Ong',
-      tip: 'Xếp so le lục giác (tối ưu tem tròn / oval)',
+      tip: 'Xếp so le kiểu tổ ong lục giác. Tiết kiệm giấy tối đa cho tem tròn, bầu dục (oval) hoặc lục giác.',
       svg: (
-        <svg viewBox="0 0 40 26" className="w-9 h-6" fill="none">
+        <svg viewBox="0 0 40 26" className="w-8 h-5" fill="none">
           <circle cx="9" cy="8" r="4.5" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.1" />
           <circle cx="20" cy="8" r="4.5" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.1" />
           <circle cx="31" cy="8" r="4.5" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.1" />
@@ -1212,9 +1212,9 @@ export function StickerLayoutCardPicker({ value = 'optimal', allowNesting = true
           {
             id: 'nesting',
             label: 'Lồng ghép',
-            tip: 'Lồng khớp hình thật True-Shape 0°/90°/180°/270°',
+            tip: 'Tự động xoay (0°/90°/180°/270°) và lồng các tem dáng tự do khít vào hốc trống của nhau để tận dụng tối đa khổ decal.',
             svg: (
-              <svg viewBox="0 0 40 26" className="w-9 h-6" fill="none">
+              <svg viewBox="0 0 40 26" className="w-8 h-5" fill="none">
                 <path d="M4 21 L12 5 L20 21 Z" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.1" />
                 <path d="M16 5 L24 21 L32 5 Z" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.16" />
                 <circle cx="34" cy="18" r="3.5" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.12" />
@@ -1227,24 +1227,43 @@ export function StickerLayoutCardPicker({ value = 'optimal', allowNesting = true
 
   return (
     <div className="grid grid-cols-2 gap-1.5" role="radiogroup" aria-label="Kiểu xếp tem">
-      {options.map((opt) => {
+      {options.map((opt, idx) => {
         const active = value === opt.id;
+        const alignRight = idx % 2 === 1;
         return (
-          <button
-            key={opt.id}
-            type="button"
-            role="radio"
-            aria-checked={active}
-            title={opt.tip}
-            data-testid={`sticker-layout-card-${opt.id}`}
-            onClick={() => onChange && onChange(opt.id)}
-            className={`flex items-center gap-2 px-2 py-1.5 rounded-lg border text-left transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#087F5B] ${
-              active ? ACTIVE_CARD_CLS : IDLE_CARD_CLS
-            }`}
-          >
-            <span className="shrink-0">{opt.svg}</span>
-            <span className="text-[11px] font-bold leading-tight truncate">{opt.label}</span>
-          </button>
+          <div key={opt.id} className="relative">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={active}
+              data-testid={`sticker-layout-card-${opt.id}`}
+              onClick={() => onChange && onChange(opt.id)}
+              className={`w-full flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg border text-left transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#087F5B] ${
+                active ? ACTIVE_CARD_CLS : IDLE_CARD_CLS
+              }`}
+            >
+              <span className="flex items-center gap-1.5 min-w-0">
+                <span className="shrink-0">{opt.svg}</span>
+                <span className="text-[11px] font-bold leading-tight truncate">{opt.label}</span>
+              </span>
+              <span
+                className="group/help relative shrink-0 w-4 h-4 rounded-full border border-current/35 flex items-center justify-center text-[9.5px] font-extrabold opacity-70 hover:opacity-100"
+                onClick={(e) => e.stopPropagation()}
+                aria-label={`Giải thích: ${opt.label}`}
+              >
+                ?
+                <span
+                  role="tooltip"
+                  className={`pointer-events-none invisible opacity-0 group-hover/help:visible group-hover/help:opacity-100 transition-opacity duration-150 absolute bottom-full ${
+                    alignRight ? 'right-0' : 'left-0'
+                  } mb-1.5 z-50 w-52 rounded-lg bg-slate-900 text-white text-[10.5px] font-normal leading-snug px-2.5 py-2 shadow-lg whitespace-normal`}
+                >
+                  <span className="block font-bold text-emerald-300 mb-0.5">{opt.label}</span>
+                  {opt.tip}
+                </span>
+              </span>
+            </button>
+          </div>
         );
       })}
     </div>

@@ -7321,34 +7321,27 @@ export default function PdfEditor() {
 
                 {/* BƯỚC 2: KIỂU XẾP VÀ SỐ LƯỢNG */}
                 <div className="flex flex-col gap-1.5 pt-1 border-t border-slate-100">
-                  <span className="text-xs font-bold text-slate-800">Bước 2 · Kiểu xếp &amp; Số lượng</span>
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-xs font-bold text-slate-800">Bước 2 · Kiểu xếp &amp; Số lượng</span>
+                    <span className="group/step2help relative inline-flex items-center justify-center w-4 h-4 rounded-full bg-slate-100 hover:bg-emerald-100 border border-slate-300 text-[10px] font-extrabold text-slate-600 hover:text-emerald-800 cursor-help">
+                      ?
+                      <span
+                        role="tooltip"
+                        className="pointer-events-none invisible opacity-0 group-hover/step2help:visible group-hover/step2help:opacity-100 transition-opacity duration-150 absolute right-0 top-full mt-1.5 z-50 w-64 rounded-lg bg-slate-900 text-white text-[10.5px] font-normal leading-snug px-2.5 py-2 shadow-lg whitespace-normal"
+                      >
+                        <span className="block font-bold text-emerald-300 mb-1">Hướng dẫn chọn kiểu xếp:</span>
+                        <span className="block">• <b>Lưới thẳng:</b> Xếp thẳng hàng 0°, dễ cắt/bế 1 dao.</span>
+                        <span className="block">• <b>Tự xoay 0–90°:</b> Tự xoay ngang/dọc để được nhiều tem nhất.</span>
+                        <span className="block">• <b>Tổ Ong:</b> Xếp so le, tối ưu cho tem tròn / bầu dục.</span>
+                        <span className="block">• <b>Lồng ghép:</b> Lồng khít tem dáng tự do vào hốc trống.</span>
+                      </span>
+                    </span>
+                  </div>
                   <StickerLayoutCardPicker
                     value={stickerLayout}
                     onChange={handleStickerLayoutChange}
                     allowNesting={stickerUnit === 'single'}
                   />
-                </div>
-
-                {/* CÁCH XẾP (select đồng bộ với thẻ để hỗ trợ bàn phím & test) */}
-                <div className="grid grid-cols-[88px_1fr] items-center gap-2">
-                  <label className="text-[11px] font-bold text-slate-600">CÁCH XẾP</label>
-                  <select
-                    data-testid="sticker-layout-select"
-                    value={stickerLayout}
-                    onChange={(e) => handleStickerLayoutChange(e.target.value)}
-                    className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-800"
-                  >
-                    {stickerUnit === 'single' && (
-                      <option value="nesting">
-                        Lồng khớp hình thật (Monkey 0°/90°/180°/270°)
-                      </option>
-                    )}
-                    <option value="optimal">Xếp tối ưu (Lưới 0°/90°)</option>
-                    <option value="simple">Lưới đơn giản (0°)</option>
-                    <option value="honeycomb">
-                      Xếp Tổ Ong (Honeycomb — Tối ưu tem tròn / lục giác)
-                    </option>
-                  </select>
                 </div>
 
                 {!isV1StickerActive && stickerLayout === 'honeycomb' && stickerShape === 'rect' && (
