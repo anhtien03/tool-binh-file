@@ -6834,9 +6834,9 @@ export default function PdfEditor() {
                       }`}
                     >
                       <div className="min-w-0">
-                        <div className="text-[11px] font-bold leading-tight">Máy KTS (Avitech / CameraCut)</div>
+                        <div className="text-[11px] font-bold leading-tight">Máy KTS</div>
                         <div className={`text-[9.5px] leading-tight mt-0.5 ${sopMachineId === 'avitech_sop' ? 'text-white/85' : 'text-slate-500'}`}>
-                          Plugin CameraCut AI/Corel · Khoét 90°
+                          Bế KTS · Khoét 90°
                         </div>
                       </div>
                       <span
