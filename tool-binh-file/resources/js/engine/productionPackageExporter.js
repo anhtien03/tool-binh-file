@@ -201,6 +201,30 @@ function classifySheetCutPaths(sheet, knifeRole = KNIFE_ROLES.KISS_CUT) {
   return { kissCutPaths, thruCutPaths };
 }
 
+export function getSheetCutSvgPaths(sheet, knifeRole) {
+  const { kissCutPaths, thruCutPaths } = classifySheetCutPaths(sheet, knifeRole);
+  const paths = [];
+  for (const [role, color, contours] of [
+    [KNIFE_ROLES.KISS_CUT, '#e11d48', kissCutPaths],
+    [KNIFE_ROLES.THRU_CUT, '#0284c7', thruCutPaths],
+  ]) {
+    for (const contour of contours) {
+      if (contour.kind === 'line') {
+        const line = [contour.x1, contour.y1, contour.x2, contour.y2].map(fmt4);
+        paths.push({ role, color, line, d: `M ${line[0]} ${line[1]} L ${line[2]} ${line[3]}` });
+      } else if (Array.isArray(contour.beziersMm) && contour.beziersMm.length >= 2) {
+        const d = beziersToSvgD(contour.beziersMm, contour.closed !== false);
+        if (d) paths.push({ role, color, d });
+        for (const hole of contour.holesMm || []) {
+          const holeD = beziersToSvgD(hole?.beziersMm, true);
+          if (holeD) paths.push({ role, color, d: holeD });
+        }
+      }
+    }
+  }
+  return paths;
+}
+
 /**
  * Build a 1:1 millimeter SVG cut file with exact separated groups (`RegMark`, `KissCut`, `ThruCut`).
  * Compatible with CameraCut, CorelDRAW, Illustrator, LightBurn, SignMaster, and Cutting Master.
@@ -212,6 +236,7 @@ export function buildSheetCutSvgMm(sheet, { deviceProfile = CAMERACUT_DEVICE_PRO
   const kissLayer = deviceProfile.kissCutLayer || 'KissCut';
   const thruLayer = deviceProfile.thruCutLayer || 'ThruCut';
   const { kissCutPaths, thruCutPaths } = classifySheetCutPaths(sheet, knifeRole);
+  const svgPaths = getSheetCutSvgPaths(sheet, knifeRole);
 
   const lines = [
     `<?xml version="1.0" encoding="UTF-8"?>`,
@@ -245,27 +270,21 @@ export function buildSheetCutSvgMm(sheet, { deviceProfile = CAMERACUT_DEVICE_PRO
   }
   lines.push(`  </g>`);
 
-  const emitCutGroup = (groupId, paths, strokeHex) => {
+  const emitCutGroup = (groupId, role, strokeHex) => {
     lines.push(`  <g id="${groupId}" data-layer="${groupId}" fill="none" stroke="${strokeHex}" stroke-width="0.2">`);
-    for (const cp of paths) {
-      if (cp.kind === 'line') {
-        lines.push(`    <line x1="${fmt4(cp.x1)}" y1="${fmt4(cp.y1)}" x2="${fmt4(cp.x2)}" y2="${fmt4(cp.y2)}" />`);
-      } else if (Array.isArray(cp.beziersMm) && cp.beziersMm.length >= 2) {
-        const d = beziersToSvgD(cp.beziersMm, cp.closed !== false);
-        if (d) lines.push(`    <path d="${d}" />`);
-        if (Array.isArray(cp.holesMm)) {
-          for (const hl of cp.holesMm) {
-            const hd = beziersToSvgD(hl?.beziersMm, true);
-            if (hd) lines.push(`    <path d="${hd}" />`);
-          }
-        }
+    for (const { line, d } of svgPaths.filter((path) => path.role === role)) {
+      if (line) {
+        const [x1, y1, x2, y2] = line;
+        lines.push(`    <line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" />`);
+      } else {
+        lines.push(`    <path d="${d}" />`);
       }
     }
     lines.push(`  </g>`);
   };
 
-  emitCutGroup(kissLayer, kissCutPaths, '#e11d48');
-  emitCutGroup(thruLayer, thruCutPaths, '#0284c7');
+  emitCutGroup(kissLayer, KNIFE_ROLES.KISS_CUT, '#e11d48');
+  emitCutGroup(thruLayer, KNIFE_ROLES.THRU_CUT, '#0284c7');
 
   lines.push(`</svg>`);
   const svgText = `${lines.join('\n')}\n`;

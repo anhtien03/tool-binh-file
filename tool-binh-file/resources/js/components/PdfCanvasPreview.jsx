@@ -12,6 +12,8 @@ import {
 } from '../engine/pairPreviewEngine';
 import { useDragPan } from '../hooks/useDragPan';
 import { PrepressRulerBar } from './PrintKitUI';
+import StickerToolpathPreview from './StickerToolpathPreview';
+import { getSheetCutSvgPaths } from '../engine/productionPackageExporter';
 import {
   getCachedFileBytes,
   getCachedCanvasPreviewPages,
@@ -72,6 +74,7 @@ export default function PdfCanvasPreview({
   const [pdfLoading, setPdfLoading] = useState(false);
   const [loadProgress, setLoadProgress] = useState({ pct: 0, page: 0, total: 0, fileName: '', stage: '' });
   const [cursorMm, setCursorMm] = useState(null);
+  const [toolpathOpen, setToolpathOpen] = useState(false);
   const [vpBox, setVpBox] = useState({ w: 680, h: 540 });
   const [rulerOrigin, setRulerOrigin] = useState({ x: 40, y: 40 });
   const canvasRef = useRef(null);
@@ -428,6 +431,11 @@ export default function PdfCanvasPreview({
     !inspectedPage && duplexPreviewMode === 'back' && duplexBackDescriptor
       ? duplexBackDescriptor
       : rawActiveSheet;
+  const toolpaths = useMemo(
+    () => activeSheet && !inspectedPage ? getSheetCutSvgPaths(activeSheet, knifeRole) : [],
+    [activeSheet, inspectedPage, knifeRole]
+  );
+  useEffect(() => { setToolpathOpen(false); }, [activeSheet, inspectedPage, knifeRole]);
 
   // Measure actual pasteboard container so Fit (100%) always fits inside the visible viewport without clipping
   useEffect(() => {
@@ -1444,6 +1452,28 @@ export default function PdfCanvasPreview({
 
   return (
     <div className="flex flex-col w-full h-full relative bg-[#52565E] overflow-hidden">
+      {toolpathOpen && toolpaths.length > 0 && (
+        <StickerToolpathPreview
+          paths={toolpaths}
+          widthMm={sheetDim.width}
+          heightMm={sheetDim.height}
+          onClose={() => setToolpathOpen(false)}
+        />
+      )}
+      {toolpaths.length > 0 && (
+        <div className="flex shrink-0 justify-end border-b border-slate-200 bg-white px-3 py-1.5">
+          <button
+            type="button"
+            onClick={() => setToolpathOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+          >
+            <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="currentColor">
+              <path d="M5 3.5v9l7-4.5z" />
+            </svg>
+            Xem đường bế chạy
+          </button>
+        </div>
+      )}
       {pdfLoading && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-2xs flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-white rounded-xl border border-[#E2E8F0] shadow-2xl p-6 flex flex-col items-center gap-3.5 text-center">
