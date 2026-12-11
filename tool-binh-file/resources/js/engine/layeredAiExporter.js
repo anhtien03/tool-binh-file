@@ -13,6 +13,7 @@
 import { PDFDocument, PDFName, PDFString, PDFHexString, PDFArray, PDFDict, PDFRawStream, PDFNumber } from 'pdf-lib';
 import { transformContourByRigidMatrixMm } from './cutVectorExporter.js';
 import { LAYER_ROLES, MARK_COLOR_MODES } from './machineCompatibilityProfiles.js';
+import { optimizeStickerCutLayer, TOOLPATH_PRESETS } from './stickerCutToolpath.js';
 
 export const LAYER_SCHEMES = Object.freeze({
   DEFAULT: 'default',
@@ -759,21 +760,53 @@ export async function exportLayeredAiFiles({
           ? sheetGridSource.allLines
           : null;
 
+      const toolpathStart = [markInsetMm, markInsetMm];
+      const toolpathOpts = TOOLPATH_PRESETS.banded.options;
+
       if (gridLines && gridLines.length > 0) {
-        for (const ln of gridLines) {
+        const lineOps = gridLines.map((ln) => ({
+          commands: [
+            { type: 'M', to: [ln.x1, ln.y1] },
+            { type: 'L', to: [ln.x2, ln.y2] },
+          ],
+          closed: false,
+          requires: [],
+          line: true,
+        }));
+        const orderedLines = optimizeStickerCutLayer(lineOps, toolpathStart, toolpathOpts);
+        for (const op of orderedLines) {
+          const p0 = op.commands[0]?.to;
+          const p1 = op.commands.at(-1)?.to;
+          if (!p0 || !p1) continue;
           cutOps.push(
-            `${fmt(ln.x1 * MM_TO_PT)} ${fmt((sheet.heightMm - ln.y1) * MM_TO_PT)} m`,
-            `${fmt(ln.x2 * MM_TO_PT)} ${fmt((sheet.heightMm - ln.y2) * MM_TO_PT)} l`,
+            `${fmt(p0[0] * MM_TO_PT)} ${fmt((sheet.heightMm - p0[1]) * MM_TO_PT)} m`,
+            `${fmt(p1[0] * MM_TO_PT)} ${fmt((sheet.heightMm - p1[1]) * MM_TO_PT)} l`,
             'S'
           );
         }
       } else {
+        const contourOps = [];
         for (const pl of sheet.placements || []) {
           const job = jobMap.get(pl.jobId);
           const cGeo = job?.productionGeometry?.cutTargetMm;
           if (!cGeo) continue;
           const cWorld = transformContourByRigidMatrixMm(cGeo, pl.rigidMatrixMm);
-          const pathStr = contourToPdfPathOps(cWorld?.beziersMm, sheet.heightMm);
+          if (!Array.isArray(cWorld?.beziersMm) || cWorld.beziersMm.length < 2) continue;
+          const firstHole = contourOps.length;
+          if (Array.isArray(cGeo.holesMm)) {
+            for (const hole of cGeo.holesMm) {
+              const hWorld = transformContourByRigidMatrixMm(hole, pl.rigidMatrixMm);
+              if (Array.isArray(hWorld?.beziersMm) && hWorld.beziersMm.length >= 2) {
+                contourOps.push({ commands: hWorld.beziersMm, closed: true, requires: [] });
+              }
+            }
+          }
+          const requires = Array.from({ length: contourOps.length - firstHole }, (_, i) => firstHole + i);
+          contourOps.push({ commands: cWorld.beziersMm, closed: true, requires });
+        }
+        const orderedContours = optimizeStickerCutLayer(contourOps, toolpathStart, toolpathOpts);
+        for (const op of orderedContours) {
+          const pathStr = contourToPdfPathOps(op.commands, sheet.heightMm);
           if (pathStr) cutOps.push(pathStr, 'S');
         }
       }

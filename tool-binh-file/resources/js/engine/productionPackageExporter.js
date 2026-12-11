@@ -20,7 +20,7 @@ import { buildStoreZip } from './rasterSheetExporter.js';
 import { exportV1StickerBatchBundle } from './stickerTabV1Adapter.js';
 import { exportLayeredAiFiles, exportSopPrintAndCutPair } from './layeredAiExporter.js';
 import { buildExactEllipseContourMm, buildExactRoundedRectContourMm } from './stickerPipeline/canonicalShapeFitter.js';
-import { optimizeStickerCutLayer } from './stickerCutToolpath.js';
+import { optimizeStickerCutLayerWithStats, TOOLPATH_PRESETS } from './stickerCutToolpath.js';
 import {
   STICKER_DUPLEX_MODES,
   KNIFE_ROLES,
@@ -235,22 +235,43 @@ function mapCutCommands(commands, mapPoint) {
   );
 }
 
-export function getSheetCutSvgPaths(sheet, knifeRole) {
-  return getSheetCutToolpath(sheet, knifeRole).layers.flatMap(({ role, color, paths }) =>
+export function getSheetCutSvgPaths(sheet, knifeRole, preset = 'banded') {
+  return getSheetCutToolpath(sheet, knifeRole, preset).layers.flatMap(({ role, color, paths }) =>
     paths.map(({ commands, closed }) => ({ role, color, d: beziersToSvgD(commands, closed) }))
   );
 }
 
+export function getSheetCutSvgPathsWithStats(sheet, knifeRole, preset = 'banded') {
+  const tp = getSheetCutToolpath(sheet, knifeRole, preset);
+  const paths = tp.layers.flatMap(({ role, color, paths: layerPaths }) =>
+    layerPaths.map(({ commands, closed }) => ({ role, color, d: beziersToSvgD(commands, closed) }))
+  );
+  return { paths, stats: tp.stats, preset: tp.preset };
+}
+
 const cutToolpathCache = new WeakMap();
 
-export function getSheetCutToolpath(sheet, knifeRole = KNIFE_ROLES.KISS_CUT) {
+export function getSheetCutToolpath(sheet, knifeRole = KNIFE_ROLES.KISS_CUT, preset = 'banded') {
+  const presetKey = TOOLPATH_PRESETS[preset] ? preset : 'banded';
+  const cacheKey = `${knifeRole}:${presetKey}`;
   const cached = sheet && cutToolpathCache.get(sheet);
-  if (cached?.has(knifeRole)) return cached.get(knifeRole);
+  if (cached?.has(cacheKey)) return cached.get(cacheKey);
 
+  const presetOpts = TOOLPATH_PRESETS[presetKey]?.options || {};
   const { kissCutPaths, thruCutPaths } = classifySheetCutPaths(sheet, knifeRole);
   const mark = sheet?.pontMarks?.find(({ cx, cy }) => Number.isFinite(cx) && Number.isFinite(cy));
   const origin = mark ? [mark.cx, mark.cy] : [0, 0];
   let position = origin;
+  const agg = {
+    travelSeconds: 0,
+    baselineTravelSeconds: 0,
+    travelMm: 0,
+    baselineTravelMm: 0,
+    backFeedMm: 0,
+    baselineBackFeedMm: 0,
+    lifts: 0,
+    savedPercent: 0,
+  };
   const layers = [
     [KNIFE_ROLES.KISS_CUT, '#e11d48', kissCutPaths],
     [KNIFE_ROLES.THRU_CUT, '#0284c7', thruCutPaths],
@@ -273,15 +294,34 @@ export function getSheetCutToolpath(sheet, knifeRole = KNIFE_ROLES.KISS_CUT) {
         appendCutSubpaths(operations, contour.beziersMm, contour.closed !== false, requires);
       }
     }
-    const paths = optimizeStickerCutLayer(operations, position);
+    const opt = optimizeStickerCutLayerWithStats(operations, position, presetOpts);
+    const paths = opt.paths;
+    agg.travelSeconds += opt.travelSeconds;
+    agg.baselineTravelSeconds += opt.baselineTravelSeconds;
+    agg.travelMm += opt.travelMm;
+    agg.baselineTravelMm += opt.baselineTravelMm;
+    agg.backFeedMm += opt.backFeedMm;
+    agg.baselineBackFeedMm += opt.baselineBackFeedMm;
+    agg.lifts += opt.lifts;
     const last = paths.at(-1);
     if (last) position = (last.closed ? last.commands[0] : last.commands.at(-1)).to;
     return { role, color, paths };
   });
-  const result = { origin, layers, kissCount: kissCutPaths.length, thruCount: thruCutPaths.length };
+  agg.savedPercent =
+    agg.baselineTravelSeconds > 1e-9
+      ? Math.max(0, ((agg.baselineTravelSeconds - agg.travelSeconds) / agg.baselineTravelSeconds) * 100)
+      : 0;
+  const result = {
+    origin,
+    preset: presetKey,
+    layers,
+    stats: agg,
+    kissCount: kissCutPaths.length,
+    thruCount: thruCutPaths.length,
+  };
   if (sheet) {
     const cache = cached || new Map();
-    cache.set(knifeRole, result);
+    cache.set(cacheKey, result);
     if (!cached) cutToolpathCache.set(sheet, cache);
   }
   return result;

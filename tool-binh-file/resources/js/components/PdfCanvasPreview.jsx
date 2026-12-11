@@ -13,7 +13,7 @@ import {
 import { useDragPan } from '../hooks/useDragPan';
 import { PrepressRulerBar } from './PrintKitUI';
 import StickerToolpathPreview from './StickerToolpathPreview';
-import { getSheetCutSvgPaths } from '../engine/productionPackageExporter';
+import { getSheetCutSvgPathsWithStats } from '../engine/productionPackageExporter';
 import {
   getCachedFileBytes,
   getCachedCanvasPreviewPages,
@@ -75,6 +75,7 @@ export default function PdfCanvasPreview({
   const [loadProgress, setLoadProgress] = useState({ pct: 0, page: 0, total: 0, fileName: '', stage: '' });
   const [cursorMm, setCursorMm] = useState(null);
   const [toolpathOpen, setToolpathOpen] = useState(false);
+  const [toolpathPreset, setToolpathPreset] = useState('banded');
   const [vpBox, setVpBox] = useState({ w: 680, h: 540 });
   const [rulerOrigin, setRulerOrigin] = useState({ x: 40, y: 40 });
   const canvasRef = useRef(null);
@@ -431,10 +432,20 @@ export default function PdfCanvasPreview({
     !inspectedPage && duplexPreviewMode === 'back' && duplexBackDescriptor
       ? duplexBackDescriptor
       : rawActiveSheet;
-  const toolpaths = useMemo(
-    () => rawActiveSheet && !inspectedPage ? getSheetCutSvgPaths(rawActiveSheet, knifeRole) : [],
-    [rawActiveSheet, inspectedPage, knifeRole]
+  const hasSheetCutPaths = Boolean(
+    rawActiveSheet &&
+      !inspectedPage &&
+      ((Array.isArray(rawActiveSheet.stickerCutPaths) && rawActiveSheet.stickerCutPaths.length > 0) ||
+        (Array.isArray(rawActiveSheet.straightGridCutlines?.allLines) && rawActiveSheet.straightGridCutlines.allLines.length > 0))
   );
+  const toolpathBundle = useMemo(
+    () =>
+      toolpathOpen && hasSheetCutPaths
+        ? getSheetCutSvgPathsWithStats(rawActiveSheet, knifeRole, toolpathPreset)
+        : { paths: [], stats: null, preset: toolpathPreset },
+    [toolpathOpen, hasSheetCutPaths, rawActiveSheet, knifeRole, toolpathPreset]
+  );
+  const toolpaths = toolpathBundle.paths;
   useEffect(() => { setToolpathOpen(false); }, [rawActiveSheet, inspectedPage, knifeRole]);
 
   // Measure actual pasteboard container so Fit (100%) always fits inside the visible viewport without clipping
@@ -1455,17 +1466,20 @@ export default function PdfCanvasPreview({
       {toolpathOpen && toolpaths.length > 0 && (
         <StickerToolpathPreview
           paths={toolpaths}
+          stats={toolpathBundle.stats}
+          preset={toolpathPreset}
+          onPresetChange={setToolpathPreset}
           widthMm={sheetDim.width}
           heightMm={sheetDim.height}
           onClose={() => setToolpathOpen(false)}
         />
       )}
-      {toolpaths.length > 0 && (
+      {hasSheetCutPaths && (
         <div className="flex shrink-0 justify-end border-b border-slate-200 bg-white px-3 py-1.5">
           <button
             type="button"
             onClick={() => setToolpathOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+            className="inline-flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
           >
             <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="currentColor">
               <path d="M5 3.5v9l7-4.5z" />
