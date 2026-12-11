@@ -32,9 +32,36 @@ import {
   PRODUCTION_TARGETS,
   CAMERACUT_DEVICE_PROFILES,
   buildPackageManifestPreview,
+  buildSheetCutDxfMm,
+  buildSheetCutSvgMm,
   exportProductionPackage,
+  getSheetCutSvgPaths,
 } from '../resources/js/engine/productionPackageExporter.js';
 import { buildStoreZip } from '../resources/js/engine/rasterSheetExporter.js';
+
+test('CameraCut preview and exports include legacy rectangles, ellipses and open contours', () => {
+  const sheet = {
+    widthMm: 100,
+    heightMm: 60,
+    stickerCutPaths: [
+      { kind: 'rect', x: 10, y: 10, w: 20, h: 15, r: 3 },
+      { kind: 'ellipse', cx: 55, cy: 20, rx: 8, ry: 5 },
+      { kind: 'poly', pts: [[70, 15], [75, 20], [70, 25]], closed: false },
+    ],
+  };
+  const paths = getSheetCutSvgPaths(sheet);
+  assert.equal(paths.length, 3);
+  assert.match(paths[0].d, /^M 13\.0000 10\.0000 .*C .*Z$/);
+  assert.match(paths[1].d, /^M 55\.0000 15\.0000 .*C .*Z$/);
+  assert.equal(paths[2].d, 'M 70.0000 15.0000 L 75.0000 20.0000 L 70.0000 25.0000');
+
+  const { svgText } = buildSheetCutSvgMm(sheet);
+  for (const { d } of paths) assert.ok(svgText.includes(`d="${d}"`));
+  const { dxfText } = buildSheetCutDxfMm(sheet);
+  const entities = dxfText.split('0\nLWPOLYLINE\n').slice(1);
+  assert.equal(entities.length, 3);
+  assert.match(entities[2], /90\n3\n70\n0\n10\n70\.0000\n20\n45\.0000/);
+});
 
 function parseStoreZip(zipBytes) {
   const buf = zipBytes instanceof Uint8Array ? zipBytes : new Uint8Array(zipBytes);
