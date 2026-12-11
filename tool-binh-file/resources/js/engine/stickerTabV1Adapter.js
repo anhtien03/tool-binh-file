@@ -1335,8 +1335,25 @@ export async function buildV1StickerTabPlan({
       0
     );
     const safeGap = 2 * maxPageBleedMm + 0.2;
+    const sharedSourceBytes = isMultiPageSingleSku &&
+      payloadPages.every((pg) => pg.cleanArtworkBytes === payloadPages[0].cleanArtworkBytes);
+    const repeatPayload = sharedSourceBytes
+      ? {
+          ...v1Payload,
+          cleanArtworkCanvas: payloadPages[0].cleanArtworkCanvas || v1Payload.cleanArtworkCanvas,
+          cleanArtworkBytes: payloadPages[0].cleanArtworkBytes || v1Payload.cleanArtworkBytes,
+          sourceSizeMm: payloadPages[0].sourceSizeMm || v1Payload.sourceSizeMm,
+          bleedOffsetMm: maxPageBleedMm,
+          contoursMm: payloadPages.flatMap((pg) => pg.contoursMm || []),
+          flatBleedColors: payloadPages.some((pg) => Array.isArray(pg.flatBleedColors) && pg.flatBleedColors[0])
+            ? payloadPages.map((pg) => (Array.isArray(pg.flatBleedColors) ? pg.flatBleedColors[0] : null))
+            : v1Payload.flatBleedColors || null,
+          pages: undefined,
+        }
+      : v1Payload;
     const sharedConfig = {
       ...config,
+      collation: 'sequential',
       repeatCompleteSets: false,
       gutterX: Math.max(safeGap, Number(config.gutterX) || 0),
       gutterY: Math.max(safeGap, Number(config.gutterY) || 0),
@@ -1348,7 +1365,7 @@ export async function buildV1StickerTabPlan({
     const buildCandidate = async (method) => {
       try {
         return await buildV1StickerTabPlan({
-          v1Payload,
+          v1Payload: repeatPayload,
           config: {
             ...sharedConfig,
             stickerLayout: method === 'grid' ? 'optimal' : 'nesting',
@@ -1357,8 +1374,9 @@ export async function buildV1StickerTabPlan({
             stickerAutoFillSheet: method === 'nesting',
           },
           bleedPolicy: 'strict',
-          runCount,
-          runCountByPage,
+          runCount: 1,
+          runCountByPage: null,
+          quantityByPage: null,
           fillSpareSlots: false,
           resourceStore,
           pipelineCache: candidateCache,
