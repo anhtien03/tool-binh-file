@@ -1054,3 +1054,237 @@ export function QuickStartEmptyState({ onPickTask, onFilesSelected }) {
     </div>
   );
 }
+
+/**
+ * 9. QuickCutPresetCards
+ * Visual SVG preset cards for Bình Cắt Xén: R2 / R4 / R8 / R16 / Namecard / Dutch Cut 2 mặt.
+ */
+export const CUT_QUICK_CARDS = Object.freeze([
+  { id: 'r2', label: 'R2 (1×2)', hint: '2 con/tờ 325×430', cols: 2, rows: 1, layoutType: 'manual' },
+  { id: 'r4', label: 'R4 (2×2)', hint: '4 con/tờ 325×430', cols: 2, rows: 2, layoutType: 'manual' },
+  { id: 'r8', label: 'R8 (4×2)', hint: '8 con/tờ 325×430', cols: 4, rows: 2, layoutType: 'manual' },
+  { id: 'r16', label: 'R16 (4×4)', hint: '16 con/tờ 325×430', cols: 4, rows: 4, layoutType: 'manual' },
+  { id: 'namecard', label: 'Namecard', hint: '90×54 · Lưới chuẩn', cols: 0, rows: 0, layoutType: 'optimal' },
+  { id: 'dutch2m', label: 'Dutch Cut 2M', hint: '0°+90° · 2 mặt', cols: 0, rows: 0, layoutType: 'optimal' },
+]);
+
+export function QuickCutPresetCards({ activeId = '', onSelect }) {
+  const renderSvg = (id) => {
+    if (id === 'r2') {
+      return (
+        <svg viewBox="0 0 44 28" className="w-10 h-6" fill="none">
+          <rect x="2" y="2" width="18" height="24" rx="1.5" stroke="currentColor" strokeWidth="1.4" fill="currentColor" fillOpacity="0.1" />
+          <rect x="24" y="2" width="18" height="24" rx="1.5" stroke="currentColor" strokeWidth="1.4" fill="currentColor" fillOpacity="0.1" />
+        </svg>
+      );
+    }
+    if (id === 'r4') {
+      return (
+        <svg viewBox="0 0 44 28" className="w-10 h-6" fill="none">
+          <rect x="2" y="2" width="18" height="11" rx="1.2" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.1" />
+          <rect x="24" y="2" width="18" height="11" rx="1.2" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.1" />
+          <rect x="2" y="15" width="18" height="11" rx="1.2" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.1" />
+          <rect x="24" y="15" width="18" height="11" rx="1.2" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.1" />
+        </svg>
+      );
+    }
+    if (id === 'r8') {
+      return (
+        <svg viewBox="0 0 44 28" className="w-10 h-6" fill="none">
+          {[0, 1, 2, 3].map((c) =>
+            [0, 1].map((r) => (
+              <rect key={`${c}-${r}`} x={2 + c * 10.5} y={2 + r * 13} width="8.5" height="11" rx="1" stroke="currentColor" strokeWidth="1.15" fill="currentColor" fillOpacity="0.1" />
+            ))
+          )}
+        </svg>
+      );
+    }
+    if (id === 'r16') {
+      return (
+        <svg viewBox="0 0 44 28" className="w-10 h-6" fill="none">
+          {[0, 1, 2, 3].map((c) =>
+            [0, 1, 2, 3].map((r) => (
+              <rect key={`${c}-${r}`} x={2 + c * 10.5} y={2 + r * 6.3} width="8.5" height="4.8" rx="0.7" stroke="currentColor" strokeWidth="1" fill="currentColor" fillOpacity="0.12" />
+            ))
+          )}
+        </svg>
+      );
+    }
+    if (id === 'namecard') {
+      return (
+        <svg viewBox="0 0 44 28" className="w-10 h-6" fill="none">
+          {[0, 1, 2].map((c) =>
+            [0, 1, 2].map((r) => (
+              <rect key={`${c}-${r}`} x={2 + c * 13.8} y={2 + r * 8.5} width="11.8" height="6.8" rx="1" stroke="currentColor" strokeWidth="1.15" fill="currentColor" fillOpacity="0.1" />
+            ))
+          )}
+        </svg>
+      );
+    }
+    return (
+      <svg viewBox="0 0 44 28" className="w-10 h-6" fill="none">
+        <rect x="2" y="2" width="13" height="11" rx="1" stroke="currentColor" strokeWidth="1.2" fill="currentColor" fillOpacity="0.1" />
+        <rect x="17" y="2" width="13" height="11" rx="1" stroke="currentColor" strokeWidth="1.2" fill="currentColor" fillOpacity="0.1" />
+        <rect x="2" y="15" width="13" height="11" rx="1" stroke="currentColor" strokeWidth="1.2" fill="currentColor" fillOpacity="0.1" />
+        <rect x="17" y="15" width="13" height="11" rx="1" stroke="currentColor" strokeWidth="1.2" fill="currentColor" fillOpacity="0.1" />
+        <rect x="33" y="2" width="9" height="11" rx="1" stroke="#d97706" strokeWidth="1.3" fill="#d97706" fillOpacity="0.15" />
+        <rect x="33" y="15" width="9" height="11" rx="1" stroke="#d97706" strokeWidth="1.3" fill="#d97706" fillOpacity="0.15" />
+      </svg>
+    );
+  };
+
+  return (
+    <div className="grid grid-cols-3 gap-1.5" role="radiogroup" aria-label="Mẫu bình cắt xén nhanh">
+      {CUT_QUICK_CARDS.map((card) => {
+        const active = activeId === card.id;
+        return (
+          <button
+            key={card.id}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            title={card.hint}
+            data-testid={`cut-quick-card-${card.id}`}
+            onClick={() => onSelect && onSelect(card.id)}
+            className={`flex flex-col items-center justify-center gap-0.5 px-1.5 py-1.5 rounded-lg border transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#087F5B] ${
+              active ? ACTIVE_CARD_CLS : IDLE_CARD_CLS
+            }`}
+          >
+            {renderSvg(card.id)}
+            <span className="text-[10px] font-bold leading-tight text-center">{card.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * 10. StickerLayoutCardPicker
+ * 4 visual SVG cards for Bình Tem Bế: Lưới thẳng / Tự xoay 0–90° / Tổ Ong / Lồng ghép.
+ */
+export function StickerLayoutCardPicker({ value = 'optimal', allowNesting = true, onChange }) {
+  const options = [
+    {
+      id: 'simple',
+      label: 'Lưới thẳng',
+      tip: 'Xếp hàng cột thẳng 0° (nhanh, dễ bế 1 dao)',
+      svg: (
+        <svg viewBox="0 0 40 26" className="w-9 h-6" fill="none">
+          {[0, 1, 2].map((c) =>
+            [0, 1].map((r) => (
+              <rect key={`${c}-${r}`} x={3 + c * 12} y={3 + r * 11} width="9.5" height="8.5" rx="1.2" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.1" />
+            ))
+          )}
+        </svg>
+      ),
+    },
+    {
+      id: 'optimal',
+      label: 'Tự xoay 0–90°',
+      tip: 'Tự động xoay 0°/90° tối ưu số con/tờ',
+      svg: (
+        <svg viewBox="0 0 40 26" className="w-9 h-6" fill="none">
+          <rect x="3" y="3" width="11" height="8.5" rx="1.2" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.1" />
+          <rect x="16" y="3" width="11" height="8.5" rx="1.2" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.1" />
+          <rect x="3" y="14" width="11" height="8.5" rx="1.2" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.1" />
+          <rect x="16" y="14" width="11" height="8.5" rx="1.2" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.1" />
+          <rect x="29.5" y="3" width="7.5" height="19.5" rx="1.2" stroke="currentColor" strokeWidth="1.3" strokeDasharray="2 1.2" fill="currentColor" fillOpacity="0.16" />
+        </svg>
+      ),
+    },
+    {
+      id: 'honeycomb',
+      label: 'Tổ Ong',
+      tip: 'Xếp so le lục giác (tối ưu tem tròn / oval)',
+      svg: (
+        <svg viewBox="0 0 40 26" className="w-9 h-6" fill="none">
+          <circle cx="9" cy="8" r="4.5" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.1" />
+          <circle cx="20" cy="8" r="4.5" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.1" />
+          <circle cx="31" cy="8" r="4.5" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.1" />
+          <circle cx="14.5" cy="18" r="4.5" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.16" />
+          <circle cx="25.5" cy="18" r="4.5" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.16" />
+        </svg>
+      ),
+    },
+    ...(allowNesting
+      ? [
+          {
+            id: 'nesting',
+            label: 'Lồng ghép',
+            tip: 'Lồng khớp hình thật True-Shape 0°/90°/180°/270°',
+            svg: (
+              <svg viewBox="0 0 40 26" className="w-9 h-6" fill="none">
+                <path d="M4 21 L12 5 L20 21 Z" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.1" />
+                <path d="M16 5 L24 21 L32 5 Z" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.16" />
+                <circle cx="34" cy="18" r="3.5" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.12" />
+              </svg>
+            ),
+          },
+        ]
+      : []),
+  ];
+
+  return (
+    <div className="grid grid-cols-2 gap-1.5" role="radiogroup" aria-label="Kiểu xếp tem">
+      {options.map((opt) => {
+        const active = value === opt.id;
+        return (
+          <button
+            key={opt.id}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            title={opt.tip}
+            data-testid={`sticker-layout-card-${opt.id}`}
+            onClick={() => onChange && onChange(opt.id)}
+            className={`flex items-center gap-2 px-2 py-1.5 rounded-lg border text-left transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#087F5B] ${
+              active ? ACTIVE_CARD_CLS : IDLE_CARD_CLS
+            }`}
+          >
+            <span className="shrink-0">{opt.svg}</span>
+            <span className="text-[11px] font-bold leading-tight truncate">{opt.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * 11. DuplexFlipDiagram
+ * Clear visual schematic of sheet flip axis (Trái ↔ Phải vs Đầu ↔ Chân) + Back text reading direction.
+ */
+export function DuplexFlipDiagram({ mirrorAxis = 'horizontal', mirrorArtwork = false }) {
+  const isVert = mirrorAxis === 'vertical';
+  return (
+    <div className="rounded-lg border border-slate-200 bg-white p-2 flex items-center gap-2.5 text-[10px]">
+      <svg viewBox="0 0 76 42" className="w-[72px] h-[40px] shrink-0 text-[#087F5B]" fill="none">
+        <rect x="3" y="4" width="28" height="34" rx="2" stroke="#64748B" strokeWidth="1.3" fill="#F8FAFC" />
+        <text x="8" y="18" fontSize="8" fontWeight="700" fill="#0F172A">ABC</text>
+        <text x="9" y="31" fontSize="6.5" fontWeight="700" fill="#64748B">TRƯỚC</text>
+        {isVert ? (
+          <path d="M33 21 H43 M38 14 L38 28 M35.5 25 L38 28.5 L40.5 25" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+        ) : (
+          <path d="M33 21 H43 M40 18 L43.5 21 L40 24 M36 18 L32.5 21 L36 24" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+        )}
+        <rect x="45" y="4" width="28" height="34" rx="2" stroke="currentColor" strokeWidth="1.4" fill="#DDF5EC" fillOpacity="0.45" />
+        <g transform={mirrorArtwork ? 'translate(73,0) scale(-1,1)' : undefined}>
+          <text x={mirrorArtwork ? '8' : '50'} y={isVert && !mirrorArtwork ? '27' : '18'} fontSize="8" fontWeight="700" fill="#064E3B">
+            ABC
+          </text>
+        </g>
+        <text x="53" y="34" fontSize="6.5" fontWeight="700" fill="#064E3B">SAU</text>
+      </svg>
+      <div className="min-w-0 leading-snug text-slate-600">
+        <div className="font-bold text-slate-800">
+          {isVert ? 'Lật dọc (Đầu ↔ Chân)' : 'Lật ngang (Trái ↔ Phải)'}
+        </div>
+        <div>
+          Vị trí tem đảo theo trục tờ · Chữ mặt sau:{' '}
+          <strong className="text-[#064E3B]">{mirrorArtwork ? 'Phản chiếu gương' : 'Đọc thuận'}</strong>
+        </div>
+      </div>
+    </div>
+  );
+}

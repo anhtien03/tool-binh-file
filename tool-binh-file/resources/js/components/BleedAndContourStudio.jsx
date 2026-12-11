@@ -236,6 +236,14 @@ export default function BleedAndContourStudio({
   const [cleanPrintedOutlines, setCleanPrintedOutlines] = useState(true); // Auto-remove broken 1px gray outlines & merge close satellites
   const [ignoreCornerMarks, setIgnoreCornerMarks] = useState(true);
   const [contoursMm, setContoursMm] = useState([]);
+  const [approvedContourSig, setApprovedContourSig] = useState('');
+
+  const currentContourApprovalSig = useMemo(() => {
+    const count = Array.isArray(contoursMm) ? contoursMm.length : 0;
+    const firstPt = count > 0 && contoursMm[0]?.[0] ? `${Number(contoursMm[0][0][0] || 0).toFixed(2)},${Number(contoursMm[0][0][1] || 0).toFixed(2)}` : 'none';
+    return `${sourceFile?.name || ''}|${count}|${Number(sizeMm.w || 0).toFixed(2)}x${Number(sizeMm.h || 0).toFixed(2)}|${Number(bleedOffsetMm || 0).toFixed(2)}|${showBleedContour ? 1 : 0}|${firstPt}|${manualMaskRevision}`;
+  }, [sourceFile?.name, contoursMm, sizeMm.w, sizeMm.h, bleedOffsetMm, showBleedContour, manualMaskRevision]);
+  const isContourApproved = Boolean(approvedContourSig && approvedContourSig === currentContourApprovalSig && contoursMm.length > 0);
 
   // Sample a bleed color for each sticker unless a manual color is set.
   const resolvedPerStickerColors = useMemo(() => {
@@ -1081,9 +1089,12 @@ export default function BleedAndContourStudio({
         c.width = img.width;
         c.height = img.height;
         c.getContext('2d', { willReadFrequently: true }).drawImage(img, 0, 0);
-        // Cut-ready transparent PNGs AND multi-sticker white-bg sheets auto-activate flagship PNG_ALPHA smooth vector + Auto-Split mode + 0mm exact Cut Line!
+        // Cut-ready transparent PNGs AND multi-sticker white-bg sheets auto-activate flagship PNG_ALPHA smooth vector + Auto-Split mode + 0mm exact Cut Line + 2mm default bleed!
         setDielineMode(DIELINE_MODES.PNG_ALPHA);
         setOffsetMm(0);
+        setBleedOffsetMm(2);
+        setShowBleedContour(true);
+        setApprovedContourSig('');
         setRenderedCanvas(c);
         tryRestoreFrameVerifiedCustomCuts(file, c.width, c.height, resolvedSize);
         setCachedBleedStudioDoc(file, {
@@ -5746,22 +5757,37 @@ export default function BleedAndContourStudio({
             </div>
           )}
 
-          {/* Phase 2 Green Handoff Card (Exact Image 1 UX: Đã tạo bù xén thành công -> Chọn kiểu dàn trang) */}
+          {/* Phase 2 Green Handoff Card: Nguồn nhận diện -> Duyệt đường bế -> Bình tem V1 */}
           {renderedCanvas && contoursMm.length > 0 && !contourProvenance.requiresUserConfirmation && (
             <div className="rounded-2xl border border-emerald-200 bg-[#E6F4EF]/55 p-3 flex flex-col gap-2.5 mt-1">
               <div className="flex items-start gap-2">
-                <span className="w-6 h-6 rounded-full bg-emerald-100 text-[#146C53] flex items-center justify-center text-xs font-bold shrink-0">
+                <span className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${isContourApproved ? 'bg-[#087F5B] text-white' : 'bg-emerald-100 text-[#146C53]'}`}>
                   ✓
                 </span>
-                <div>
+                <div className="min-w-0 flex-1">
                   <div className="text-xs font-bold text-[#146C53]">
-                    Đã tạo bù xén thành công ({contoursMm.length} tem)!
+                    {isContourApproved
+                      ? `Đã duyệt đường bế (${contoursMm.length} tem)`
+                      : `Đã nhận diện ${contoursMm.length} tem · Bleed ${showBleedContour ? Number(bleedOffsetMm).toFixed(1) : '0.0'} mm`}
                   </div>
-                  <div className="text-[11px] text-slate-500">
-                    Bước tiếp theo: Chọn kiểu dàn trang (Imposition)
+                  <div className="text-[10.5px] font-mono text-slate-600 mt-0.5">
+                    {Number(sizeMm.w || 0).toFixed(1)}×{Number(sizeMm.h || 0).toFixed(1)} mm · {actualDpi} DPI
+                    {dpiReport?.source === 'embedded_phys' ? ' (DPI gốc)' : ' (DPI tạm tính)'}
                   </div>
                 </div>
               </div>
+
+              {!isContourApproved && (
+                <button
+                  type="button"
+                  data-testid="approve-cutline-btn"
+                  onClick={() => setApprovedContourSig(currentContourApprovalSig)}
+                  disabled={loading || contoursMm.length === 0}
+                  className="w-full py-2 px-3 rounded-xl bg-[#087F5B] hover:bg-[#064E3B] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-xs transition-colors"
+                >
+                  <span>✓ Duyệt đường bế ({contoursMm.length} tem · Bleed {showBleedContour ? Number(bleedOffsetMm).toFixed(1) : '0'} mm)</span>
+                </button>
+              )}
 
               {sourceType === 'pdf' && totalPdfPages > 1 && (() => {
                 const allPageNums = Array.from({ length: totalPdfPages }, (_, i) => i + 1);
@@ -6013,18 +6039,27 @@ export default function BleedAndContourStudio({
                   <>
                     <button
                       type="button"
+                      data-testid="handoff-to-impose-v1-btn"
                       onClick={() => triggerV1Handoff(false)}
                       disabled={loading || contoursMm.length === 0}
-                      className="w-full p-2.5 rounded-xl bg-white hover:bg-emerald-50/60 border border-slate-200 hover:border-[#146C53] flex items-center justify-between gap-2 text-left transition-all cursor-pointer shadow-2xs"
+                      className={`w-full p-2.5 rounded-xl border flex items-center justify-between gap-2 text-left transition-all cursor-pointer shadow-2xs ${
+                        isContourApproved
+                          ? 'bg-[#087F5B] hover:bg-[#064E3B] border-[#087F5B] text-white'
+                          : 'bg-white hover:bg-emerald-50/60 border-slate-200 hover:border-[#146C53] text-slate-800'
+                      }`}
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <span className="text-lg shrink-0">✂️</span>
                         <div className="min-w-0">
-                          <div className="text-xs font-bold text-slate-800">Bình bài Bế Tem</div>
-                          <div className="text-[11px] text-slate-500 truncate">Chuyển sang tab Bình Tem V1 · Giữ nguyên Bézier gốc</div>
+                          <div className={`text-xs font-bold ${isContourApproved ? 'text-white' : 'text-slate-800'}`}>
+                            Bình tem (Bình bài Bế Tem V1)
+                          </div>
+                          <div className={`text-[11px] truncate ${isContourApproved ? 'text-emerald-100' : 'text-slate-500'}`}>
+                            Mang theo artwork, CUT Bézier gốc, màu bleed &amp; kích thước
+                          </div>
                         </div>
                       </div>
-                      <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-extrabold shrink-0">
+                      <span className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold shrink-0 ${isContourApproved ? 'bg-white/20 text-white' : 'bg-emerald-100 text-emerald-800'}`}>
                         V1
                       </span>
                     </button>

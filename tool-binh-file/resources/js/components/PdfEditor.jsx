@@ -11,11 +11,15 @@ const BleedAndContourStudio = React.lazy(() => import('./BleedAndContourStudio')
 import {
   FlowPatternPicker,
   BookBindingPicker,
+  AlignmentGridPicker,
   MarkShapePicker,
   SafeZoneCornerPicker,
   StudioSwitcherMenu,
   ExportSplitButton,
   QuickStartEmptyState,
+  QuickCutPresetCards,
+  StickerLayoutCardPicker,
+  DuplexFlipDiagram,
 } from './VisualControls';
 import { PkIcon, PkShortcutsModal } from './PrintKitUI';
 import {
@@ -78,8 +82,23 @@ import {
 import { ROTATION_MODES, CLUSTER_MODES } from '../engine/smartImpositionPlanner';
 import {
   buildDuplexMirrorStickerPdf,
+  buildDuplexThroughCutStickerPdf,
+  buildDuplexPreviewSheetDescriptor,
   DUPLEX_MIRROR_AXES,
+  STICKER_DUPLEX_MODES,
+  KNIFE_ROLES,
 } from '../engine/duplexStickerExtension';
+import {
+  assessPdfBleedReadiness,
+  applyMirrorBleedToPdfBytes,
+} from '../engine/mirrorBleedPdfExtension';
+import {
+  PRODUCTION_TARGETS,
+  PRODUCTION_TARGET_META,
+  CAMERACUT_DEVICE_PROFILES,
+  buildPackageManifestPreview,
+  exportProductionPackage,
+} from '../engine/productionPackageExporter';
 import {
   QUICK_IMPOSITION_PRESETS,
   splitSheetwisePlatesPdf,
@@ -390,9 +409,37 @@ export default function PdfEditor() {
   const [bookletTwoUpMode, setBookletTwoUpMode] = useState('off');
   const [bookletBackToBack180, setBookletBackToBack180] = useState(false);
 
-  // Wave 1 Card 13: Duplex Mirror Sticker (Bế rớt 2 mặt lật gương)
-  const [stickerDuplexMirror, setStickerDuplexMirror] = useState(false);
+  // Wave 1 Card 13 + Stage B: Duplex Through-Cut CNC Sticker (1 mặt / 2 mặt cùng nội dung / 2 mặt khác nội dung)
+  const [stickerDuplexMode, setStickerDuplexMode] = useState(STICKER_DUPLEX_MODES.SIMPLEX);
+  const stickerDuplexMirror = stickerDuplexMode !== STICKER_DUPLEX_MODES.SIMPLEX;
+  const setStickerDuplexMirror = useCallback((enabled) => {
+    setStickerDuplexMode((prev) =>
+      enabled ? (prev === STICKER_DUPLEX_MODES.SIMPLEX ? STICKER_DUPLEX_MODES.SAME_CONTENT : prev) : STICKER_DUPLEX_MODES.SIMPLEX
+    );
+  }, []);
   const [stickerMirrorAxis, setStickerMirrorAxis] = useState(DUPLEX_MIRROR_AXES.HORIZONTAL);
+  const [stickerBackArtworkMirrored, setStickerBackArtworkMirrored] = useState(false); // default false -> back text reads right-way-up
+  const [stickerBackOffsetXmm, setStickerBackOffsetXmm] = useState(0);
+  const [stickerBackOffsetYmm, setStickerBackOffsetYmm] = useState(0);
+  const [stickerBackSource, setStickerBackSource] = useState(null); // { fileName, mimeType, bytes, img, pageIndex }
+  const [duplexPreviewMode, setDuplexPreviewMode] = useState('front'); // 'front' | 'back' | 'duplex_overlay' | 'cut_only'
+  const [stickerKnifeRole, setStickerKnifeRole] = useState(KNIFE_ROLES.KISS_CUT); // 'kiss_cut' | 'thru_cut' | 'both'
+
+  // Stage A & C: Unified Intake Errors, Preview Layer Toggles, Error Zoom, Mirror Bleed & 1-Click Production Package
+  const [intakeErrors, setIntakeErrors] = useState([]);
+  const [showArtworkLayer, setShowArtworkLayer] = useState(true);
+  const [showCutLayer, setShowCutLayer] = useState(true);
+  const [showMarksLayer, setShowMarksLayer] = useState(true);
+  const [focusRectMm, setFocusRectMm] = useState(null);
+  const [activeCutQuickCard, setActiveCutQuickCard] = useState('');
+  const [previewMirrorBleed, setPreviewMirrorBleed] = useState(false);
+  const [applyMirrorBleedOnExport, setApplyMirrorBleedOnExport] = useState(false);
+  const [mirrorBleedMm, setMirrorBleedMm] = useState(2);
+  const [productionTarget, setProductionTarget] = useState(PRODUCTION_TARGETS.CAMERACUT);
+  const [cameraCutIncludeSvg, setCameraCutIncludeSvg] = useState(true);
+  const [cameraCutIncludeDxf, setCameraCutIncludeDxf] = useState(true);
+  const [illustratorIncludeJsx, setIllustratorIncludeJsx] = useState(false);
+  const [activeMachineChoice, setActiveMachineChoice] = useState('graphtec'); // 'graphtec' | 'avitech' | 'cameracut'
 
   // --- Sticker Die-Cut Settings ('sticker' mode) ---
   const [stickerUnit, setStickerUnit] = useState('single'); // 'single' (Từng tem) | 'sheet' (Nguyên tấm decal)
@@ -577,18 +624,140 @@ export default function PdfEditor() {
   }, []);
 
   const handleAddFiles = (fileList) => {
-    const valid = Array.from(fileList || []).filter(
-      (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
-    );
-    if (valid.length === 0) return;
+    const rawList = Array.from(fileList || []);
+    if (rawList.length === 0) return;
 
-    const newEntries = valid.map((file, i) => ({
+    const validPdfs = [];
+    const validImages = [];
+    const newErrors = [];
+
+    for (const f of rawList) {
+      const name = String(f?.name || 'file');
+      const lower = name.toLowerCase();
+      if (!f || f.size === 0) {
+        newErrors.push({
+          id: `err-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          fileName: name,
+          message: 'File rỗng (0 byte) hoặc không thể đọc.',
+        });
+        continue;
+      }
+      const isPdf = f.type === 'application/pdf' || lower.endsWith('.pdf');
+      const isImage =
+        f.type === 'image/png' ||
+        f.type === 'image/jpeg' ||
+        lower.endsWith('.png') ||
+        lower.endsWith('.jpg') ||
+        lower.endsWith('.jpeg');
+      if (isPdf) {
+        validPdfs.push(f);
+      } else if (isImage) {
+        validImages.push(f);
+      } else {
+        newErrors.push({
+          id: `err-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          fileName: name,
+          message: 'Định dạng chưa hỗ trợ. Vui lòng chọn PDF, PNG hoặc JPG.',
+        });
+      }
+    }
+
+    if (newErrors.length > 0) {
+      setIntakeErrors((prev) => [...newErrors, ...prev].slice(0, 6));
+    }
+
+    if (validImages.length > 0) {
+      const imgFile = validImages[0];
+      setLastBleedStudioFile(imgFile);
+      setActiveStudio('bleed');
+      setShowSettingsPanel(true);
+      setError(null);
+      setSuccess(false);
+      return;
+    }
+
+    if (validPdfs.length === 0) return;
+
+    const newEntries = validPdfs.map((file, i) => ({
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${i}`,
       file,
     }));
     setSourceFiles((prev) => [...prev, ...newEntries]);
     setError(null);
     setSuccess(false);
+  };
+
+  const handleLoadStickerBackFile = async (file) => {
+    if (!file) return;
+    const name = String(file.name || 'mat-sau');
+    const lower = name.toLowerCase();
+    if (file.size === 0) {
+      setIntakeErrors((prev) => [{ id: `back-${Date.now()}`, fileName: name, message: 'File mặt sau rỗng (0 byte).' }, ...prev].slice(0, 6));
+      return;
+    }
+    const isPdf = file.type === 'application/pdf' || lower.endsWith('.pdf');
+    const isImage =
+      file.type === 'image/png' ||
+      file.type === 'image/jpeg' ||
+      lower.endsWith('.png') ||
+      lower.endsWith('.jpg') ||
+      lower.endsWith('.jpeg');
+    if (!isPdf && !isImage) {
+      setIntakeErrors((prev) => [{ id: `back-${Date.now()}`, fileName: name, message: 'Mặt sau chỉ nhận PNG, JPG hoặc PDF.' }, ...prev].slice(0, 6));
+      return;
+    }
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let img = null;
+      if (isImage) {
+        const url = URL.createObjectURL(file);
+        img = new Image();
+        img.src = url;
+        await new Promise((resolve, reject) => {
+          img.onload = resolve;
+          img.onerror = () => reject(new Error('Không thể giải mã ảnh mặt sau (file bị hỏng).'));
+        });
+        URL.revokeObjectURL(url);
+      }
+      setStickerBackSource({
+        fileName: name,
+        mimeType: isPdf ? 'application/pdf' : file.type || (lower.endsWith('.png') ? 'image/png' : 'image/jpeg'),
+        bytes,
+        img,
+        pageIndex: 0,
+      });
+      setStickerDuplexMode(STICKER_DUPLEX_MODES.DIFF_CONTENT);
+      setError(null);
+    } catch (err) {
+      setIntakeErrors((prev) => [{ id: `back-${Date.now()}`, fileName: name, message: err?.message || 'Không thể đọc file mặt sau.' }, ...prev].slice(0, 6));
+    }
+  };
+
+  const handleSelectCutQuickCard = (cardId) => {
+    setActiveCutQuickCard(cardId);
+    setActiveStudio('namecard');
+    setKeepOriginalSize(true);
+    setPaperSizeKey('D325x430');
+    setOrientation('landscape');
+    setMarginTop(8);
+    setMarginBottom(8);
+    setMarginLeft(8);
+    setMarginRight(8);
+    setMarkStyle('western');
+    if (cardId === 'r2') {
+      setLayoutType('manual'); setCols(2); setRows(1); setGutterX(3); setGutterY(3); setFinishedSizePreset('auto'); setTargetTrimW(''); setTargetTrimH('');
+    } else if (cardId === 'r4') {
+      setLayoutType('manual'); setCols(2); setRows(2); setGutterX(3); setGutterY(3); setFinishedSizePreset('auto'); setTargetTrimW(''); setTargetTrimH('');
+    } else if (cardId === 'r8') {
+      setLayoutType('manual'); setCols(4); setRows(2); setGutterX(2); setGutterY(2); setFinishedSizePreset('auto'); setTargetTrimW(''); setTargetTrimH('');
+    } else if (cardId === 'r16') {
+      setLayoutType('manual'); setCols(4); setRows(4); setGutterX(2); setGutterY(2); setFinishedSizePreset('auto'); setTargetTrimW(''); setTargetTrimH('');
+    } else if (cardId === 'namecard') {
+      applyNamecardPreset('d325_90x54');
+    } else if (cardId === 'dutch2m') {
+      const dutchPreset = QUICK_IMPOSITION_PRESETS.find((p) => p.id === 'monkey_dutch_namecard_2sided');
+      if (dutchPreset) handleApplyQuickPreset(dutchPreset);
+    }
   };
 
   const handlePagesSynced = (flatPages, fileGroups) => {
@@ -1701,6 +1870,32 @@ export default function PdfEditor() {
     [decalSubstrateId, activeSheetW, activeSheetH]
   );
 
+  const applyMachineChoice = useCallback(
+    (choice) => {
+      setActiveMachineChoice(choice);
+      if (choice === 'graphtec') {
+        applySopMachinePreset(SOP_MACHINE_IDS.GRAPHTEC);
+        setProductionTarget(PRODUCTION_TARGETS.WORKSHOP_SOP);
+      } else if (choice === 'avitech') {
+        applySopMachinePreset(SOP_MACHINE_IDS.AVITECH);
+        setProductionTarget(PRODUCTION_TARGETS.WORKSHOP_SOP);
+      } else if (choice === 'cameracut') {
+        setSopMachineId('custom');
+        setMachineProfileId('cn_circle');
+        setPontType('circle5mm');
+        setPontMarginMm(10);
+        setPontSizeMm(5);
+        setSafeZoneCornerStyle(SAFE_ZONE_CORNER_STYLES.NOTCH_90);
+        setMarginTop(10);
+        setMarginBottom(10);
+        setMarginLeft(10);
+        setMarginRight(10);
+        setProductionTarget(PRODUCTION_TARGETS.CAMERACUT);
+      }
+    },
+    [applySopMachinePreset]
+  );
+
   const handleDecalSubstrateChange = useCallback(
     (nextDecalId) => {
       setDecalSubstrateId(nextDecalId);
@@ -1999,6 +2194,216 @@ export default function PdfEditor() {
     };
   }, [plan, effectiveStraightGrid1Dao, straightGridSummary, currentSheetIndex]);
 
+  const pdfBleedAssessment = useMemo(
+    () =>
+      assessPdfBleedReadiness(pdfPages, {
+        targetTrimW: mode === 'grid' && finishedSizePreset !== 'auto' ? Number(targetTrimW) || 0 : 0,
+        targetTrimH: mode === 'grid' && finishedSizePreset !== 'auto' ? Number(targetTrimH) || 0 : 0,
+        autoCropInk,
+        bleedMm,
+      }),
+    [pdfPages, mode, finishedSizePreset, targetTrimW, targetTrimH, autoCropInk, bleedMm]
+  );
+
+  const activeDeviceProfile = useMemo(() => {
+    if (activeMachineChoice === 'graphtec' || sopMachineId === 'graphtec_sop') {
+      return CAMERACUT_DEVICE_PROFILES.graphtec_arms;
+    }
+    if (activeMachineChoice === 'avitech' || sopMachineId === 'avitech_sop') {
+      return CAMERACUT_DEVICE_PROFILES.avitech_camera;
+    }
+    return CAMERACUT_DEVICE_PROFILES.cameracut_standard;
+  }, [activeMachineChoice, sopMachineId]);
+
+  const duplexBackDescriptor = useMemo(() => {
+    if (mode !== 'sticker' || !stickerDuplexMirror) return null;
+    const sheets = canvasPreviewPlan?.sheets || [];
+    const activeFront = sheets[Math.min(currentSheetIndex, Math.max(0, sheets.length - 1))] || null;
+    if (!activeFront) return null;
+    return buildDuplexPreviewSheetDescriptor(activeFront, {
+      mirrorAxis: stickerMirrorAxis,
+      mirrorArtwork: stickerBackArtworkMirrored,
+      backOffsetXmm: stickerBackOffsetXmm,
+      backOffsetYmm: stickerBackOffsetYmm,
+    });
+  }, [
+    mode,
+    stickerDuplexMirror,
+    canvasPreviewPlan,
+    currentSheetIndex,
+    stickerMirrorAxis,
+    stickerBackArtworkMirrored,
+    stickerBackOffsetXmm,
+    stickerBackOffsetYmm,
+  ]);
+
+  const isExportSynced =
+    !isRecomputingPlan &&
+    !v1PlanLoading &&
+    !loading &&
+    !exporting &&
+    (isV1StickerActive ? Boolean(v1PlanState?.supported && v1PlanState?.checkpoint) : sourceFiles.length > 0 && plan.sheets.length > 0);
+
+  const packageManifestPreview = useMemo(() => {
+    const base = isV1StickerActive
+      ? v1StickerPayload?.sourceFileName || 'tem'
+      : sourceFiles[0]?.file?.name || 'tem';
+    return buildPackageManifestPreview({
+      targetId: productionTarget,
+      baseName: base,
+      sheetCount: Math.max(1, plan?.sheets?.length || 1),
+      duplexMode: stickerDuplexMode,
+      knifeRole: stickerKnifeRole,
+      includeDxf: cameraCutIncludeDxf,
+      includeSvg: cameraCutIncludeSvg,
+      includeIllustratorJsx: illustratorIncludeJsx,
+      deviceProfile: activeDeviceProfile,
+    });
+  }, [
+    isV1StickerActive,
+    v1StickerPayload?.sourceFileName,
+    sourceFiles,
+    productionTarget,
+    plan?.sheets?.length,
+    stickerDuplexMode,
+    stickerKnifeRole,
+    cameraCutIncludeDxf,
+    cameraCutIncludeSvg,
+    illustratorIncludeJsx,
+    activeDeviceProfile,
+  ]);
+
+  const stickerYieldMetrics = useMemo(() => {
+    const perSheet = Math.max(0, Number(v1PlanState?.summary?.stickersPerSheet ?? plan?.summary?.itemsPerSheet) || 0);
+    const parsedReq = parseInt((stickerQtyInput || '').trim(), 10);
+    const reqTotal = Number.isFinite(parsedReq) && parsedReq > 0 ? parsedReq : 0;
+    const sheetsNeeded =
+      Number(v1PlanState?.summary?.physicalSheets) ||
+      (reqTotal > 0 && perSheet > 0 ? Math.ceil(reqTotal / perSheet) : Math.max(1, plan?.sheets?.length || 1));
+    const produced = perSheet * sheetsNeeded;
+    const spare = reqTotal > 0 ? Math.max(0, produced - reqTotal) : 0;
+    return { perSheet, reqTotal, sheetsNeeded, produced, spare };
+  }, [v1PlanState?.summary, plan?.summary?.itemsPerSheet, plan?.sheets?.length, stickerQtyInput]);
+
+  const handleJumpToIssueOnPreview = useCallback(
+    (issueText = '', kind = 'cut_overlap') => {
+      const sheets = canvasPreviewPlan?.sheets || [];
+      const sh = sheets[Math.min(currentSheetIndex, Math.max(0, sheets.length - 1))] || sheets[0];
+      if (!sh || !Array.isArray(sh.placements) || sh.placements.length === 0) return;
+      const numMatch = String(issueText || '').match(/#(\d+)/);
+      const targetIdx = numMatch ? Math.max(0, Math.min(sh.placements.length - 1, parseInt(numMatch[1], 10) - 1)) : 0;
+      const pl = sh.placements[targetIdx] || sh.placements[0];
+      if (!pl) return;
+      setZoom((z) => Math.max(2.2, z));
+      setFocusRectMm({
+        xMm: pl.x ?? pl.xMm ?? 0,
+        yMm: pl.y ?? pl.yMm ?? 0,
+        wMm: pl.trimW ?? pl.wMm ?? 20,
+        hMm: pl.trimH ?? pl.hMm ?? 20,
+        kind,
+        label: numMatch ? `Vị trí #${numMatch[1]}` : 'Vị trí cần kiểm tra',
+      });
+    },
+    [canvasPreviewPlan, currentSheetIndex]
+  );
+
+  // Auto-collapse Left Pages Sidebar on narrow viewports so center preview stays prioritized
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onResize = () => {
+      if (window.innerWidth < 1120) {
+        setShowPagesSidebar(false);
+      }
+    };
+    onResize();
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const handleExportProductionPackage = async () => {
+    if (!isExportSynced) return;
+    if (!isV1StickerActive) {
+      await handleDownload('print');
+      return;
+    }
+    setLoading(true);
+    setExporting(true);
+    setError(null);
+    setSuccess(false);
+    try {
+      const base = (v1StickerPayload?.sourceFileName || 'tem').replace(/\.[^.]+$/, '');
+      const resolvedLayerScheme = sopMachineId === 'avitech_sop' ? 'avitech_vn' : 'graphtec_vn';
+      const resolvedStrokeMm =
+        sopMachineId === 'avitech_sop' ? 0.40 : activeMachineProfile?.strokeMm ?? 1.0;
+      const resolvedOrientationDots =
+        sopMachineId === 'avitech_sop' ? true : Boolean(activeMachineProfile?.orientationDots);
+      const resolvedOrientationDotsCount =
+        sopMachineId === 'avitech_sop'
+          ? 2
+          : activeMachineProfile?.orientationDotsCount ?? (activeMachineProfile?.orientationDots ? 3 : 0);
+
+      const pkg = await exportProductionPackage({
+        targetId: productionTarget,
+        v1PlanState,
+        baseName: base,
+        duplexConfig: {
+          duplexMode: stickerDuplexMode,
+          mirrorAxis: stickerMirrorAxis,
+          mirrorArtwork: stickerBackArtworkMirrored,
+          backOffsetXmm: stickerBackOffsetXmm,
+          backOffsetYmm: stickerBackOffsetYmm,
+          backSourceBytes: stickerBackSource?.bytes || null,
+          backSourceMime: stickerBackSource?.mimeType || 'image/png',
+          backPageIndex: stickerBackSource?.pageIndex || 0,
+        },
+        knifeRole: stickerKnifeRole,
+        deviceProfile: activeDeviceProfile,
+        pontType,
+        markColorMode,
+        layerScheme: resolvedLayerScheme,
+        markStrokeMm: resolvedStrokeMm,
+        orientationDots: resolvedOrientationDots,
+        orientationDotsCount: resolvedOrientationDotsCount,
+        safePolygonMm: parametricMarkLayout?.safePolygonMm || null,
+        straightGridCutlines: effectiveStraightGrid1Dao ? straightGridSummary : null,
+        includeDxf: cameraCutIncludeDxf,
+        includeSvg: cameraCutIncludeSvg,
+        includeIllustratorJsx: illustratorIncludeJsx,
+      });
+
+      const blob = new Blob([pkg.zipBytes], { type: 'application/zip' });
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = pkg.zipFileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => window.URL.revokeObjectURL(url), 15000);
+
+      setV1LastExport({
+        status: pkg.bundle?.finalCheck?.status || 'PASS',
+        finalCheck: pkg.bundle?.finalCheck || null,
+        postExportVerification: pkg.bundle?.postExportVerification || null,
+        geometryReport: pkg.bundle?.geometryReport || null,
+        machineReport: pkg.bundle?.machineReport || null,
+        previewParitySignature: pkg.planSignature || v1PlanState.previewParitySignature || null,
+        previewParity: pkg.bundle?.previewParity || null,
+        cutSplitCount: pkg.files.length,
+        exportKind: `package_${productionTarget}`,
+        warnings: pkg.bundle?.finalCheck?.warnings || [],
+      });
+      setProjectStatusNote(`Đã xuất gói sản xuất ${pkg.zipFileName} (${pkg.files.length} tệp đồng bộ).`);
+      setSuccess(true);
+    } catch (err) {
+      console.error(err);
+      setError(err?.message || 'Không thể xuất gói sản xuất.');
+    } finally {
+      setLoading(false);
+      setExporting(false);
+    }
+  };
+
   useEffect(() => {
     if (plan.sheets.length > 0 && currentSheetIndex >= plan.sheets.length) {
       setCurrentSheetIndex(0);
@@ -2193,9 +2598,18 @@ export default function PdfEditor() {
         });
         pdfBytes = bundle.printPdfBytes;
         if (stickerDuplexMirror) {
-          const duplexRes = await buildDuplexMirrorStickerPdf({
+          const duplexRes = await buildDuplexThroughCutStickerPdf({
             frontPdfBytes: pdfBytes,
+            v1PlanState,
+            duplexMode: stickerDuplexMode,
+            backSourceBytes: stickerBackSource?.bytes || null,
+            backSourceMime: stickerBackSource?.mimeType || 'image/png',
+            backPageIndex: stickerBackSource?.pageIndex || 0,
             mirrorAxis: stickerMirrorAxis,
+            mirrorArtwork: stickerBackArtworkMirrored,
+            backOffsetXmm: stickerBackOffsetXmm,
+            backOffsetYmm: stickerBackOffsetYmm,
+            pontType,
           });
           pdfBytes = duplexRes.pdfBytes;
         }
@@ -2351,9 +2765,18 @@ export default function PdfEditor() {
 
       let printPdfBytes = bundle.printPdfBytes;
       if (stickerDuplexMirror && printPdfBytes) {
-        const duplexRes = await buildDuplexMirrorStickerPdf({
+        const duplexRes = await buildDuplexThroughCutStickerPdf({
           frontPdfBytes: printPdfBytes,
+          v1PlanState,
+          duplexMode: stickerDuplexMode,
+          backSourceBytes: stickerBackSource?.bytes || null,
+          backSourceMime: stickerBackSource?.mimeType || 'image/png',
+          backPageIndex: stickerBackSource?.pageIndex || 0,
           mirrorAxis: stickerMirrorAxis,
+          mirrorArtwork: stickerBackArtworkMirrored,
+          backOffsetXmm: stickerBackOffsetXmm,
+          backOffsetYmm: stickerBackOffsetYmm,
+          pontType,
         });
         printPdfBytes = duplexRes.pdfBytes;
       }
@@ -2576,12 +2999,21 @@ export default function PdfEditor() {
           let finalPrintBytes = bundle.printPdfBytes;
           let printFileName = `PrintKitV1_FileIn_${base}.pdf`;
           if (stickerDuplexMirror) {
-            const duplexRes = await buildDuplexMirrorStickerPdf({
+            const duplexRes = await buildDuplexThroughCutStickerPdf({
               frontPdfBytes: bundle.printPdfBytes,
+              v1PlanState,
+              duplexMode: stickerDuplexMode,
+              backSourceBytes: stickerBackSource?.bytes || null,
+              backSourceMime: stickerBackSource?.mimeType || 'image/png',
+              backPageIndex: stickerBackSource?.pageIndex || 0,
               mirrorAxis: stickerMirrorAxis,
+              mirrorArtwork: stickerBackArtworkMirrored,
+              backOffsetXmm: stickerBackOffsetXmm,
+              backOffsetYmm: stickerBackOffsetYmm,
+              pontType,
             });
             finalPrintBytes = duplexRes.pdfBytes;
-            printFileName = `PrintKitV1_FileIn_2MatLatGuong_${base}.pdf`;
+            printFileName = `PrintKitV1_FileIn_2Mat_${base}.pdf`;
           }
           const blob = new Blob([finalPrintBytes], { type: 'application/pdf' });
           const url = window.URL.createObjectURL(blob);
@@ -2671,6 +3103,32 @@ export default function PdfEditor() {
         const effectiveConfig =
           duplexMode === 'sheetwise' ? { ...legacyConfig, duplexMode: 'workAndTurn' } : legacyConfig;
         let exportSources = sourceFiles;
+        if (
+          mode === 'grid' &&
+          applyMirrorBleedOnExport &&
+          pdfBleedAssessment.hasConfirmedTrim &&
+          mirrorBleedMm > 0 &&
+          sourceFiles.length > 0
+        ) {
+          exportSources = await Promise.all(
+            sourceFiles.map(async (sf) => {
+              const rawBytes = new Uint8Array(await sf.file.arrayBuffer());
+              const mirrored = await applyMirrorBleedToPdfBytes(rawBytes, {
+                bleedMm: mirrorBleedMm,
+                pagesMeta: pdfPages,
+                config: {
+                  targetTrimW: finishedSizePreset !== 'auto' ? Number(targetTrimW) || 0 : 0,
+                  targetTrimH: finishedSizePreset !== 'auto' ? Number(targetTrimH) || 0 : 0,
+                  autoCropInk,
+                },
+              });
+              return {
+                ...sf,
+                file: new File([mirrored.pdfBytes], sf.file.name, { type: 'application/pdf' }),
+              };
+            })
+          );
+        }
         if (
           mode === 'booklet' &&
           sourceFiles.length > 0 &&
@@ -3072,6 +3530,36 @@ export default function PdfEditor() {
           mimeType: entry.file.type || 'application/pdf',
         });
       }
+      let v1StickerArchive = null;
+      if (v1StickerPayload && v1StickerPayload.cleanArtworkBytes) {
+        assets.push({
+          name: '__v1_clean_artwork.png',
+          bytes: v1StickerPayload.cleanArtworkBytes,
+          mimeType: 'image/png',
+        });
+        v1StickerArchive = {
+          sourceFileName: v1StickerPayload.sourceFileName || 'tem.png',
+          sourceSizeMm: v1StickerPayload.sourceSizeMm || null,
+          bleedOffsetMm: v1StickerPayload.bleedOffsetMm || 2,
+          contoursMm: v1StickerPayload.contoursMm || [],
+          flatBleedColors: v1StickerPayload.flatBleedColors || null,
+          contourProvenance: v1StickerPayload.contourProvenance || null,
+        };
+      }
+      let stickerBackArchive = null;
+      if (stickerBackSource?.bytes) {
+        const ext = (stickerBackSource.mimeType || '').includes('pdf') ? 'pdf' : 'png';
+        assets.push({
+          name: `__v1_back_artwork.${ext}`,
+          bytes: stickerBackSource.bytes,
+          mimeType: stickerBackSource.mimeType || 'image/png',
+        });
+        stickerBackArchive = {
+          fileName: stickerBackSource.fileName || `back.${ext}`,
+          mimeType: stickerBackSource.mimeType || 'image/png',
+          pageIndex: stickerBackSource.pageIndex || 0,
+        };
+      }
       const settings = {
         activeStudio,
         paperSizeKey,
@@ -3159,13 +3647,24 @@ export default function PdfEditor() {
         markThicknessPt,
         autoCropInk,
         pageRangeExpr,
+        stickerDuplexMode,
+        stickerMirrorAxis,
+        stickerBackArtworkMirrored,
+        stickerBackOffsetXmm,
+        stickerBackOffsetYmm,
+        stickerKnifeRole,
+        v1RepeatCompleteSets,
+        productionTarget,
+        activeMachineChoice,
       };
-      const base = (sourceFiles[0]?.file?.name || 'printkit-project').replace(/\.pdf$/i, '');
+      const base = (v1StickerPayload?.sourceFileName || sourceFiles[0]?.file?.name || 'printkit-project').replace(/\.[^.]+$/i, '');
       downloadPrintKitProject(
         {
           settings,
           pageEdits: {
             orderIdByPage,
+            v1StickerArchive,
+            stickerBackArchive,
           },
           runCounts: v1PageRunCounts,
           assets,
@@ -3308,6 +3807,15 @@ export default function PdfEditor() {
       if (s.markThicknessPt != null) setMarkThicknessPt(Number(s.markThicknessPt) || 0.25);
       if (typeof s.autoCropInk === 'boolean') setAutoCropInk(s.autoCropInk);
       if (typeof s.pageRangeExpr === 'string') setPageRangeExpr(s.pageRangeExpr);
+      if (s.stickerDuplexMode) setStickerDuplexMode(s.stickerDuplexMode);
+      if (s.stickerMirrorAxis) setStickerMirrorAxis(s.stickerMirrorAxis);
+      if (typeof s.stickerBackArtworkMirrored === 'boolean') setStickerBackArtworkMirrored(s.stickerBackArtworkMirrored);
+      if (s.stickerBackOffsetXmm != null) setStickerBackOffsetXmm(Number(s.stickerBackOffsetXmm) || 0);
+      if (s.stickerBackOffsetYmm != null) setStickerBackOffsetYmm(Number(s.stickerBackOffsetYmm) || 0);
+      if (s.stickerKnifeRole) setStickerKnifeRole(s.stickerKnifeRole);
+      if (typeof s.v1RepeatCompleteSets === 'boolean') setV1RepeatCompleteSets(s.v1RepeatCompleteSets);
+      if (s.productionTarget) setProductionTarget(s.productionTarget);
+      if (s.activeMachineChoice) setActiveMachineChoice(s.activeMachineChoice);
 
       if (unpacked.manifest?.runCounts && typeof unpacked.manifest.runCounts === 'object') {
         setV1PageRunCounts(unpacked.manifest.runCounts);
@@ -3317,8 +3825,55 @@ export default function PdfEditor() {
       }
 
       const restoredAssets = Array.isArray(unpacked.assets) ? unpacked.assets : [];
-      if (restoredAssets.length > 0) {
-        const rehydrated = restoredAssets.map((asset, idx) => {
+      const v1Meta = unpacked.manifest?.pageEdits?.v1StickerArchive || null;
+      const backMeta = unpacked.manifest?.pageEdits?.stickerBackArchive || null;
+      const pdfAssets = [];
+      let v1ArtAsset = null;
+      let backArtAsset = null;
+
+      for (const asset of restoredAssets) {
+        if (asset.name === '__v1_clean_artwork.png') v1ArtAsset = asset;
+        else if (asset.name === '__v1_back_artwork.png' || asset.name === '__v1_back_artwork.pdf') backArtAsset = asset;
+        else pdfAssets.push(asset);
+      }
+
+      if (v1Meta && v1ArtAsset?.bytes) {
+        const blob = new Blob([v1ArtAsset.bytes], { type: 'image/png' });
+        const url = URL.createObjectURL(blob);
+        const img = new Image();
+        img.src = url;
+        await new Promise((res) => { img.onload = res; img.onerror = res; });
+        const c = document.createElement('canvas');
+        c.width = img.width || 100;
+        c.height = img.height || 100;
+        c.getContext('2d').drawImage(img, 0, 0);
+        URL.revokeObjectURL(url);
+        setV1StickerPayload({
+          ...v1Meta,
+          cleanArtworkCanvas: c,
+          cleanArtworkBytes: v1ArtAsset.bytes,
+        });
+      }
+
+      if (backMeta && backArtAsset?.bytes) {
+        let backImg = null;
+        if (!(backMeta.mimeType || '').includes('pdf')) {
+          const blob = new Blob([backArtAsset.bytes], { type: backMeta.mimeType || 'image/png' });
+          const url = URL.createObjectURL(blob);
+          backImg = new Image();
+          backImg.src = url;
+          await new Promise((res) => { backImg.onload = res; backImg.onerror = res; });
+          URL.revokeObjectURL(url);
+        }
+        setStickerBackSource({
+          ...backMeta,
+          bytes: backArtAsset.bytes,
+          img: backImg,
+        });
+      }
+
+      if (pdfAssets.length > 0) {
+        const rehydrated = pdfAssets.map((asset, idx) => {
           const restoredFile = new File(
             [asset.bytes],
             asset.name || `restored-${idx + 1}.pdf`,
@@ -3455,13 +4010,17 @@ export default function PdfEditor() {
             <span className="hidden lg:inline whitespace-nowrap">{sourceFiles.length > 0 ? 'Mở file khác' : 'Mở file PDF'}</span>
             <input
               type="file"
-              accept=".pdf,application/pdf"
+              accept=".pdf,application/pdf,.png,.jpg,.jpeg,image/png,image/jpeg"
               multiple
               className="hidden"
               onChange={(e) => {
                 if (e.target.files?.length) {
-                  resetFileDerivedWorkspaceState(e.target.files[0], { resetTrimOverrides: true });
-                  setSourceFiles([]);
+                  const list = Array.from(e.target.files);
+                  const allImages = list.every((f) => /\.(png|jpe?g)$/i.test(f.name) || /^image\/(png|jpeg)$/i.test(f.type));
+                  if (!allImages) {
+                    resetFileDerivedWorkspaceState(e.target.files[0], { resetTrimOverrides: true });
+                    setSourceFiles([]);
+                  }
                   handleAddFiles(e.target.files);
                   e.target.value = '';
                 }
@@ -3565,19 +4124,17 @@ export default function PdfEditor() {
 
           {(activeStudio === 'namecard' || activeStudio === 'sticker' || activeStudio === 'booklet') && (
             <button
-              onClick={() => handleDownload('print')}
-              disabled={
-                loading ||
-                (isV1StickerActive
-                  ? !v1PlanState?.supported || !v1PlanState?.checkpoint
-                  : sourceFiles.length === 0)
+              onClick={() => (mode === 'sticker' && isV1StickerActive ? handleExportProductionPackage() : handleDownload('print'))}
+              disabled={!isExportSynced}
+              title={
+                !isExportSynced
+                  ? 'Đang cập nhật bài bình hoặc chưa đủ điều kiện xuất'
+                  : mode === 'sticker' && isV1StickerActive
+                    ? 'Xuất gói sản xuất đồng bộ theo nơi nhận đã chọn'
+                    : 'Xuất file PDF chuẩn vector để đưa vào máy in'
               }
-              title="Xuất file PDF chuẩn vector để đưa vào máy in"
               className={`h-8 px-3.5 rounded-md text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
-                loading ||
-                (isV1StickerActive
-                  ? !v1PlanState?.supported || !v1PlanState?.checkpoint
-                  : sourceFiles.length === 0)
+                !isExportSynced
                   ? 'bg-[#E2E8F0] text-[#94A3B8] cursor-not-allowed'
                   : 'bg-[#087F5B] hover:bg-[#064E3B] text-white shadow-xs'
               }`}
@@ -4404,6 +4961,20 @@ export default function PdfEditor() {
                   </button>
 
                   <button
+                    type="button"
+                    data-testid="layer-toggle-artwork"
+                    onClick={() => setShowArtworkLayer((v) => !v)}
+                    title="Bật/tắt lớp Artwork (Nội dung in)"
+                    className={`h-7 px-2 rounded-md border text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      showArtworkLayer
+                        ? 'bg-[#DDF5EC] border-[#087F5B]/30 text-[#064E3B]'
+                        : 'bg-white border-[#E2E8F0] text-[#64748B] hover:bg-[#F3F5F7]'
+                    }`}
+                  >
+                    Artwork
+                  </button>
+
+                  <button
                     onClick={() => setShowBleedOverlay((v) => !v)}
                     title="Hiển thị đường Tràn lề (Bleed)"
                     className={`h-7 px-2 rounded-md border text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
@@ -4413,6 +4984,34 @@ export default function PdfEditor() {
                     }`}
                   >
                     Bleed
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="layer-toggle-cut"
+                    onClick={() => setShowCutLayer((v) => !v)}
+                    title="Bật/tắt lớp đường CUT (Đường bế)"
+                    className={`h-7 px-2 rounded-md border text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      showCutLayer
+                        ? 'bg-rose-50 border-rose-300 text-rose-800'
+                        : 'bg-white border-[#E2E8F0] text-[#64748B] hover:bg-[#F3F5F7]'
+                    }`}
+                  >
+                    CUT
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="layer-toggle-marks"
+                    onClick={() => setShowMarksLayer((v) => !v)}
+                    title="Bật/tắt lớp dấu Bon (Registration / Crop Marks)"
+                    className={`h-7 px-2 rounded-md border text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      showMarksLayer
+                        ? 'bg-sky-50 border-sky-300 text-sky-900'
+                        : 'bg-white border-[#E2E8F0] text-[#64748B] hover:bg-[#F3F5F7]'
+                    }`}
+                  >
+                    Bon
                   </button>
 
                   <button
@@ -4426,6 +5025,42 @@ export default function PdfEditor() {
                   >
                     Safe
                   </button>
+
+                  {mode === 'sticker' && stickerDuplexMirror && (
+                    <div
+                      data-testid="duplex-preview-mode-strip"
+                      className="flex items-center bg-sky-50 border border-sky-200 rounded-md p-0.5 text-[10.5px] font-semibold shrink-0"
+                    >
+                      {[
+                        { id: 'front', label: 'Mặt trước' },
+                        { id: 'back', label: 'Mặt sau' },
+                        { id: 'duplex_overlay', label: 'Chồng hai mặt' },
+                        { id: 'cut_only', label: 'Đường bế' },
+                      ].map((dm) => (
+                        <button
+                          key={dm.id}
+                          type="button"
+                          onClick={() => setDuplexPreviewMode(dm.id)}
+                          className={`px-2 py-0.5 rounded whitespace-nowrap cursor-pointer transition-colors ${
+                            duplexPreviewMode === dm.id
+                              ? 'bg-sky-700 text-white'
+                              : 'text-sky-900 hover:bg-sky-100'
+                          }`}
+                        >
+                          {dm.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {(isRecomputingPlan || v1PlanLoading) && (
+                    <span
+                      data-testid="plan-recomputing-pill"
+                      className="px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-amber-900 text-[10.5px] font-bold whitespace-nowrap animate-pulse"
+                    >
+                      Đang cập nhật bài bình...
+                    </span>
+                  )}
 
                   {mode === 'sticker' && (
                     <>
@@ -4653,18 +5288,17 @@ export default function PdfEditor() {
                         <div className="flex flex-col gap-1">
                           <h2 className="text-[17px] font-bold text-[#17212F]">Bắt đầu dự án in ấn</h2>
                           <p className="text-xs text-[#64748B] leading-relaxed">
-                            Kéo thả file PDF vào đây hoặc bấm chọn từ máy tính. File sẽ được đồng bộ sẵn cho tất cả công cụ
-                            Bình bài, Bù xén đường cắt và Xử lý trang.
+                            Kéo thả file PDF, PNG hoặc JPG vào đây. Ảnh PNG/JPG tự mở bước nhận diện tem + bù xén 2 mm; PDF giữ nguyên vector &amp; CutContour.
                           </p>
                         </div>
                         <span className="mt-1 px-5 py-2.5 rounded-lg bg-[#087F5B] hover:bg-[#064E3B] text-white text-xs font-semibold flex items-center gap-2 shadow-xs transition-colors">
                           <PkIcon name="folder" className="w-4 h-4" />
-                          Mở file PDF
+                          Mở file PDF / PNG / JPG
                         </span>
-                        <span className="text-[11px] text-[#94A3B8]">Hỗ trợ PDF vector, CMYK, nhiều trang &amp; đường bế CutContour</span>
+                        <span className="text-[11px] text-[#94A3B8]">Hỗ trợ PDF vector, CMYK, CutContour &amp; ảnh PNG/JPG tách tem tự động</span>
                         <input
                           type="file"
-                          accept=".pdf,application/pdf"
+                          accept=".pdf,application/pdf,.png,.jpg,.jpeg,image/png,image/jpeg"
                           multiple
                           className="hidden"
                           onChange={(e) => {
@@ -4687,9 +5321,25 @@ export default function PdfEditor() {
                       : { top: marginTop, bottom: marginBottom, left: marginLeft, right: marginRight }
                   }
                   bleedMm={bleedMm}
+                  showArtworkLayer={showArtworkLayer}
                   showBleedOverlay={showBleedOverlay}
+                  showCutLayer={showCutLayer}
+                  showMarksLayer={showMarksLayer}
                   showSafeArea={showSafeArea}
                   showRulers={showRulers}
+                  previewMirrorBleed={mode === 'grid' && previewMirrorBleed && pdfBleedAssessment.hasConfirmedTrim}
+                  mirrorBleedMm={mirrorBleedMm}
+                  focusRectMm={focusRectMm}
+                  duplexPreviewMode={mode === 'sticker' && stickerDuplexMirror ? duplexPreviewMode : 'front'}
+                  duplexBackDescriptor={mode === 'sticker' && stickerDuplexMirror ? duplexBackDescriptor : null}
+                  duplexBackArtwork={mode === 'sticker' && stickerDuplexMirror ? stickerBackSource?.previewCanvas || null : null}
+                  knifeRole={mode === 'sticker' ? stickerKnifeRole : 'kiss_cut'}
+                  onFileParseError={(fileName, msg) => {
+                    setIntakeErrors((prev) => [
+                      ...prev.filter((e) => e.name !== fileName),
+                      { id: `parse-${Date.now()}`, name: fileName, message: msg },
+                    ]);
+                  }}
                   safeInsetMm={safeInsetMm}
                   splitStickerPreview={mode === 'sticker' && (splitStickerPreview || pairViewMode === PAIR_VIEW_MODES.SIDE_BY_SIDE)}
                   pairViewMode={mode === 'sticker' ? pairViewMode : PAIR_VIEW_MODES.SINGLE}
@@ -4929,7 +5579,7 @@ export default function PdfEditor() {
             {/* Multi-File Upload & Gang-Run Item List */}
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-800">1. File PDF nguồn</span>
+                <span className="text-xs font-bold text-slate-800">1. Nạp &amp; kiểm tra file nguồn</span>
                 {pdfPages.length > 0 && (
                   <span className="px-2 py-0.5 rounded-full bg-[#E6F4EF] text-[#087F5B] text-[10px] font-mono font-bold">
                     {pdfPages.length} trang
@@ -4940,7 +5590,7 @@ export default function PdfEditor() {
               <div className="relative border border-dashed border-slate-300 hover:border-[#087F5B] rounded-xl p-3 flex flex-col items-center justify-center cursor-pointer bg-[#FAFBF9] transition-colors">
                 <input
                   type="file"
-                  accept=".pdf"
+                  accept=".pdf,application/pdf,.png,.jpg,.jpeg,image/png,image/jpeg"
                   multiple
                   onChange={(e) => {
                     handleAddFiles(e.target.files);
@@ -4950,8 +5600,8 @@ export default function PdfEditor() {
                 />
                 <span className="text-xs font-semibold text-slate-700 text-center">
                   {sourceFiles.length > 0
-                    ? `➕ Thêm file PDF (${sourceFiles.length} file · ${pdfPages.length} trang)`
-                    : '📄 Chọn 1 hoặc nhiều file PDF để bình'}
+                    ? `➕ Thêm PDF / PNG / JPG (${sourceFiles.length} file · ${pdfPages.length} trang)`
+                    : '📄 Kéo thả hoặc chọn PDF / PNG / JPG'}
                 </span>
                 {firstPage && (
                   <span className="text-[11px] text-slate-500 font-mono mt-0.5">
@@ -4959,6 +5609,140 @@ export default function PdfEditor() {
                   </span>
                 )}
               </div>
+
+              {intakeErrors.length > 0 && (
+                <div
+                  data-testid="intake-errors-box"
+                  className="rounded-lg border border-rose-300 bg-rose-50 p-2 flex flex-col gap-1 text-[10.5px] text-rose-900"
+                >
+                  {intakeErrors.map((errItem) => (
+                    <div key={errItem.id} className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <strong className="break-all">{errItem.name}:</strong> {errItem.message}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setIntakeErrors((prev) => prev.filter((x) => x.id !== errItem.id))}
+                        className="text-rose-500 hover:text-rose-800 font-bold shrink-0 cursor-pointer"
+                        title="Đóng lỗi"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Kiểm tra nguồn thông minh: PDF 2 trang, CutContour hoặc PDF chưa rõ mục đích */}
+              {pdfPages.length > 0 && !isV1StickerActive && (
+                <div
+                  data-testid="source-inspection-card"
+                  className="rounded-lg border border-slate-200 bg-white p-2 flex flex-col gap-1.5 text-[10.5px]"
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="font-bold text-slate-700">Trạng thái nguồn</span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded font-bold text-[9.5px] ${
+                        pdfPages.some((p) => p.hasCutContour)
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : pdfBleedAssessment.missingBleedCount > 0
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-slate-100 text-slate-700'
+                      }`}
+                    >
+                      {pdfPages.some((p) => p.hasCutContour)
+                        ? 'Có CutContour vector'
+                        : pdfBleedAssessment.missingBleedCount > 0
+                          ? `Thiếu bleed (${pdfBleedAssessment.missingBleedCount}/${pdfPages.length} trang)`
+                          : 'PDF chuẩn sẵn sàng'}
+                    </span>
+                  </div>
+
+                  {pdfPages.length === 2 && (
+                    <div className="flex flex-col gap-1 pt-1 border-t border-slate-100">
+                      <span className="text-[10px] text-slate-500 font-semibold">PDF 2 trang — chọn cách hiểu:</span>
+                      <div className="grid grid-cols-2 gap-1">
+                        <button
+                          type="button"
+                          data-testid="pdf-2page-separate-btn"
+                          onClick={() => {
+                            if (gangItems.length === 1 && gangItems[0].backIndex !== null) {
+                              splitItem(0);
+                            }
+                            setDuplexMode('simplex');
+                          }}
+                          className={`px-2 py-1 rounded border text-[10px] font-bold cursor-pointer ${
+                            gangItems.length === 2
+                              ? 'bg-[#087F5B] text-white border-[#087F5B]'
+                              : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-[#DDF5EC]'
+                          }`}
+                        >
+                          Hai mẫu riêng
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="pdf-2page-duplex-btn"
+                          onClick={() => {
+                            if (gangItems.length === 2 && gangItems[0].backIndex === null) {
+                              mergeWithNextItem(0);
+                            }
+                            if (mode === 'grid' && duplexMode === 'simplex') {
+                              setDuplexMode('workAndTurn');
+                            }
+                          }}
+                          className={`px-2 py-1 rounded border text-[10px] font-bold cursor-pointer ${
+                            gangItems.length === 1 && gangItems[0]?.backIndex !== null
+                              ? 'bg-[#087F5B] text-white border-[#087F5B]'
+                              : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-[#DDF5EC]'
+                          }`}
+                        >
+                          Ghép mặt trước/sau
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {pdfPages.some((p) => p.hasCutContour) ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveStudio('bleed');
+                        setShowSettingsPanel(true);
+                      }}
+                      className="w-full px-2 py-1 rounded-md bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-900 font-bold text-[10px] cursor-pointer text-left"
+                    >
+                      ✓ Giữ Bézier CutContour gốc → Mở Duyệt đường bế (V1)
+                    </button>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-1 pt-1 border-t border-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveStudio('namecard');
+                          setShowSettingsPanel(true);
+                        }}
+                        className={`px-2 py-1 rounded border text-[10px] font-bold cursor-pointer ${
+                          mode === 'grid'
+                            ? 'bg-[#DDF5EC] text-[#064E3B] border-[#087F5B]/40'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        Bình Cắt Xén
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveStudio('bleed');
+                          setShowSettingsPanel(true);
+                        }}
+                        className="px-2 py-1 rounded border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-[10px] font-bold cursor-pointer"
+                      >
+                        Tạo đường bế tem
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {pdfPages.length > 0 && (
                 <div className="flex flex-col gap-1.5 bg-slate-50 border border-slate-200 rounded-xl p-2">
@@ -5206,8 +5990,14 @@ export default function PdfEditor() {
                 {inspectorTab === 'basic' && (
                   <>
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-800">3. Preset Namecard &amp; Thuật toán</span>
+                  <span className="text-xs font-bold text-slate-800">3. Chọn kiểu bình cắt xén</span>
                 </div>
+
+                {/* Dãy thẻ trực quan R2 / R4 / R8 / R16 / Namecard / Dutch Cut 2 mặt */}
+                <QuickCutPresetCards
+                  activeId={activeCutQuickCard}
+                  onSelect={handleSelectCutQuickCard}
+                />
 
                 {/* Quick Namecard Presets */}
                 <div className="grid grid-cols-2 gap-1.5">
@@ -5517,6 +6307,78 @@ export default function PdfEditor() {
                     </div>
                   </div>
                 </div>
+
+                {/* Căn vị trí bài trên tờ in (3×3 AlignmentGridPicker) */}
+                <div className="flex items-center justify-between gap-2 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg px-2.5 py-2">
+                  <div className="flex flex-col gap-0.5 min-w-0">
+                    <span className="text-[10.5px] font-bold text-[#17212F]">Căn bài trên khổ giấy</span>
+                    <span className="text-[9.5px] text-slate-500">Thay đổi phản ánh ngay trên bản xem trước</span>
+                  </div>
+                  <AlignmentGridPicker value={alignment} onChange={setAlignment} />
+                </div>
+
+                {/* Bù tràn lề gương (Mirror Bleed) có preview mép gương trước khi áp dụng */}
+                {pdfPages.length > 0 && (
+                  <div
+                    data-testid="mirror-bleed-card"
+                    className={`rounded-lg border p-2.5 flex flex-col gap-1.5 text-[10.5px] ${
+                      pdfBleedAssessment.missingBleedCount > 0
+                        ? 'border-amber-300 bg-amber-50/70'
+                        : 'border-slate-200 bg-slate-50/70'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="font-bold text-slate-800">Bù tràn lề gương (Mirror Bleed)</span>
+                      <span className="font-mono text-[9.5px] font-bold text-[#087F5B]">+{mirrorBleedMm} mm</span>
+                    </div>
+                    {!pdfBleedAssessment.hasConfirmedTrim ? (
+                      <div className="text-[10px] text-amber-900 leading-snug">
+                        Chưa xác nhận biên thành phẩm (TrimBox / kích thước thành phẩm / Auto-Crop) — chọn kích thước thành phẩm hoặc bật Auto-Crop trước khi bù tràn lề gương.
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex items-center gap-2">
+                          <label className="text-[10px] text-slate-600">Độ rộng tràn lề:</label>
+                          <input
+                            type="number"
+                            min="0.5"
+                            max="10"
+                            step="0.5"
+                            value={mirrorBleedMm}
+                            onChange={(e) => setMirrorBleedMm(Math.max(0.5, Math.min(10, parseFloat(e.target.value) || 2)))}
+                            className="w-14 bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[11px] font-mono text-right"
+                          />
+                          <span className="text-[10px] text-slate-500">mm</span>
+                        </div>
+                        <label className="flex items-center gap-1.5 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            data-testid="preview-mirror-bleed-toggle"
+                            checked={previewMirrorBleed}
+                            onChange={(e) => setPreviewMirrorBleed(e.target.checked)}
+                            className="accent-[#087F5B]"
+                          />
+                          <span>Xem trước mép gương trên bản bình (soi chữ/họa tiết sát mép)</span>
+                        </label>
+                        <label className="flex items-center gap-1.5 text-[10.5px] font-semibold text-[#064E3B] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            data-testid="apply-mirror-bleed-toggle"
+                            checked={applyMirrorBleedOnExport}
+                            onChange={(e) => {
+                              setApplyMirrorBleedOnExport(e.target.checked);
+                              if (e.target.checked && bleedMm < mirrorBleedMm) {
+                                setBleedMm(mirrorBleedMm);
+                              }
+                            }}
+                            className="accent-[#087F5B]"
+                          />
+                          <span>Áp dụng bù tràn lề gương khi xuất PDF</span>
+                        </label>
+                      </>
+                    )}
+                  </div>
+                )}
                   </>
                 )}
 
@@ -5688,24 +6550,203 @@ export default function PdfEditor() {
                 {inspectorTab === 'basic' && (
                   <>
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-800">3. Cấu hình Bình Bài Bế Tem</span>
+                  <span className="text-xs font-bold text-slate-800">Bước 1 · Khổ in, Mặt in &amp; Máy bế</span>
                   <span className="px-2 py-0.5 rounded-full bg-[#E6F4EF] text-[#087F5B] text-[10px] font-bold">
                     {stickerUnit === 'sheet' ? 'Nguyên tấm decal' : 'Từng tem'}
                   </span>
                 </div>
 
-                {/* CHUẨN XƯỞNG BẾ KTS (GRAPHTEC / AVITECH SOP) */}
+                {/* CHỌN MẶT IN & BẾ RỚT 2 MẶT (NGAY TẠI CƠ BẢN) */}
+                <div
+                  data-testid="sticker-duplex-basic-card"
+                  className="rounded-xl border border-slate-200 bg-white p-2.5 flex flex-col gap-2"
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[10.5px] font-bold text-slate-800">Số mặt in &amp; chế độ dao</span>
+                    <span className="text-[9.5px] font-mono text-slate-500">
+                      {stickerDuplexMode === STICKER_DUPLEX_MODES.SINGLE
+                        ? '1 mặt'
+                        : stickerDuplexMode === STICKER_DUPLEX_MODES.DUPLEX_SAME
+                          ? '2 mặt giống nhau'
+                          : '2 mặt khác nội dung'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {[
+                      { id: STICKER_DUPLEX_MODES.SINGLE, label: '1 mặt' },
+                      { id: STICKER_DUPLEX_MODES.DUPLEX_SAME, label: '2M cùng ND' },
+                      { id: STICKER_DUPLEX_MODES.DUPLEX_DIFF, label: '2M khác ND' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`duplex-mode-${opt.id}`}
+                        onClick={() => {
+                          setStickerDuplexMode(opt.id);
+                          if (opt.id !== STICKER_DUPLEX_MODES.SINGLE && stickerKnifeRole === KNIFE_ROLES.KISS_CUT) {
+                            setStickerKnifeRole(KNIFE_ROLES.THRU_CUT);
+                          }
+                        }}
+                        className={`px-1.5 py-1.5 rounded-lg border text-[10px] font-bold cursor-pointer transition-colors ${
+                          stickerDuplexMode === opt.id
+                            ? 'bg-[#087F5B] text-white border-[#087F5B]'
+                            : 'bg-slate-50 hover:bg-[#DDF5EC]/60 text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Mapping loại đường dao (KissCut / ThruCut / Cả hai) */}
+                  <div className="grid grid-cols-3 gap-1">
+                    {[
+                      { id: KNIFE_ROLES.KISS_CUT, label: 'Bế nửa (KissCut)' },
+                      { id: KNIFE_ROLES.THRU_CUT, label: 'Bế rớt (ThruCut)' },
+                      { id: KNIFE_ROLES.BOTH, label: 'Cả hai dao' },
+                    ].map((kr) => (
+                      <button
+                        key={kr.id}
+                        type="button"
+                        data-testid={`knife-role-${kr.id}`}
+                        onClick={() => setStickerKnifeRole(kr.id)}
+                        className={`px-1.5 py-1 rounded-md border text-[9.5px] font-semibold cursor-pointer transition-colors ${
+                          stickerKnifeRole === kr.id
+                            ? kr.id === KNIFE_ROLES.THRU_CUT
+                              ? 'bg-sky-700 text-white border-sky-700'
+                              : 'bg-rose-700 text-white border-rose-700'
+                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        {kr.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {stickerDuplexMirror && (
+                    <div className="flex flex-col gap-2 pt-1.5 border-t border-slate-100">
+                      {stickerDuplexMode === STICKER_DUPLEX_MODES.DUPLEX_DIFF && (
+                        <div className="rounded-lg border border-sky-200 bg-sky-50/70 p-2 flex flex-col gap-1.5">
+                          <div className="flex items-center justify-between gap-1 text-[10px]">
+                            <span className="font-bold text-sky-900">Cặp file Mặt trước / Mặt sau</span>
+                            {stickerBackSource && (
+                              <button
+                                type="button"
+                                onClick={() => setStickerBackSource(null)}
+                                className="text-rose-600 font-semibold hover:underline cursor-pointer"
+                              >
+                                Xóa mặt sau
+                              </button>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-slate-700 truncate">
+                            <strong>Trước:</strong>{' '}
+                            {isV1StickerActive
+                              ? v1StickerPayload?.sourceFileName || 'Artwork V1'
+                              : sourceFiles[0]?.file?.name || 'Chưa chọn'}
+                          </div>
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="text-[10px] text-slate-700 truncate">
+                              <strong>Sau:</strong> {stickerBackSource ? stickerBackSource.name : 'Chưa nạp file mặt sau'}
+                            </span>
+                            <label className="px-2 py-1 rounded bg-sky-700 hover:bg-sky-800 text-white text-[10px] font-bold cursor-pointer shrink-0">
+                              Chọn file sau
+                              <input
+                                type="file"
+                                accept=".png,.jpg,.jpeg,.pdf,image/png,image/jpeg,application/pdf"
+                                className="hidden"
+                                onChange={(e) => {
+                                  const f = e.target.files?.[0];
+                                  if (f) handleLoadStickerBackFile(f);
+                                  e.target.value = '';
+                                }}
+                              />
+                            </label>
+                          </div>
+                        </div>
+                      )}
+
+                      <DuplexFlipDiagram
+                        mirrorAxis={stickerMirrorAxis}
+                        mirrorArtwork={stickerBackArtworkMirrored}
+                      />
+
+                      <div className="grid grid-cols-2 gap-1.5 items-center">
+                        <span className="text-[10px] font-semibold text-slate-600">Trục lật tờ in:</span>
+                        <select
+                          data-testid="duplex-mirror-axis-select"
+                          value={stickerMirrorAxis}
+                          onChange={(e) => setStickerMirrorAxis(e.target.value)}
+                          className="bg-white border border-slate-200 rounded-md px-1.5 py-1 text-[10.5px] font-semibold text-slate-800"
+                        >
+                          <option value={DUPLEX_MIRROR_AXES.HORIZONTAL}>Lật ngang (Trái ↔ Phải)</option>
+                          <option value={DUPLEX_MIRROR_AXES.VERTICAL}>Lật dọc (Đầu ↔ Chân)</option>
+                        </select>
+                      </div>
+
+                      <label className="flex items-center gap-1.5 text-[10px] text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          data-testid="duplex-mirror-artwork-checkbox"
+                          checked={stickerBackArtworkMirrored}
+                          onChange={(e) => setStickerBackArtworkMirrored(e.target.checked)}
+                          className="accent-[#087F5B]"
+                        />
+                        <span>Phản chiếu artwork mặt sau (mặc định tắt để chữ đọc thuận)</span>
+                      </label>
+
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[10px] font-semibold text-slate-600 shrink-0">Bù mặt sau (mm):</span>
+                        <input
+                          type="number"
+                          step="0.1"
+                          data-testid="duplex-offset-x-input"
+                          value={stickerBackOffsetXmm}
+                          onChange={(e) => setStickerBackOffsetXmm(parseFloat(e.target.value) || 0)}
+                          title="Bù lệch ngang X mặt sau (mm)"
+                          className="w-14 bg-white border border-slate-200 rounded px-1.5 py-0.5 text-[10.5px] font-mono text-right"
+                        />
+                        <input
+                          type="number"
+                          step="0.1"
+                          data-testid="duplex-offset-y-input"
+                          value={stickerBackOffsetYmm}
+                          onChange={(e) => setStickerBackOffsetYmm(parseFloat(e.target.value) || 0)}
+                          title="Bù lệch dọc Y mặt sau (mm)"
+                          className="w-14 bg-white border border-slate-200 rounded px-1.5 py-0.5 text-[10.5px] font-mono text-right"
+                        />
+                        <button
+                          type="button"
+                          data-testid="duplex-offset-reset-btn"
+                          onClick={() => {
+                            setStickerBackOffsetXmm(0);
+                            setStickerBackOffsetYmm(0);
+                          }}
+                          className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 border border-slate-200 text-[10px] font-semibold text-slate-700 cursor-pointer shrink-0"
+                        >
+                          Đặt lại
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* CHUẨN XƯỞNG BẾ KTS (GRAPHTEC / AVITECH / CAMERACUT) */}
                 <div
                   data-testid="diecut-sop-card"
                   className="rounded-xl border border-[#087F5B]/30 bg-gradient-to-b from-[#DDF5EC]/55 to-white p-2.5 flex flex-col gap-2 shadow-2xs"
                 >
                   <div className="flex items-center justify-between gap-1.5">
                     <span className="text-[10.5px] font-extrabold tracking-wide text-[#064E3B] uppercase">
-                      CHUẨN XƯỞNG BẾ KTS (GRAPHTEC / AVITECH)
+                      CHỌN MÁY BẾ (GRAPHTEC / AVITECH / CAMERACUT)
                     </span>
                     {activeSopPreset ? (
                       <span className="px-1.5 py-0.5 rounded bg-[#087F5B] text-white text-[9.5px] font-bold shrink-0">
                         {activeSopPreset.shortLabelVi}
+                      </span>
+                    ) : activeMachineChoice === 'cameracut' ? (
+                      <span className="px-1.5 py-0.5 rounded bg-sky-700 text-white text-[9.5px] font-bold shrink-0">
+                        CameraCut
                       </span>
                     ) : (
                       <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9.5px] font-semibold shrink-0">
@@ -5714,12 +6755,12 @@ export default function PdfEditor() {
                     )}
                   </div>
 
-                  {/* 2 Nút Chọn Máy Chuẩn Xưởng */}
+                  {/* 3 Nút Chọn Máy: Graphtec | Avitech | CameraCut */}
                   <div className="grid grid-cols-1 gap-1.5">
                     <button
                       type="button"
                       data-testid="sop-btn-graphtec"
-                      onClick={() => applySopMachinePreset('graphtec_sop')}
+                      onClick={() => applyMachineChoice('graphtec')}
                       className={`w-full px-2.5 py-1.5 rounded-lg border text-left transition-all cursor-pointer flex items-center justify-between gap-1.5 ${
                         sopMachineId === 'graphtec_sop'
                           ? 'bg-[#087F5B] text-white border-[#087F5B] shadow-2xs'
@@ -5745,7 +6786,7 @@ export default function PdfEditor() {
                     <button
                       type="button"
                       data-testid="sop-btn-avitech"
-                      onClick={() => applySopMachinePreset('avitech_sop')}
+                      onClick={() => applyMachineChoice('avitech')}
                       className={`w-full px-2.5 py-1.5 rounded-lg border text-left transition-all cursor-pointer flex items-center justify-between gap-1.5 ${
                         sopMachineId === 'avitech_sop'
                           ? 'bg-[#087F5B] text-white border-[#087F5B] shadow-2xs'
@@ -5766,6 +6807,32 @@ export default function PdfEditor() {
                         }`}
                       >
                         ≥ {SOP_CONSTANTS.AVITECH_MIN_AREA_CM2} cm²
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="sop-btn-cameracut"
+                      onClick={() => applyMachineChoice('cameracut')}
+                      className={`w-full px-2.5 py-1.5 rounded-lg border text-left transition-all cursor-pointer flex items-center justify-between gap-1.5 ${
+                        activeMachineChoice === 'cameracut'
+                          ? 'bg-sky-700 text-white border-sky-700 shadow-2xs'
+                          : 'bg-white hover:bg-sky-50 text-slate-800 border-slate-200 hover:border-sky-400'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-bold leading-tight">CameraCut / CNC</div>
+                        <div className={`text-[9.5px] leading-tight mt-0.5 ${activeMachineChoice === 'cameracut' ? 'text-white/85' : 'text-slate-500'}`}>
+                          Bon tròn 5mm · SVG / DXF chuẩn mm
+                        </div>
+                      </div>
+                      <span
+                        className={`text-[9.5px] font-mono px-1.5 py-0.5 rounded whitespace-nowrap shrink-0 ${
+                          activeMachineChoice === 'cameracut'
+                            ? 'bg-white/20 text-white'
+                            : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        RegMark
                       </span>
                     </button>
                   </div>
@@ -5810,6 +6877,18 @@ export default function PdfEditor() {
                   </div>
                   )}
 
+                  {/* Hộp thu gọn: Thông tin lệnh in (Chất liệu Decal, Checklist 5 điểm, Mã đơn & Slug) */}
+                  <details
+                    data-testid="print-order-info-details"
+                    className="rounded-lg border border-slate-200 bg-white/85 px-2 py-1.5"
+                  >
+                    <summary className="cursor-pointer select-none text-[10.5px] font-bold text-[#064E3B] flex items-center justify-between">
+                      <span>Thông tin lệnh in (Mã đơn, Slug &amp; Checklist)</span>
+                      <span className="text-[9.5px] font-mono text-slate-500">
+                        {sopOrderCode || sopBrandCode ? `${sopOrderCode || ''} ${sopBrandCode || ''}`.trim() : 'Mở rộng'}
+                      </span>
+                    </summary>
+                    <div className="mt-2 flex flex-col gap-2">
                   {/* Chất liệu Decal + Diện tích nhãn + Checkboxes */}
                   <div className="flex flex-col gap-1.5 pt-1 border-t border-[#087F5B]/15">
                     <div className="flex items-center justify-between gap-1.5">
@@ -6065,6 +7144,8 @@ export default function PdfEditor() {
                       className="bg-[#F8FAFC] border border-slate-200 rounded-md px-2 py-1 text-[10.5px] font-mono text-[#087F5B] font-semibold focus:bg-white focus:outline-none focus:border-[#087F5B]"
                     />
                   </div>
+                    </div>
+                  </details>
 
                   {/* 1-Click Xuất Cặp File Chuẩn Xưởng */}
                   {isV1StickerActive && (
@@ -6182,7 +7263,17 @@ export default function PdfEditor() {
                   </div>
                 )}
 
-                {/* CÁCH XẾP */}
+                {/* BƯỚC 2: KIỂU XẾP VÀ SỐ LƯỢNG */}
+                <div className="flex flex-col gap-1.5 pt-1 border-t border-slate-100">
+                  <span className="text-xs font-bold text-slate-800">Bước 2 · Kiểu xếp &amp; Số lượng</span>
+                  <StickerLayoutCardPicker
+                    value={stickerLayout}
+                    onChange={handleStickerLayoutChange}
+                    allowNesting={stickerUnit === 'single'}
+                  />
+                </div>
+
+                {/* CÁCH XẾP (select đồng bộ với thẻ để hỗ trợ bàn phím & test) */}
                 <div className="grid grid-cols-[88px_1fr] items-center gap-2">
                   <label className="text-[11px] font-bold text-slate-600">CÁCH XẾP</label>
                   <select
@@ -6539,7 +7630,8 @@ export default function PdfEditor() {
                   </div>
                 )}
 
-                {/* SL MỖI LOẠI / SỐ TẤM DECAL (with ⌄ drawer toggle) */}
+                {/* SL MỖI LOẠI / SỐ TẤM DECAL (with ⌄ drawer toggle + live yield readout) */}
+                <div className="flex flex-col gap-1">
                 <div className="grid grid-cols-[88px_1fr] items-center gap-2">
                   <label className="text-[11px] font-bold text-slate-600">
                     {isV1StickerActive
@@ -6594,6 +7686,23 @@ export default function PdfEditor() {
                       {showStickerQtyTable ? '⌃' : '⌄'}
                     </button>
                   </div>
+                </div>
+                {stickerYieldMetrics.perSheet > 0 && (
+                  <div
+                    data-testid="sticker-yield-inline-summary"
+                    className="flex items-center justify-between gap-1.5 text-[10px] font-mono bg-[#F8FAFC] border border-slate-200 rounded-md px-2 py-1 text-slate-700"
+                  >
+                    <span>
+                      <strong className="text-[#087F5B]">{stickerYieldMetrics.perSheet}</strong> tem/tờ
+                    </span>
+                    <span>
+                      In <strong>{stickerYieldMetrics.sheetsNeeded}</strong> tờ
+                    </span>
+                    <span>
+                      Dư <strong className={stickerYieldMetrics.spare > 0 ? 'text-amber-700' : 'text-slate-500'}>{stickerYieldMetrics.spare}</strong> tem
+                    </span>
+                  </div>
+                )}
                 </div>
 
                 {showStickerQtyTable && isV1StickerActive && v1SelectedPages.length > 0 && (
@@ -8447,9 +9556,19 @@ export default function PdfEditor() {
                           <div
                             key={`v1-err-${idx}`}
                             data-testid="v1-humanized-error-card"
-                            className="rounded-lg border border-rose-200 bg-white/95 p-2 text-[10.5px] text-rose-950 flex flex-col gap-1.5"
+                            className="rounded-lg border border-rose-300 bg-white/95 p-2 text-[10.5px] text-rose-950 flex flex-col gap-1.5"
                           >
-                            <div className="font-bold text-rose-800">{item.title}</div>
+                            <div className="flex items-start justify-between gap-1.5">
+                              <div className="font-bold text-rose-800">{item.title}</div>
+                              <button
+                                type="button"
+                                onClick={() => handleJumpToIssueOnPreview(rawErrors[idx] || item.title, 'cut_overlap')}
+                                className="px-1.5 py-0.5 rounded bg-rose-100 hover:bg-rose-200 text-rose-800 text-[9.5px] font-bold shrink-0 cursor-pointer"
+                                title="Phóng to vào vị trí tem lỗi trên bản xem trước"
+                              >
+                                Soi vị trí
+                              </button>
+                            </div>
                             {item.detail && <div className="text-[10px] text-slate-700 leading-snug">{item.detail}</div>}
                             {Array.isArray(item.actions) && item.actions.length > 0 && (
                               <div className="flex flex-col gap-1 pt-0.5">
@@ -8472,9 +9591,34 @@ export default function PdfEditor() {
                           <div
                             key={`v1-warn-${idx}`}
                             data-testid={item.severity === 'info' ? 'v1-humanized-info-card' : 'v1-humanized-warning-card'}
-                            className={`rounded-lg border bg-white/95 p-2 text-[10.5px] flex flex-col gap-1.5 ${item.severity === 'info' ? 'border-slate-200 text-slate-800' : 'border-amber-200 text-amber-950'}`}
+                            className={`rounded-lg border p-2 text-[10.5px] flex flex-col gap-1.5 ${
+                              item.severity === 'info'
+                                ? 'border-sky-200 bg-sky-50/75 text-sky-900'
+                                : 'border-amber-300 bg-white/95 text-amber-950'
+                            }`}
                           >
-                            <div className={`font-bold ${item.severity === 'info' ? 'text-slate-800' : 'text-amber-800'}`}>{item.title}</div>
+                            <div className="flex items-start justify-between gap-1.5">
+                              <div className={`font-bold ${item.severity === 'info' ? 'text-sky-900' : 'text-amber-800'}`}>
+                                {item.severity === 'info' ? 'ℹ ' : ''}{item.title}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleJumpToIssueOnPreview(
+                                    rawWarnings[idx] || item.title,
+                                    item.severity === 'info' ? 'waste_bleed_info' : 'short_gap'
+                                  )
+                                }
+                                className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold shrink-0 cursor-pointer ${
+                                  item.severity === 'info'
+                                    ? 'bg-sky-100 hover:bg-sky-200 text-sky-900'
+                                    : 'bg-amber-100 hover:bg-amber-200 text-amber-900'
+                                }`}
+                                title="Phóng to vào vị trí trên bản xem trước"
+                              >
+                                Soi vị trí
+                              </button>
+                            </div>
                             {item.detail && <div className="text-[10px] text-slate-700 leading-snug">{item.detail}</div>}
                             {Array.isArray(item.actions) && item.actions.length > 0 && (
                               <div className="flex flex-col gap-1 pt-0.5">
@@ -8735,6 +9879,101 @@ export default function PdfEditor() {
 
                 {/* STICKY BOTTOM EXPORT BAR (always visible without scrolling; dropdown opens upward) */}
                 <div className="shrink-0 bg-white border-t border-[#E2E8F0] px-3.5 py-2.5 flex flex-col gap-2 shadow-[0_-4px_12px_rgba(15,23,42,0.06)]">
+                  {mode === 'sticker' && isV1StickerActive && (
+                    <div
+                      data-testid="production-package-bar"
+                      className="rounded-lg border border-[#087F5B]/25 bg-[#F8FAFC] p-2 flex flex-col gap-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="text-[10px] font-extrabold text-[#064E3B] uppercase">
+                          Bước 3 · Gói xuất sản xuất
+                        </span>
+                        <select
+                          data-testid="production-target-select"
+                          value={productionTarget}
+                          onChange={(e) => setProductionTarget(e.target.value)}
+                          className="bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[10.5px] font-bold text-slate-800"
+                        >
+                          {Object.values(PRODUCTION_TARGET_META).map((meta) => (
+                            <option key={meta.id} value={meta.id}>
+                              {meta.shortLabel}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {productionTarget === PRODUCTION_TARGETS.CAMERACUT && (
+                        <div className="flex items-center gap-3 text-[10px] text-slate-700">
+                          <label className="flex items-center gap-1 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={cameraCutIncludeSvg}
+                              onChange={(e) => setCameraCutIncludeSvg(e.target.checked)}
+                              className="accent-[#087F5B]"
+                            />
+                            SVG chuẩn mm
+                          </label>
+                          <label className="flex items-center gap-1 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={cameraCutIncludeDxf}
+                              onChange={(e) => setCameraCutIncludeDxf(e.target.checked)}
+                              className="accent-[#087F5B]"
+                            />
+                            DXF chuẩn mm
+                          </label>
+                        </div>
+                      )}
+
+                      {productionTarget === PRODUCTION_TARGETS.ILLUSTRATOR && (
+                        <label className="flex items-center gap-1.5 text-[10px] text-slate-700 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={illustratorIncludeJsx}
+                            onChange={(e) => setIllustratorIncludeJsx(e.target.checked)}
+                            className="accent-[#087F5B]"
+                          />
+                          Kèm script mở nhanh Illustrator (.jsx — nâng cao)
+                        </label>
+                      )}
+
+                      <div
+                        data-testid="production-package-manifest"
+                        className="text-[9.5px] text-slate-600 bg-white border border-slate-200 rounded px-2 py-1 flex flex-col gap-0.5 max-h-16 overflow-y-auto"
+                      >
+                        <div className="font-semibold text-slate-700">
+                          Gồm {packageManifestPreview.entries.length} tệp đồng bộ:
+                        </div>
+                        {packageManifestPreview.entries.map((entry) => (
+                          <div key={entry.name} className="truncate font-mono text-[9px]">
+                            • {entry.name} — <span className="font-sans text-slate-500">{entry.role}</span>
+                          </div>
+                        ))}
+                      </div>
+
+                      <button
+                        type="button"
+                        data-testid="export-production-package-btn"
+                        onClick={handleExportProductionPackage}
+                        disabled={!isExportSynced}
+                        className={`w-full py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                          !isExportSynced
+                            ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                            : 'bg-[#087F5B] hover:bg-[#064E3B] text-white shadow-xs'
+                        }`}
+                      >
+                        <PkIcon name="download" className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {!isExportSynced
+                            ? isRecomputingPlan || v1PlanLoading
+                              ? 'Đang đồng bộ bài bình...'
+                              : 'Chưa đủ điều kiện xuất'
+                            : `Xuất gói sản xuất (${PRODUCTION_TARGET_META[productionTarget]?.shortLabel || 'ZIP'})`}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+
                   {/* UX-2 Unified Export Split Button (1 Primary #087F5B CTA + Organized Drop-Up Menu) */}
                   <ExportSplitButton
                     dropUp
@@ -8742,17 +9981,14 @@ export default function PdfEditor() {
                     primaryLabel={
                       loading
                         ? 'Đang xuất...'
-                        : mode === 'booklet'
-                        ? 'Xuất PDF Sách'
-                        : 'Xuất File IN'
+                        : !isExportSynced && (isRecomputingPlan || v1PlanLoading)
+                          ? 'Đang cập nhật...'
+                          : mode === 'booklet'
+                          ? 'Xuất PDF Sách'
+                          : 'Xuất File IN'
                     }
                     onPrimaryClick={() => handleDownload('print')}
-                    primaryDisabled={
-                      loading ||
-                      (isV1StickerActive
-                        ? !v1PlanState?.supported || !v1PlanState?.checkpoint
-                        : sourceFiles.length === 0)
-                    }
+                    primaryDisabled={!isExportSynced}
                     loading={loading || exporting}
                     menuItems={[
                       ...(mode === 'sticker'

@@ -1122,10 +1122,17 @@ function chooseGridOrientation({ cellW, cellH, safeW, safeH, cutGapXMm, cutGapYM
   };
 }
 
-function buildGridSpecForSheet({ rows, columns, effW, effH, cutGapXMm, cutGapYMm, rotationDeg, align, marginsMm, sheetHeightMm }) {
+function buildGridSpecForSheet({ rows, columns, effW, effH, cutGapXMm, cutGapYMm, rotationDeg, align, marginsMm, sheetHeightMm, sheetWidthMm }) {
   const pitchX = r4(effW + cutGapXMm);
   const pitchY = r4(effH + cutGapYMm);
+  const gridTotalW = r4((columns - 1) * pitchX + effW);
   const gridTotalH = r4((rows - 1) * pitchY + effH);
+  const normAlign = String(align || 'center').toLowerCase();
+  const isLeft = normAlign.includes('left');
+  const isRight = normAlign.includes('right');
+  const isTop = normAlign.includes('top');
+  const isBottom = normAlign.includes('bottom');
+
   const gridSpec = {
     rows,
     columns,
@@ -1133,15 +1140,19 @@ function buildGridSpecForSheet({ rows, columns, effW, effH, cutGapXMm, cutGapYMm
     pitchYmm: pitchY,
     rotationDeg,
     allowRotate: rotationDeg === 90,
-    centerX: true,
-    centerY: align === 'center',
+    centerX: !isLeft && !isRight,
+    centerY: !isTop && !isBottom,
     centerInSafeArea: true,
   };
-  if (align === 'top') {
-    gridSpec.centerY = false;
+  if (isLeft) {
+    gridSpec.originXmm = Math.ceil(marginsMm.left * 10000) / 10000;
+  } else if (isRight && Number(sheetWidthMm) > 0) {
+    const rawRightOrigin = Math.max(marginsMm.left, sheetWidthMm - marginsMm.right - gridTotalW);
+    gridSpec.originXmm = Math.max(marginsMm.left, Math.floor(rawRightOrigin * 1000) / 1000);
+  }
+  if (isTop) {
     gridSpec.originYmm = Math.ceil(marginsMm.top * 10000) / 10000;
-  } else if (align === 'bottom') {
-    gridSpec.centerY = false;
+  } else if (isBottom) {
     const rawBottomOrigin = Math.max(marginsMm.top, sheetHeightMm - marginsMm.bottom - gridTotalH);
     gridSpec.originYmm = Math.max(marginsMm.top, Math.floor(rawBottomOrigin * 1000) / 1000);
   }
@@ -2278,6 +2289,7 @@ export async function buildV1StickerTabPlan({
             align,
             marginsMm,
             sheetHeightMm,
+            sheetWidthMm,
           });
 
           templateClusterMeta.set(bp.templateId, {
@@ -2438,6 +2450,7 @@ export async function buildV1StickerTabPlan({
           align,
           marginsMm,
           sheetHeightMm,
+          sheetWidthMm,
         });
 
         for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
@@ -2559,6 +2572,7 @@ export async function buildV1StickerTabPlan({
             align: completeSetGrid ? 'center' : align,
             marginsMm,
             sheetHeightMm,
+            sheetWidthMm,
           });
 
           sheetTemplates.push({

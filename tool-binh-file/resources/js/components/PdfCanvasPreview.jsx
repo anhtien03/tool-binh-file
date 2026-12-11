@@ -51,6 +51,17 @@ export default function PdfCanvasPreview({
   v1ArtworkPages = null,
   parametricMarkLayout = null,
   showSafeZoneOverlay = false,
+  showArtworkLayer = true,
+  showCutLayer = true,
+  showMarksLayer = true,
+  previewMirrorBleed = false,
+  mirrorBleedMm = 2,
+  focusRectMm = null,
+  duplexPreviewMode = 'front',
+  duplexBackDescriptor = null,
+  duplexBackArtwork = null,
+  knifeRole = 'kiss_cut',
+  onFileParseError = null,
 }) {
   const effectiveViewMode =
     pairViewMode || (splitStickerPreview ? PAIR_VIEW_MODES.SIDE_BY_SIDE : PAIR_VIEW_MODES.SINGLE);
@@ -344,10 +355,20 @@ export default function PdfCanvasPreview({
         for (let idx = 0; idx < missing.length; idx++) {
           if (cancelled) return;
           const entry = missing[idx];
-          const parsed = await parseSingleFile(entry, idx + 1, missing.length);
-          if (!cancelled) {
-            fileCacheRef.current.set(entry.id, parsed);
-            setCachedCanvasPreviewPages(entry.file, parsed);
+          try {
+            const parsed = await parseSingleFile(entry, idx + 1, missing.length);
+            if (!cancelled) {
+              fileCacheRef.current.set(entry.id, parsed);
+              setCachedCanvasPreviewPages(entry.file, parsed);
+            }
+          } catch (fileErr) {
+            console.error('Lỗi phân tích PDF:', entry.file?.name, fileErr);
+            if (typeof onFileParseError === 'function') {
+              onFileParseError(entry.file?.name || 'PDF', fileErr?.message || 'File PDF bị hỏng hoặc không thể đọc được.');
+            }
+            if (!cancelled) {
+              fileCacheRef.current.set(entry.id, []);
+            }
           }
         }
 
@@ -402,7 +423,11 @@ export default function PdfCanvasPreview({
     : plan?.sheetDim || { width: 420, height: 297 };
   const sheets = plan?.sheets || [];
   const safeIndex = Math.min(currentSheetIndex, Math.max(0, sheets.length - 1));
-  const activeSheet = sheets[safeIndex] || null;
+  const rawActiveSheet = sheets[safeIndex] || null;
+  const activeSheet =
+    !inspectedPage && duplexPreviewMode === 'back' && duplexBackDescriptor
+      ? duplexBackDescriptor
+      : rawActiveSheet;
 
   // Measure actual pasteboard container so Fit (100%) always fits inside the visible viewport without clipping
   useEffect(() => {
@@ -461,6 +486,21 @@ export default function PdfCanvasPreview({
 
   const canvasWidth = Math.round(baseWidth * zoom);
   const canvasHeight = Math.round(baseHeight * zoom);
+
+  // Auto-scroll preview viewport to focusRectMm when user clicks an error/issue item
+  useEffect(() => {
+    if (!focusRectMm || !Number.isFinite(focusRectMm.xMm) || !Number.isFinite(focusRectMm.yMm)) return;
+    const targetPane = isSideBySide ? printPaneRef.current : viewportRef.current;
+    if (!targetPane) return;
+    const scale = canvasWidth / Math.max(1, sheetDim.width);
+    const cxPx = (focusRectMm.xMm + (focusRectMm.wMm || 0) / 2) * scale;
+    const cyPx = (focusRectMm.yMm + (focusRectMm.hMm || 0) / 2) * scale;
+    targetPane.scrollTo({
+      left: Math.max(0, cxPx - targetPane.clientWidth / 2 + 24),
+      top: Math.max(0, cyPx - targetPane.clientHeight / 2 + 24),
+      behavior: 'smooth',
+    });
+  }, [focusRectMm, canvasWidth, sheetDim.width, isSideBySide]);
 
   // 2. Render active SheetPlan onto Canvas (supports single combined or split Print + Cut)
   useEffect(() => {
@@ -567,165 +607,217 @@ export default function PdfCanvasPreview({
         return;
       }
 
-      // Draw artwork placements (unless cutOnly)
-      if (layerFilter !== 'cutOnly') {
-        ctx.save();
-        if (layerFilter === 'overlay') {
-          ctx.globalAlpha = Math.max(0.1, Math.min(1, Number(overlayArtworkOpacity) || 0.72));
-        }
-        for (let pIdx = 0; pIdx < activeSheet.placements.length; pIdx++) {
-          const p = activeSheet.placements[pIdx];
-          const v1Pg =
-            p.v1Placement && Array.isArray(v1ArtworkPages) && v1ArtworkPages[p.artworkPageIdx ?? 0]
-              ? v1ArtworkPages[p.artworkPageIdx ?? 0]
-              : v1ArtworkInfo;
-          const pageInfo = p.v1Placement && v1Pg?.img ? v1Pg : pages[p.pageIndex];
-          if (!pageInfo || !pageInfo.img) continue;
-
-          const xPx = p.x * scale;
-          const yPx = p.y * scale;
-          const wPx = p.trimW * scale;
-          const hPx = p.trimH * scale;
-
-          const clipX = (p.x - p.clipBleed.left) * scale;
-          const clipY = (p.y - p.clipBleed.top) * scale;
-          const clipW = (p.trimW + p.clipBleed.left + p.clipBleed.right) * scale;
-          const clipH = (p.trimH + p.clipBleed.top + p.clipBleed.bottom) * scale;
-
-          const declaredB = Math.max(0, Number(bleedMm) || 0);
-          const customBox = p.srcTrimBoxMm;
-          const srcTrimW = customBox
-            ? customBox.trimW
-            : pageInfo.hasExplicitTrimBox
-              ? pageInfo.trimWmm
-              : Math.max(1, pageInfo.mediaWmm - 2 * declaredB);
-          const srcTrimH = customBox
-            ? customBox.trimH
-            : pageInfo.hasExplicitTrimBox
-              ? pageInfo.trimHmm
-              : Math.max(1, pageInfo.mediaHmm - 2 * declaredB);
-          const offLeft = customBox
-            ? customBox.offsetLeft
-            : pageInfo.hasExplicitTrimBox
-              ? pageInfo.trimOffsetLeftMm
-              : declaredB;
-          const offTop = customBox
-            ? customBox.offsetTop
-            : pageInfo.hasExplicitTrimBox
-              ? pageInfo.trimOffsetTopMm
-              : declaredB;
-
-          const rot = ((p.rotate % 360) + 360) % 360;
-          const isRot90 = rot === 90 || rot === 270;
-          const unrotTrimW = isRot90 ? p.trimH : p.trimW;
-          const unrotTrimH = isRot90 ? p.trimW : p.trimH;
-          const sx = unrotTrimW / Math.max(0.01, srcTrimW);
-          const sy = unrotTrimH / Math.max(0.01, srcTrimH);
-
-          const fullDrawW = pageInfo.mediaWmm * sx * scale;
-          const fullDrawH = pageInfo.mediaHmm * sy * scale;
-          const trimCenterXInMedia = (offLeft + srcTrimW / 2) * sx * scale;
-          const trimCenterYInMedia = (offTop + srcTrimH / 2) * sy * scale;
-
-          const matchingCutPath =
-            !p.v1Placement &&
-              Array.isArray(activeSheet.stickerCutPaths) &&
-              activeSheet.stickerCutPaths.length === activeSheet.placements.length
-              ? activeSheet.stickerCutPaths[pIdx]
-              : null;
-
+      // Draw artwork placements (unless cutOnly or Artwork layer toggled off)
+      if (layerFilter !== 'cutOnly' && showArtworkLayer && duplexPreviewMode !== 'cut_only') {
+        const renderPlacementsList = (sheetToDraw, useBackArt, alphaVal) => {
           ctx.save();
-          ctx.beginPath();
-          if (p.v1Placement && Array.isArray(p.bleedBeziersMm) && p.bleedBeziersMm.length >= 2) {
-            for (const cmd of p.bleedBeziersMm) {
-              if (cmd.type === 'M' && cmd.to) ctx.moveTo(cmd.to[0] * scale, cmd.to[1] * scale);
-              else if (cmd.type === 'L' && cmd.to) ctx.lineTo(cmd.to[0] * scale, cmd.to[1] * scale);
-              else if (cmd.type === 'C' && cmd.c1 && cmd.c2 && cmd.to) {
-                ctx.bezierCurveTo(
-                  cmd.c1[0] * scale,
-                  cmd.c1[1] * scale,
-                  cmd.c2[0] * scale,
-                  cmd.c2[1] * scale,
-                  cmd.to[0] * scale,
-                  cmd.to[1] * scale
-                );
-              }
-            }
-            ctx.closePath();
-          } else if (matchingCutPath?.kind === 'ellipse') {
-            const bAvgX = (p.clipBleed.left + p.clipBleed.right) / 2;
-            const bAvgY = (p.clipBleed.top + p.clipBleed.bottom) / 2;
-            ctx.ellipse(
-              matchingCutPath.cx * scale,
-              matchingCutPath.cy * scale,
-              Math.max(1, (matchingCutPath.rx + bAvgX) * scale),
-              Math.max(1, (matchingCutPath.ry + bAvgY) * scale),
-              0,
-              0,
-              Math.PI * 2
-            );
-          } else if (matchingCutPath?.kind === 'rect' && (matchingCutPath.r || 0) > 0 && ctx.roundRect) {
-            const rad = Math.min(((matchingCutPath.r || 0) + Math.max(p.clipBleed.left, p.clipBleed.top)) * scale, clipW / 2, clipH / 2);
-            ctx.roundRect(clipX, clipY, clipW, clipH, rad);
-          } else {
-            ctx.rect(clipX, clipY, clipW, clipH);
-          }
-          ctx.clip();
+          if (alphaVal < 1) ctx.globalAlpha = alphaVal;
+          for (let pIdx = 0; pIdx < (sheetToDraw?.placements || []).length; pIdx++) {
+            const p = sheetToDraw.placements[pIdx];
+            const v1Pg =
+              p.v1Placement && Array.isArray(v1ArtworkPages) && v1ArtworkPages[p.artworkPageIdx ?? 0]
+                ? v1ArtworkPages[p.artworkPageIdx ?? 0]
+                : v1ArtworkInfo;
+            const basePageInfo = p.v1Placement && v1Pg?.img ? v1Pg : pages[p.pageIndex];
+            const pageInfo = useBackArt && duplexBackArtwork?.img ? duplexBackArtwork : basePageInfo;
+            if (!pageInfo || !pageInfo.img) continue;
 
-          ctx.translate(xPx + wPx / 2, yPx + hPx / 2);
-          ctx.rotate(((p.v1Placement ? rot : -rot) * Math.PI) / 180);
-          ctx.drawImage(pageInfo.img, -trimCenterXInMedia, -trimCenterYInMedia, fullDrawW, fullDrawH);
-          ctx.restore();
+            const xPx = p.x * scale;
+            const yPx = p.y * scale;
+            const wPx = p.trimW * scale;
+            const hPx = p.trimH * scale;
+            const effMirrorB = !p.v1Placement && previewMirrorBleed ? Math.max(0, Number(mirrorBleedMm) || 0) : 0;
 
-          if (layerFilter === 'all' && !p.v1Placement) {
-            // High-visibility Trim / Cut Line (white halo + crisp rose-red #e11d48 matching legend)
+            const clipX = (p.x - Math.max(p.clipBleed.left, effMirrorB)) * scale;
+            const clipY = (p.y - Math.max(p.clipBleed.top, effMirrorB)) * scale;
+            const clipW = (p.trimW + Math.max(p.clipBleed.left, effMirrorB) + Math.max(p.clipBleed.right, effMirrorB)) * scale;
+            const clipH = (p.trimH + Math.max(p.clipBleed.top, effMirrorB) + Math.max(p.clipBleed.bottom, effMirrorB)) * scale;
+
+            const declaredB = Math.max(0, Number(bleedMm) || 0);
+            const customBox = useBackArt && duplexBackArtwork?.img ? null : p.srcTrimBoxMm;
+            const srcTrimW = customBox
+              ? customBox.trimW
+              : pageInfo.hasExplicitTrimBox
+                ? pageInfo.trimWmm
+                : Math.max(1, (pageInfo.mediaWmm || p.trimW) - 2 * declaredB);
+            const srcTrimH = customBox
+              ? customBox.trimH
+              : pageInfo.hasExplicitTrimBox
+                ? pageInfo.trimHmm
+                : Math.max(1, (pageInfo.mediaHmm || p.trimH) - 2 * declaredB);
+            const offLeft = customBox
+              ? customBox.offsetLeft
+              : pageInfo.hasExplicitTrimBox
+                ? pageInfo.trimOffsetLeftMm
+                : declaredB;
+            const offTop = customBox
+              ? customBox.offsetTop
+              : pageInfo.hasExplicitTrimBox
+                ? pageInfo.trimOffsetTopMm
+                : declaredB;
+
+            const rot = ((p.rotate % 360) + 360) % 360;
+            const isRot90 = rot === 90 || rot === 270;
+            const unrotTrimW = isRot90 ? p.trimH : p.trimW;
+            const unrotTrimH = isRot90 ? p.trimW : p.trimH;
+            const sx = unrotTrimW / Math.max(0.01, srcTrimW);
+            const sy = unrotTrimH / Math.max(0.01, srcTrimH);
+
+            const fullDrawW = (pageInfo.mediaWmm || srcTrimW) * sx * scale;
+            const fullDrawH = (pageInfo.mediaHmm || srcTrimH) * sy * scale;
+            const trimCenterXInMedia = (offLeft + srcTrimW / 2) * sx * scale;
+            const trimCenterYInMedia = (offTop + srcTrimH / 2) * sy * scale;
+
+            const matchingCutPath =
+              !p.v1Placement &&
+                Array.isArray(sheetToDraw.stickerCutPaths) &&
+                sheetToDraw.stickerCutPaths.length === sheetToDraw.placements.length
+                ? sheetToDraw.stickerCutPaths[pIdx]
+                : null;
+
             ctx.save();
-            ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
-            ctx.lineWidth = 2.6;
-            ctx.strokeRect(xPx, yPx, wPx, hPx);
-            ctx.strokeStyle = p.block === 'secondary' ? '#d97706' : '#e11d48';
-            ctx.lineWidth = 1.5;
-            ctx.strokeRect(xPx, yPx, wPx, hPx);
+            ctx.beginPath();
+            if (p.v1Placement && Array.isArray(p.bleedBeziersMm) && p.bleedBeziersMm.length >= 2) {
+              for (const cmd of p.bleedBeziersMm) {
+                if (cmd.type === 'M' && cmd.to) ctx.moveTo(cmd.to[0] * scale, cmd.to[1] * scale);
+                else if (cmd.type === 'L' && cmd.to) ctx.lineTo(cmd.to[0] * scale, cmd.to[1] * scale);
+                else if (cmd.type === 'C' && cmd.c1 && cmd.c2 && cmd.to) {
+                  ctx.bezierCurveTo(
+                    cmd.c1[0] * scale,
+                    cmd.c1[1] * scale,
+                    cmd.c2[0] * scale,
+                    cmd.c2[1] * scale,
+                    cmd.to[0] * scale,
+                    cmd.to[1] * scale
+                  );
+                }
+              }
+              ctx.closePath();
+            } else if (matchingCutPath?.kind === 'ellipse') {
+              const bAvgX = (p.clipBleed.left + p.clipBleed.right) / 2;
+              const bAvgY = (p.clipBleed.top + p.clipBleed.bottom) / 2;
+              ctx.ellipse(
+                matchingCutPath.cx * scale,
+                matchingCutPath.cy * scale,
+                Math.max(1, (matchingCutPath.rx + bAvgX) * scale),
+                Math.max(1, (matchingCutPath.ry + bAvgY) * scale),
+                0,
+                0,
+                Math.PI * 2
+              );
+            } else if (matchingCutPath?.kind === 'rect' && (matchingCutPath.r || 0) > 0 && ctx.roundRect) {
+              const rad = Math.min(((matchingCutPath.r || 0) + Math.max(p.clipBleed.left, p.clipBleed.top)) * scale, clipW / 2, clipH / 2);
+              ctx.roundRect(clipX, clipY, clipW, clipH, rad);
+            } else {
+              ctx.rect(clipX, clipY, clipW, clipH);
+            }
+            ctx.clip();
+
+            // Live Mirror-Bleed edge preview for Bình Cắt Xén (before applying to export PDF)
+            if (effMirrorB > 0) {
+              const bPx = effMirrorB * scale;
+              const drawMirroredStrip = (sxSign, sySign, txPx, tyPx) => {
+                ctx.save();
+                ctx.translate(txPx, tyPx);
+                ctx.scale(sxSign, sySign);
+                ctx.rotate(((-rot) * Math.PI) / 180);
+                ctx.drawImage(pageInfo.img, -trimCenterXInMedia, -trimCenterYInMedia, fullDrawW, fullDrawH);
+                ctx.restore();
+              };
+              const cx = xPx + wPx / 2;
+              const cy = yPx + hPx / 2;
+              // Top, Bottom, Left, Right mirrored edge strips
+              ctx.save(); ctx.beginPath(); ctx.rect(xPx - bPx, yPx - bPx, wPx + 2 * bPx, bPx); ctx.clip();
+              drawMirroredStrip(1, -1, cx, yPx - hPx / 2); ctx.restore();
+              ctx.save(); ctx.beginPath(); ctx.rect(xPx - bPx, yPx + hPx, wPx + 2 * bPx, bPx); ctx.clip();
+              drawMirroredStrip(1, -1, cx, yPx + hPx * 1.5); ctx.restore();
+              ctx.save(); ctx.beginPath(); ctx.rect(xPx - bPx, yPx, bPx, hPx); ctx.clip();
+              drawMirroredStrip(-1, 1, xPx - wPx / 2, cy); ctx.restore();
+              ctx.save(); ctx.beginPath(); ctx.rect(xPx + wPx, yPx, bPx, hPx); ctx.clip();
+              drawMirroredStrip(-1, 1, xPx + wPx * 1.5, cy); ctx.restore();
+            }
+
+            ctx.translate(xPx + wPx / 2, yPx + hPx / 2);
+            if (useBackArt && p.mirrorArtwork) {
+              if (p.mirrorAxis === 'vertical') ctx.scale(1, -1);
+              else ctx.scale(-1, 1);
+            }
+            const drawRotDeg = useBackArt && p.mirrorArtwork ? (p.frontRotationDeg ?? rot) : rot;
+            ctx.rotate(((p.v1Placement ? drawRotDeg : -drawRotDeg) * Math.PI) / 180);
+            if (useBackArt && duplexBackArtwork?.img) {
+              const bPad = Math.max(0, Number(p.clipBleed?.left) || 2) * scale;
+              ctx.drawImage(
+                pageInfo.img,
+                -(unrotTrimW * scale) / 2 - bPad,
+                -(unrotTrimH * scale) / 2 - bPad,
+                unrotTrimW * scale + bPad * 2,
+                unrotTrimH * scale + bPad * 2
+              );
+            } else {
+              ctx.drawImage(pageInfo.img, -trimCenterXInMedia, -trimCenterYInMedia, fullDrawW, fullDrawH);
+            }
             ctx.restore();
 
-            if (showBleedOverlay && (p.clipBleed.left > 0 || p.clipBleed.right > 0 || p.clipBleed.top > 0 || p.clipBleed.bottom > 0)) {
-              ctx.save();
-              ctx.strokeStyle = '#06b6d4';
-              ctx.lineWidth = 1.2;
-              ctx.setLineDash([4, 2.5]);
-              ctx.strokeRect(clipX, clipY, clipW, clipH);
-              ctx.restore();
+            if (layerFilter === 'all' && !p.v1Placement && !useBackArt) {
+              if (showCutLayer) {
+                ctx.save();
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+                ctx.lineWidth = 2.6;
+                ctx.strokeRect(xPx, yPx, wPx, hPx);
+                ctx.strokeStyle = p.block === 'secondary' ? '#d97706' : '#e11d48';
+                ctx.lineWidth = 1.5;
+                ctx.strokeRect(xPx, yPx, wPx, hPx);
+                ctx.restore();
+              }
+
+              if ((showBleedOverlay || effMirrorB > 0) && (p.clipBleed.left > 0 || p.clipBleed.right > 0 || p.clipBleed.top > 0 || p.clipBleed.bottom > 0 || effMirrorB > 0)) {
+                ctx.save();
+                ctx.strokeStyle = effMirrorB > 0 ? '#0284c7' : '#06b6d4';
+                ctx.lineWidth = effMirrorB > 0 ? 1.4 : 1.2;
+                ctx.setLineDash([4, 2.5]);
+                ctx.strokeRect(clipX, clipY, clipW, clipH);
+                ctx.restore();
+              }
+
+              const safeMm = Math.max(0, Number(safeInsetMm) || 0);
+              if (showSafeArea && safeMm > 0 && p.trimW > 2 * safeMm && p.trimH > 2 * safeMm) {
+                const sPx = safeMm * scale;
+                ctx.save();
+                ctx.strokeStyle = 'rgba(20, 108, 83, 0.85)';
+                ctx.lineWidth = 0.85;
+                ctx.setLineDash([3, 2]);
+                ctx.strokeRect(xPx + sPx, yPx + sPx, wPx - 2 * sPx, hPx - 2 * sPx);
+                ctx.restore();
+              }
+
+              const badgeRadius = Math.max(9, Math.min(13, Math.min(wPx, hPx) * 0.22));
+              ctx.fillStyle = p.block === 'secondary' ? 'rgba(180, 83, 9, 0.82)' : 'rgba(15, 23, 42, 0.75)';
+              ctx.beginPath();
+              ctx.arc(xPx + wPx / 2, yPx + hPx / 2, badgeRadius, 0, Math.PI * 2);
+              ctx.fill();
+
+              ctx.fillStyle = '#ffffff';
+              ctx.font = `bold ${Math.round(badgeRadius * 0.9)}px Inter, sans-serif`;
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              const arrow = rot === 0 ? '↑' : rot === 90 ? '←' : rot === 180 ? '↓' : '→';
+              ctx.fillText(`${p.pageIndex + 1}${arrow}`, xPx + wPx / 2, yPx + hPx / 2);
             }
-
-            const safeMm = Math.max(0, Number(safeInsetMm) || 0);
-            if (showSafeArea && safeMm > 0 && p.trimW > 2 * safeMm && p.trimH > 2 * safeMm) {
-              const sPx = safeMm * scale;
-              ctx.save();
-              ctx.strokeStyle = 'rgba(20, 108, 83, 0.85)';
-              ctx.lineWidth = 0.85;
-              ctx.setLineDash([3, 2]);
-              ctx.strokeRect(xPx + sPx, yPx + sPx, wPx - 2 * sPx, hPx - 2 * sPx);
-              ctx.restore();
-            }
-
-            const badgeRadius = Math.max(9, Math.min(13, Math.min(wPx, hPx) * 0.22));
-            ctx.fillStyle = p.block === 'secondary' ? 'rgba(180, 83, 9, 0.82)' : 'rgba(15, 23, 42, 0.75)';
-            ctx.beginPath();
-            ctx.arc(xPx + wPx / 2, yPx + hPx / 2, badgeRadius, 0, Math.PI * 2);
-            ctx.fill();
-
-            ctx.fillStyle = '#ffffff';
-            ctx.font = `bold ${Math.round(badgeRadius * 0.9)}px Inter, sans-serif`;
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            const arrow = rot === 0 ? '↑' : rot === 90 ? '←' : rot === 180 ? '↓' : '→';
-            ctx.fillText(`${p.pageIndex + 1}${arrow}`, xPx + wPx / 2, yPx + hPx / 2);
           }
+          ctx.restore();
+        };
+
+        const baseAlpha = layerFilter === 'overlay' ? Math.max(0.1, Math.min(1, Number(overlayArtworkOpacity) || 0.72)) : 1;
+        if (duplexPreviewMode === 'duplex_overlay' && duplexBackDescriptor && rawActiveSheet) {
+          renderPlacementsList(rawActiveSheet, false, 0.52);
+          renderPlacementsList(duplexBackDescriptor, true, 0.52);
+        } else {
+          renderPlacementsList(activeSheet, duplexPreviewMode === 'back', baseAlpha);
         }
-        ctx.restore();
       }
 
       // Draw Crop Marks & Registration Targets
+      if (showMarksLayer) {
       for (const line of activeSheet.marks?.lines || []) {
         ctx.strokeStyle = line.kind === 'bleed' ? '#0ea5e9' : '#0f172a';
         ctx.lineWidth = line.kind === 'bleed' ? 0.75 : 1.0;
@@ -903,9 +995,10 @@ export default function PdfCanvasPreview({
         }
         ctx.restore();
       }
+      } // end if (showMarksLayer)
 
-      // Draw BLEED paths in Overlay mode (dashed cyan so operator can inspect CUT inside BLEED)
-      if (layerFilter === 'overlay' && overlayShowBleed && Array.isArray(activeSheet.stickerBleedPaths) && activeSheet.stickerBleedPaths.length > 0) {
+      // Draw BLEED paths when Bleed layer is toggled on (dashed cyan)
+      if ((showBleedOverlay || (layerFilter === 'overlay' && overlayShowBleed)) && layerFilter !== 'cutOnly' && Array.isArray(activeSheet.stickerBleedPaths) && activeSheet.stickerBleedPaths.length > 0) {
         ctx.save();
         ctx.strokeStyle = '#06b6d4';
         ctx.lineWidth = 1.0;
@@ -1039,10 +1132,11 @@ export default function PdfCanvasPreview({
         ctx.restore();
       }
 
-      // Draw Sticker CutContour Paths (unless printOnly)
-      if (layerFilter !== 'printOnly' && activeSheet.stickerCutPaths && activeSheet.stickerCutPaths.length > 0) {
+      // Draw Sticker CutContour Paths (unless printOnly or CUT layer toggled off)
+      if (layerFilter !== 'printOnly' && showCutLayer && activeSheet.stickerCutPaths && activeSheet.stickerCutPaths.length > 0) {
         ctx.save();
-        const cutColor = layerFilter === 'overlay' ? overlayCutColor || '#e11d48' : '#e11d48';
+        const defaultCutColor = knifeRole === 'thru_cut' ? '#0284c7' : '#e11d48';
+        const cutColor = layerFilter === 'overlay' ? overlayCutColor || defaultCutColor : defaultCutColor;
         const cutWidth = layerFilter === 'overlay' ? Math.max(1.5, Number(overlayCutStrokePx) || 2.0) : 1.75;
         for (const cp of activeSheet.stickerCutPaths) {
           ctx.beginPath();
@@ -1220,6 +1314,47 @@ export default function PdfCanvasPreview({
         }
         ctx.restore();
       }
+
+      // Draw clicked error/issue highlight ring (distinct color by severity)
+      if (focusRectMm && Number.isFinite(focusRectMm.xMm) && Number.isFinite(focusRectMm.yMm)) {
+        const fx = focusRectMm.xMm * scale;
+        const fy = focusRectMm.yMm * scale;
+        const fw = Math.max(12, (focusRectMm.wMm || 15) * scale);
+        const fh = Math.max(12, (focusRectMm.hMm || 15) * scale);
+        const kind = focusRectMm.kind || 'cut_overlap';
+        const strokeCol =
+          kind === 'waste_bleed_info'
+            ? '#0284c7'
+            : kind === 'gap_short'
+              ? '#ea580c'
+              : kind === 'bleed_intrusion'
+                ? '#be123c'
+                : '#dc2626';
+        const fillCol =
+          kind === 'waste_bleed_info'
+            ? 'rgba(2, 132, 199, 0.10)'
+            : kind === 'gap_short'
+              ? 'rgba(234, 88, 12, 0.12)'
+              : 'rgba(220, 38, 38, 0.14)';
+        ctx.save();
+        ctx.fillStyle = fillCol;
+        ctx.fillRect(fx - 3, fy - 3, fw + 6, fh + 6);
+        ctx.strokeStyle = strokeCol;
+        ctx.lineWidth = 2.5;
+        if (kind === 'gap_short' || kind === 'waste_bleed_info') ctx.setLineDash([6, 3]);
+        ctx.strokeRect(fx - 3, fy - 3, fw + 6, fh + 6);
+        if (focusRectMm.label) {
+          ctx.setLineDash([]);
+          ctx.font = 'bold 10px Inter, system-ui, sans-serif';
+          const tw = ctx.measureText(focusRectMm.label).width + 10;
+          ctx.fillStyle = strokeCol;
+          ctx.fillRect(fx - 3, Math.max(2, fy - 20), tw, 16);
+          ctx.fillStyle = '#ffffff';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(focusRectMm.label, fx + 2, Math.max(10, fy - 12));
+        }
+        ctx.restore();
+      }
     };
 
     // Coalesce rapid changes (zoom ticks, slider drags) into a single redraw per animation frame
@@ -1265,6 +1400,16 @@ export default function PdfCanvasPreview({
     v1ArtworkPages,
     parametricMarkLayout,
     showSafeZoneOverlay,
+    showArtworkLayer,
+    showCutLayer,
+    showMarksLayer,
+    previewMirrorBleed,
+    mirrorBleedMm,
+    focusRectMm,
+    duplexPreviewMode,
+    duplexBackDescriptor,
+    duplexBackArtwork,
+    knifeRole,
   ]);
 
   // 3. Direct Mouse Wheel Zoom — attached ONLY to active scroll panes (avoids parent+child double-fire in side-by-side mode)
