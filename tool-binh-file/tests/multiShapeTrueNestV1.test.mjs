@@ -245,7 +245,10 @@ test('Repeat complete sets fills one sheet using equal quantities and strict ble
   assert.equal(plan.summary.geometryStatus, 'GEOMETRY_SAFE');
   assert.equal(plan.summary.cutGapXMm, 4.2);
   assert.ok(plan.completeSetFill.setsPerSheet > 1);
-  assert.equal(plan.completeSetFill.setsPerSheet, Math.max(plan.completeSetFill.gridSets, plan.completeSetFill.nestingSets));
+  assert.equal(
+    plan.completeSetFill.setsPerSheet,
+    Math.max(plan.completeSetFill.gridSets, plan.completeSetFill.stripSets || 0, plan.completeSetFill.nestingSets)
+  );
   const [sheet] = plan.checkpoint.batchPlan.impositionPlan.sheets;
   const quantities = Object.values(Object.groupBy(sheet.placements, (p) => p.jobId)).map((group) => group.length);
   assert.deepEqual(quantities, Array(2).fill(plan.completeSetFill.setsPerSheet));

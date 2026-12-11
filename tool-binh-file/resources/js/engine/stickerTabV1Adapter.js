@@ -49,6 +49,7 @@ import {
   formatVietnameseYieldSummary,
 } from './smartImpositionPlanner.js';
 import { computeParametricMarkLayout, SAFE_ZONE_CORNER_STYLES } from './parametricMarkGeometry.js';
+import { packCompleteSetsStripDp } from './stripDpPackingH2.js';
 import {
   runTrueShapeInterlockAsync,
   runHoneycombPackAsync,
@@ -1362,13 +1363,15 @@ export async function buildV1StickerTabPlan({
       straightGridCutlines1Dao: false,
     };
     const candidateCache = pipelineCache || createStickerPipelineCache();
+    const tCompleteStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const buildCandidate = async (method) => {
+      const tCand = typeof performance !== 'undefined' ? performance.now() : Date.now();
       try {
-        return await buildV1StickerTabPlan({
+        const res = await buildV1StickerTabPlan({
           v1Payload: repeatPayload,
           config: {
             ...sharedConfig,
-            stickerLayout: method === 'grid' ? 'optimal' : 'nesting',
+            stickerLayout: method === 'nesting' ? 'nesting' : 'optimal',
             repeatCompleteSetsCandidate: method,
             multiShapeTrueNest: method === 'nesting',
             stickerAutoFillSheet: method === 'nesting',
@@ -1381,9 +1384,13 @@ export async function buildV1StickerTabPlan({
           resourceStore,
           pipelineCache: candidateCache,
         });
+        res._candidateElapsedMs = Math.round(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - tCand) * 10) / 10;
+        return res;
       } catch (err) {
         if (isComputeAbortError(err) || abortSignal?.aborted) throw err;
-        return unavailable(err?.message || 'Không thể kiểm tra phương án xếp tem.');
+        const failRes = unavailable(err?.message || 'Không thể kiểm tra phương án xếp tem.');
+        failRes._candidateElapsedMs = Math.round(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - tCand) * 10) / 10;
+        return failRes;
       }
     };
     const countCompleteSets = (plan) => {
@@ -1394,25 +1401,88 @@ export async function buildV1StickerTabPlan({
       const sets = Math.floor(sheets[0].placements.length / sourceCount);
       return counts.size === sourceCount && [...counts.values()].every((count) => count === sets) ? sets : 0;
     };
+    const describeCandidate = (method, label, plan, sets) => {
+      const stickers = sets * sourceCount;
+      let failReason = null;
+      if (sets <= 0) {
+        if (!plan.supported) {
+          failReason = plan.unsupportedReasons?.[0] || 'Không xếp được 1 bộ trọn vẹn đạt tiền kiểm.';
+        } else if (plan.summary?.geometryStatus !== 'GEOMETRY_SAFE') {
+          failReason = `Chưa đạt tiền kiểm hình học (${plan.summary?.geometryStatus || 'BLOCKED'}).`;
+        } else {
+          failReason = 'Không giữ đủ số bản sao bằng nhau trên cùng 1 tờ.';
+        }
+      }
+      return {
+        method,
+        label,
+        setsPerSheet: sets,
+        stickersPerSheet: stickers,
+        passed: sets > 0,
+        reason: failReason,
+        elapsedMs: plan._candidateElapsedMs ?? 0,
+      };
+    };
 
     const grid = await buildCandidate('grid');
+    const strip = await buildCandidate('strip');
     const nesting = await buildCandidate('nesting');
+
     const gridSets = countCompleteSets(grid);
+    const stripSets = countCompleteSets(strip);
     const nestingSets = countCompleteSets(nesting);
-    const method = nestingSets > gridSets ? 'nesting' : 'grid';
-    const setsPerSheet = Math.max(gridSets, nestingSets);
-    if (!setsPerSheet) {
-      return unavailable('Khổ in hiện tại không xếp được một bộ tem trọn vẹn trên một tờ với khe bleed yêu cầu. Hãy kiểm tra lề hoặc chọn khổ lớn hơn.');
-    }
-    return {
-      ...(method === 'grid' ? grid : nesting),
-      completeSetFill: {
-        method,
-        setsPerSheet,
+
+    const candidates = {
+      grid: describeCandidate('grid', 'Xếp lưới', grid, gridSets),
+      strip: describeCandidate('strip', 'Xếp theo dải', strip, stripSets),
+      nesting: describeCandidate('nesting', 'True-Nest', nesting, nestingSets),
+    };
+
+    // Priority when equal sets: grid (cleanest/fastest) > strip (ordered bands) > nesting (freeform)
+    const ranked = [
+      { method: 'grid', label: 'Xếp lưới', sets: gridSets, plan: grid, priority: 3 },
+      { method: 'strip', label: 'Xếp theo dải', sets: stripSets, plan: strip, priority: 2 },
+      { method: 'nesting', label: 'True-Nest', sets: nestingSets, plan: nesting, priority: 1 },
+    ].filter((c) => c.sets > 0);
+    ranked.sort((a, b) => b.sets - a.sets || b.priority - a.priority);
+
+    if (ranked.length === 0) {
+      const failPlan = unavailable(
+        'Khổ in hiện tại không xếp được một bộ tem trọn vẹn trên một tờ với khe bleed yêu cầu. Hãy kiểm tra lề hoặc chọn khổ lớn hơn.'
+      );
+      failPlan.completeSetFill = {
+        method: null,
+        methodLabel: 'Không đạt',
+        setsPerSheet: 0,
         sourceCount,
         gridSets,
+        stripSets,
+        nestingSets,
+        candidates,
+        elapsedMs: Math.round(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - tCompleteStart) * 10) / 10,
+      };
+      return failPlan;
+    }
+
+    const winner = ranked[0];
+    return {
+      ...winner.plan,
+      summary: {
+        ...(winner.plan.summary || {}),
+        spareQuantity: 0,
+      },
+      completeSetFill: {
+        method: winner.method,
+        methodLabel: winner.label,
+        setsPerSheet: winner.sets,
+        sourceCount,
+        gridSets,
+        stripSets,
         nestingSets,
         gridCapacity: gridSets > 0 ? grid.summary.completeSetGridCapacity : null,
+        stripMeta: winner.method === 'strip' ? strip.stripDpMeta || null : null,
+        candidates,
+        elapsedMs: Math.round(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - tCompleteStart) * 10) / 10,
       },
     };
   }
@@ -1474,6 +1544,7 @@ export async function buildV1StickerTabPlan({
         : 'stepAndRepeat';
   const stickerLayout = config.stickerLayout || 'optimal';
   const completeSetGrid = config.repeatCompleteSetsCandidate === 'grid';
+  const completeSetStrip = config.repeatCompleteSetsCandidate === 'strip';
   const completeSetNesting = config.repeatCompleteSetsCandidate === 'nesting';
   const allowRotationMode =
     config.allowRotationMode ||
@@ -1725,7 +1796,7 @@ export async function buildV1StickerTabPlan({
     });
 
     const shouldRunMultiShapeTrueNest =
-      !completeSetGrid && !isSingleSkuJobSet &&
+      !completeSetGrid && !completeSetStrip && !isSingleSkuJobSet &&
       stickerUnit !== 'sheet' &&
       (Boolean(config?.multiShapeTrueNest) ||
         needsHeterogeneousRescue ||
@@ -1755,6 +1826,160 @@ export async function buildV1StickerTabPlan({
     let handledByTrueShapeInterlock = false;
     let handledByHoneycomb = false;
     let handledByMultiShapeTrueNest = false;
+    let handledByStripDp = false;
+    let stripDpMeta = null;
+
+    if (completeSetStrip && pageEntries.length === 1 && pageEntries[0].pageJobs.length >= 2) {
+      const hasMarksActive = profile.markMode !== 'none' && pontType !== 'none';
+      const resolvedMarkInsetMm = Number(config.pontMarginMm) > 0 ? Number(config.pontMarginMm) : (profile.markInsetMm || 10);
+      const resolvedMarkSizeMm = Number(config.pontSizeMm) > 0 ? Number(config.pontSizeMm) : (profile.markSizeMm || 5);
+      const stripQuietZoneRectsMm = hasMarksActive
+        ? getMarkQuietZoneRectsMm({
+            sheetWidthMm,
+            sheetHeightMm,
+            markInsetMm: resolvedMarkInsetMm,
+            markSizeMm: resolvedMarkSizeMm,
+            quietZoneMm: 4,
+          })
+        : [];
+
+      let stripSafePolygonMm =
+        Array.isArray(config.safePolygonMm) && config.safePolygonMm.length >= 3 ? config.safePolygonMm : null;
+      let combinedStripQuietZones = [...stripQuietZoneRectsMm];
+      if (hasMarksActive) {
+        const isGraphtecT2 = machineProfileId === 'graphtec_arms_t2' || pontType === 'graphtecType2';
+        const defaultCornerStyle = isGraphtecT2
+          ? SAFE_ZONE_CORNER_STYLES.CHAMFER_45
+          : SAFE_ZONE_CORNER_STYLES.NOTCH_90;
+        const paramLayout = computeParametricMarkLayout({
+          sheetWidthMm,
+          sheetHeightMm,
+          pontType,
+          machineProfileId,
+          markInsetMm: resolvedMarkInsetMm,
+          markSizeMm: resolvedMarkSizeMm,
+          marginsMm: {
+            top: Math.max(0, Number(config.marginTop) || 0),
+            right: Math.max(0, Number(config.marginRight) || 0),
+            bottom: Math.max(0, Number(config.marginBottom) || 0),
+            left: Math.max(0, Number(config.marginLeft) || 0),
+          },
+          cornerStyle: config.safeZoneCornerStyle || defaultCornerStyle,
+          quietZoneMm: 4,
+        });
+        if (!stripSafePolygonMm) {
+          stripSafePolygonMm = paramLayout?.safePolygonMm || null;
+        }
+        if (Array.isArray(paramLayout?.cornerExclusionZonesMm)) {
+          combinedStripQuietZones = [...combinedStripQuietZones, ...paramLayout.cornerExclusionZonesMm];
+        }
+      }
+
+      const rawStripMarginsMm = {
+        top: Math.max(0, Number(config.marginTop) || 0),
+        right: Math.max(0, Number(config.marginRight) || 0),
+        bottom: Math.max(0, Number(config.marginBottom) || 0),
+        left: Math.max(0, Number(config.marginLeft) || 0),
+      };
+
+      const entry0 = pageEntries[0];
+      const stripRes = packCompleteSetsStripDp({
+        jobs: entry0.pageJobs,
+        sheetWidthMm,
+        sheetHeightMm,
+        marginsMm: rawStripMarginsMm,
+        safePolygonMm: stripSafePolygonMm,
+        quietZoneRectsMm: combinedStripQuietZones,
+        cutGapMm: Math.max(cutGapXMm, cutGapYMm),
+        bleedGapMm: 0.2,
+        bleedOutsetMm: Math.max(Number(maxBleedOutset) || 0, Number(config.bleedMm) || 0),
+        allowRotate90: allowRotationMode !== ROTATION_MODES.NONE && allowRotationMode !== ROTATION_MODES.ROT_180,
+        abortSignal,
+      });
+
+      if (abortSignal?.aborted) {
+        throw createComputeAbortError();
+      }
+
+      if (!stripRes.supported || !stripRes.placements.length) {
+        return {
+          supported: false,
+          unsupportedReasons: [stripRes.reason || 'Xếp theo dải không xếp được 1 bộ tem trọn vẹn.'],
+          warnings: compat.warnings,
+          checkpoint: null,
+          previewPlan: null,
+          cacheStats: cache.getStatsSnapshot(),
+        };
+      }
+
+      const tplRunCount = Math.max(1, safeRunCount);
+      const byJob = new Map();
+      for (const pl of stripRes.placements) {
+        if (!byJob.has(pl.jobId)) byJob.set(pl.jobId, []);
+        byJob.get(pl.jobId).push(pl);
+      }
+
+      const tplItems = [];
+      const explicitPlacements = [];
+      const totalProducedByJobId = new Map();
+      for (const [jobId, plList] of byJob.entries()) {
+        tplItems.push({ jobId, copiesPerRun: plList.length });
+        for (const pl of plList) {
+          explicitPlacements.push({
+            jobId,
+            xMm: pl.xMm,
+            yMm: pl.yMm,
+            rotationDeg: pl.rotationDeg,
+          });
+        }
+        totalProducedByJobId.set(jobId, plList.length * tplRunCount);
+      }
+
+      const tplId = 'TPL-STRIP-DP-1';
+      templateClusterMeta.set(tplId, {
+        clusterId: 'STRIP-DP-1',
+        clusterLabel: `Xếp theo dải (${stripRes.setsPerSheet} bộ/tờ · ${stripRes.rowCount} hàng)`,
+        packType: 'strip_dp',
+      });
+
+      sheetTemplates.push({
+        templateId: tplId,
+        sheetWidthMm,
+        sheetHeightMm,
+        marginsMm: rawStripMarginsMm,
+        runCount: tplRunCount,
+        gridSpec: {
+          rows: explicitPlacements.length,
+          columns: 1,
+          cutGapMm,
+          explicitPlacements,
+          skipRectSafeCheck: true,
+        },
+        items: tplItems,
+      });
+
+      for (const jb of entry0.pageJobs) {
+        const qty = totalProducedByJobId.get(jb.jobId) || 0;
+        allJobs.push(
+          jb.order.quantity === qty && jb.order.included === true
+            ? jb
+            : updateStickerJobOrder(jb, { quantity: Math.max(1, qty), included: qty > 0 })
+        );
+      }
+      allAssets.push(...entry0.assets);
+
+      stripDpMeta = {
+        active: true,
+        setsPerSheet: stripRes.setsPerSheet,
+        count: stripRes.count,
+        rowCount: stripRes.rowCount,
+        usedHeightMm: stripRes.usedHeightMm,
+        maxRowWidthMm: stripRes.maxRowWidthMm,
+        strategy: stripRes.strategy,
+        elapsedMs: stripRes.elapsedMs,
+      };
+      handledByStripDp = true;
+    }
 
     if (shouldRunMultiShapeTrueNest) {
       const hasMarksActive = profile.markMode !== 'none' && pontType !== 'none';
@@ -2272,6 +2497,7 @@ export async function buildV1StickerTabPlan({
       !handledByTrueShapeInterlock &&
       !handledByHoneycomb &&
       !handledByMultiShapeTrueNest &&
+      !handledByStripDp &&
       Boolean(activeSmartOption) &&
       stickerUnit === 'single' &&
       pageEntries.every((e) => !e.isMultiDistinct && e.pageJobs.length === 1) &&
@@ -2293,13 +2519,14 @@ export async function buildV1StickerTabPlan({
       !handledByTrueShapeInterlock &&
       !handledByHoneycomb &&
       !handledByMultiShapeTrueNest &&
+      !handledByStripDp &&
       !useSmartBlueprintPath &&
       collation === 'sequential' &&
       stickerUnit === 'single' &&
       pageEntries.length > 1 &&
       pageEntries.every((e) => !e.isMultiDistinct && e.pageJobs.length === 1);
 
-    if (handledByTrueShapeInterlock || handledByHoneycomb || handledByMultiShapeTrueNest) {
+    if (handledByTrueShapeInterlock || handledByHoneycomb || handledByMultiShapeTrueNest || handledByStripDp) {
       // sheetTemplates, allJobs, and allAssets already populated by True-Shape Interlock, Honeycomb, or Multi-Shape True-Nest solver
     } else if (useSmartBlueprintPath && activeSmartOption) {
         const entryByPageNum = new Map(pageEntries.map((e) => [e.pageNum, e]));
@@ -2788,6 +3015,7 @@ export async function buildV1StickerTabPlan({
         trueShapeInterlockMeta,
         honeycombMeta,
         multiShapeNestMeta,
+        stripDpMeta,
         straightGridCutlines: null,
         singleCut1Dao:
           stickerLayout === 'honeycomb' || stickerLayout === 'nesting'

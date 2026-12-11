@@ -7510,9 +7510,46 @@ export default function PdfEditor() {
                             )}
                             {v1RepeatCompleteSetsActive && !isRecomputingPlan && !v1PlanLoading && v1PlanState?.completeSetFill && (
                               <>
-                                <span className="block font-semibold text-emerald-800">
-                                  {v1PlanState.completeSetFill.setsPerSheet} bộ/tờ · {v1PlanState.summary.stickersPerSheet} tem · {v1PlanState.completeSetFill.method === 'grid' ? 'Xếp lưới' : 'Lồng ghép'}
+                                <span
+                                  data-testid="complete-set-winner-summary"
+                                  className="block font-semibold text-emerald-800"
+                                >
+                                  {v1PlanState.completeSetFill.methodLabel ||
+                                    (v1PlanState.completeSetFill.method === 'strip'
+                                      ? 'Xếp theo dải'
+                                      : v1PlanState.completeSetFill.method === 'grid'
+                                        ? 'Xếp lưới'
+                                        : 'True-Nest')}{' '}
+                                  · {v1PlanState.completeSetFill.setsPerSheet} bộ/tờ · {v1PlanState.summary.stickersPerSheet} tem
                                 </span>
+                                {v1PlanState.completeSetFill.candidates && (
+                                  <div
+                                    data-testid="complete-set-candidates-detail"
+                                    className="mt-1 rounded border border-emerald-200/80 bg-white/80 px-2 py-1 text-[10px] text-slate-700 flex flex-col gap-0.5"
+                                  >
+                                    {['grid', 'strip', 'nesting'].map((mKey) => {
+                                      const cand = v1PlanState.completeSetFill.candidates[mKey];
+                                      if (!cand) return null;
+                                      const isWin = v1PlanState.completeSetFill.method === mKey;
+                                      return (
+                                        <div key={mKey} className="flex items-start justify-between gap-1.5">
+                                          <span className={isWin ? 'font-bold text-[#064E3B]' : 'text-slate-600'}>
+                                            {isWin ? '★ ' : '• '}
+                                            {cand.label}:{' '}
+                                            {cand.passed
+                                              ? `${cand.setsPerSheet} bộ (${cand.stickersPerSheet} tem)`
+                                              : `Chưa đạt`}
+                                          </span>
+                                          {!cand.passed && cand.reason && (
+                                            <span className="text-[9.5px] text-amber-800 truncate max-w-[155px]" title={cand.reason}>
+                                              {cand.reason}
+                                            </span>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
                                 {(v1PlanState.summary.cutGapXMm > Number(gutterX) + 0.01 || v1PlanState.summary.cutGapYMm > Number(gutterY) + 0.01) && (
                                   <span className="block text-slate-600">
                                     Khe CUT thực dùng {v1PlanState.summary.cutGapXMm.toLocaleString('vi-VN')} × {v1PlanState.summary.cutGapYMm.toLocaleString('vi-VN')} mm để giữ bleed tách nhau.
