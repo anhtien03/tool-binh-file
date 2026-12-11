@@ -4295,7 +4295,7 @@ export default function PdfEditor() {
               setV1PageRunCounts(initRuns);
               setShowStickerQtyTable(pagesList.length > 1);
               setStickerQtyInput('');
-              setStickerAutoFillSheet(isSinglePageSingleSkuHandoff);
+              setStickerAutoFillSheet(isSinglePageSingleSkuHandoff || collation === 'stepAndRepeat');
               setMarginIncludesMarks(true);
               const is320x330 =
                 Math.abs((payload?.sourceSizeMm?.w || 0) - 320) < 3 &&
@@ -7315,8 +7315,13 @@ export default function PdfEditor() {
                         : 'sequential'
                     }
                     onChange={(e) => {
-                      setCollation(e.target.value);
+                      const nextCol = e.target.value;
+                      setCollation(nextCol);
                       setSelectedImpositionOptionId(null);
+                      if (nextCol === 'stepAndRepeat') {
+                        setStickerAutoFillSheet(true);
+                        setV1RepeatCompleteSets(false);
+                      }
                     }}
                     className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-800"
                   >
@@ -7483,39 +7488,46 @@ export default function PdfEditor() {
                       </select>
                     </div>
 
-                    {v1CanRepeatCompleteSets && (
-                      <label className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-[11px] cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={v1RepeatCompleteSets}
-                          onChange={(e) => setV1RepeatCompleteSets(e.target.checked)}
-                          className="mt-0.5 accent-[#087F5B]"
-                        />
-                        <span>
-                          <strong>Nhân bộ để đầy tờ</strong>
-                          <span className="block text-slate-600">So sánh lưới và lồng ghép, giữ đủ tem trong mỗi bộ và giữ khe bleed.</span>
-                          {v1RepeatCompleteSetsActive && (isRecomputingPlan || v1PlanLoading) && (
-                            <span className="block text-slate-600" role="status">Đang tính lại số bộ vừa trên tờ…</span>
-                          )}
-                          {v1RepeatCompleteSetsActive && !isRecomputingPlan && !v1PlanLoading && v1PlanState?.completeSetFill && (
-                            <>
-                              <span className="block font-semibold text-emerald-800">
-                                {v1PlanState.completeSetFill.setsPerSheet} bộ/tờ · {v1PlanState.summary.stickersPerSheet} tem · {v1PlanState.completeSetFill.method === 'grid' ? 'Xếp lưới' : 'Lồng ghép'}
-                              </span>
-                              {(v1PlanState.summary.cutGapXMm > Number(gutterX) + 0.01 || v1PlanState.summary.cutGapYMm > Number(gutterY) + 0.01) && (
-                                <span className="block text-slate-600">
-                                  Khe CUT thực dùng {v1PlanState.summary.cutGapXMm.toLocaleString('vi-VN')} × {v1PlanState.summary.cutGapYMm.toLocaleString('vi-VN')} mm để giữ bleed tách nhau.
+                    {collation === 'stepAndRepeat' && v1SelectedPages.length > 1 ? (
+                      <div className="rounded-lg border border-emerald-200 bg-emerald-50/80 px-2.5 py-2 text-[10.5px] text-emerald-900 leading-snug">
+                        <strong>Đang nhân đầy từng mẫu trên từng tờ riêng (S&amp;R):</strong>{' '}
+                        Tờ 1 = đầy Tem #1, Tờ 2 = đầy Tem #2… (mỗi tờ chỉ 1 mẫu). Muốn gộp nhiều mẫu lên cùng 1 tờ, đổi <strong>TÁC VỤ</strong> sang <em>Dàn nhiều mẫu (N-Up)</em>.
+                      </div>
+                    ) : (
+                      v1CanRepeatCompleteSets && (
+                        <label className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-[11px] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={v1RepeatCompleteSets}
+                            onChange={(e) => setV1RepeatCompleteSets(e.target.checked)}
+                            className="mt-0.5 accent-[#087F5B]"
+                          />
+                          <span>
+                            <strong>Nhân trọn bộ nhiều mẫu để đầy 1 tờ</strong>
+                            <span className="block text-slate-600">Gộp đủ tất cả mẫu lên cùng 1 tờ theo tỷ lệ 1:1 (so sánh lưới và lồng ghép, giữ khe bleed).</span>
+                            {v1RepeatCompleteSetsActive && (isRecomputingPlan || v1PlanLoading) && (
+                              <span className="block text-slate-600" role="status">Đang tính lại số bộ vừa trên tờ…</span>
+                            )}
+                            {v1RepeatCompleteSetsActive && !isRecomputingPlan && !v1PlanLoading && v1PlanState?.completeSetFill && (
+                              <>
+                                <span className="block font-semibold text-emerald-800">
+                                  {v1PlanState.completeSetFill.setsPerSheet} bộ/tờ · {v1PlanState.summary.stickersPerSheet} tem · {v1PlanState.completeSetFill.method === 'grid' ? 'Xếp lưới' : 'Lồng ghép'}
                                 </span>
-                              )}
-                              {v1PlanState.completeSetFill.method === 'grid' && v1PlanState.completeSetFill.gridCapacity > 0 && (
-                                <span className="block text-slate-600">
-                                  Lưới có {v1PlanState.completeSetFill.gridCapacity} ô. Muốn thêm một bộ cần {v1PlanState.summary.stickersPerSheet + v1PlanState.completeSetFill.sourceCount} ô.
-                                </span>
-                              )}
-                            </>
-                          )}
-                        </span>
-                      </label>
+                                {(v1PlanState.summary.cutGapXMm > Number(gutterX) + 0.01 || v1PlanState.summary.cutGapYMm > Number(gutterY) + 0.01) && (
+                                  <span className="block text-slate-600">
+                                    Khe CUT thực dùng {v1PlanState.summary.cutGapXMm.toLocaleString('vi-VN')} × {v1PlanState.summary.cutGapYMm.toLocaleString('vi-VN')} mm để giữ bleed tách nhau.
+                                  </span>
+                                )}
+                                {v1PlanState.completeSetFill.method === 'grid' && v1PlanState.completeSetFill.gridCapacity > 0 && (
+                                  <span className="block text-slate-600">
+                                    Lưới có {v1PlanState.completeSetFill.gridCapacity} ô. Muốn thêm một bộ cần {v1PlanState.summary.stickersPerSheet + v1PlanState.completeSetFill.sourceCount} ô.
+                                  </span>
+                                )}
+                              </>
+                            )}
+                          </span>
+                        </label>
+                      )
                     )}
                     <label className="flex items-center gap-2 rounded-lg border border-emerald-200/80 bg-emerald-50/60 px-2.5 py-1.5 text-[11px] font-semibold text-[#064E3B] cursor-pointer">
                       <input
@@ -7832,6 +7844,8 @@ export default function PdfEditor() {
                           type="button"
                           onClick={() => {
                             setCollation('stepAndRepeat');
+                            setStickerAutoFillSheet(true);
+                            setV1RepeatCompleteSets(false);
                             setSelectedImpositionOptionId(null);
                           }}
                           className={`px-1.5 py-1 rounded border text-[9.5px] font-bold cursor-pointer transition-colors ${
