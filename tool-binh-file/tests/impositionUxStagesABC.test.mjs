@@ -51,16 +51,50 @@ test('CameraCut preview and exports include legacy rectangles, ellipses and open
   };
   const paths = getSheetCutSvgPaths(sheet);
   assert.equal(paths.length, 3);
-  assert.match(paths[0].d, /^M 13\.0000 10\.0000 .*C .*Z$/);
-  assert.match(paths[1].d, /^M 55\.0000 15\.0000 .*C .*Z$/);
-  assert.equal(paths[2].d, 'M 70.0000 15.0000 L 75.0000 20.0000 L 70.0000 25.0000');
+  assert.equal(paths.filter(({ d }) => d.includes('C ') && d.endsWith('Z')).length, 2);
+  const openPath = 'M 70.0000 15.0000 L 75.0000 20.0000 L 70.0000 25.0000';
+  const openIndex = paths.findIndex(({ d }) => d === openPath);
+  assert.notEqual(openIndex, -1);
 
   const { svgText } = buildSheetCutSvgMm(sheet);
   for (const { d } of paths) assert.ok(svgText.includes(`d="${d}"`));
   const { dxfText } = buildSheetCutDxfMm(sheet);
   const entities = dxfText.split('0\nLWPOLYLINE\n').slice(1);
   assert.equal(entities.length, 3);
-  assert.match(entities[2], /90\n3\n70\n0\n10\n70\.0000\n20\n45\.0000/);
+  assert.match(entities[openIndex], /90\n3\n70\n0\n10\n70\.0000\n20\n45\.0000/);
+});
+
+test('CameraCut uses the same optimized sequence for preview, SVG and DXF, with holes first', () => {
+  const line = (x) => ({ kind: 'line', x1: x, y1: 5, x2: x, y2: 7 });
+  const square = (x, y, size) => [[x, y], [x + size, y], [x + size, y + size], [x, y + size]];
+  const sheet = {
+    widthMm: 150,
+    heightMm: 60,
+    stickerCutPaths: [
+      line(130),
+      { kind: 'poly', pts: square(18, 1, 12), closed: true, holesMm: [square(22, 5, 2)] },
+      line(6),
+      { ...line(138), knifeRole: KNIFE_ROLES.THRU_CUT },
+    ],
+  };
+  const preview = getSheetCutSvgPaths(sheet);
+  assert.equal(preview.length, 5);
+  assert.match(preview[0].d, /^M 6\.0000 5\.0000/);
+  assert.equal(preview.at(-1).role, KNIFE_ROLES.THRU_CUT);
+  const holeIndex = preview.findIndex(({ d }) => /(?:M|L) 22\.0000 5\.0000/.test(d));
+  const outerIndex = preview.findIndex(({ d }) => /(?:M|L) 18\.0000 1\.0000/.test(d));
+  assert.ok(holeIndex >= 0 && outerIndex > holeIndex);
+
+  const svg = buildSheetCutSvgMm(sheet).svgText;
+  const svgEntries = [...svg.matchAll(/<path d="M ([\d.]+) ([\d.]+)|<line x1="([\d.]+)" y1="([\d.]+)"/g)]
+    .map(([, px, py, lx, ly]) => [Number(px ?? lx), Number(py ?? ly)]);
+  const dxf = buildSheetCutDxfMm(sheet).dxfText;
+  const dxfEntries = dxf.split('0\nLWPOLYLINE\n').slice(1)
+    .map((entity) => entity.match(/\n10\n([\d.]+)\n20\n([\d.]+)/))
+    .map(([, x, y]) => [Number(x), Number((60 - Number(y)).toFixed(4))]);
+  const previewEntries = preview.map(({ d }) => d.split(' ').slice(1, 3).map(Number));
+  assert.deepEqual(svgEntries, previewEntries);
+  assert.deepEqual(dxfEntries, previewEntries);
 });
 
 function parseStoreZip(zipBytes) {

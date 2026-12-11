@@ -20,6 +20,7 @@ import { buildStoreZip } from './rasterSheetExporter.js';
 import { exportV1StickerBatchBundle } from './stickerTabV1Adapter.js';
 import { exportLayeredAiFiles, exportSopPrintAndCutPair } from './layeredAiExporter.js';
 import { buildExactEllipseContourMm, buildExactRoundedRectContourMm } from './stickerPipeline/canonicalShapeFitter.js';
+import { optimizeStickerCutLayer } from './stickerCutToolpath.js';
 import {
   STICKER_DUPLEX_MODES,
   KNIFE_ROLES,
@@ -235,30 +236,71 @@ function mapCutCommands(commands, mapPoint) {
 }
 
 export function getSheetCutSvgPaths(sheet, knifeRole) {
-  return formatSheetCutSvgPaths(classifySheetCutPaths(sheet, knifeRole));
+  return getSheetCutToolpath(sheet, knifeRole).layers.flatMap(({ role, color, paths }) =>
+    paths.map(({ commands, closed }) => ({ role, color, d: beziersToSvgD(commands, closed) }))
+  );
 }
 
-function formatSheetCutSvgPaths({ kissCutPaths, thruCutPaths }) {
-  const paths = [];
-  for (const [role, color, contours] of [
+const cutToolpathCache = new WeakMap();
+
+export function getSheetCutToolpath(sheet, knifeRole = KNIFE_ROLES.KISS_CUT) {
+  const cached = sheet && cutToolpathCache.get(sheet);
+  if (cached?.has(knifeRole)) return cached.get(knifeRole);
+
+  const { kissCutPaths, thruCutPaths } = classifySheetCutPaths(sheet, knifeRole);
+  const mark = sheet?.pontMarks?.find(({ cx, cy }) => Number.isFinite(cx) && Number.isFinite(cy));
+  const origin = mark ? [mark.cx, mark.cy] : [0, 0];
+  let position = origin;
+  const layers = [
     [KNIFE_ROLES.KISS_CUT, '#e11d48', kissCutPaths],
     [KNIFE_ROLES.THRU_CUT, '#0284c7', thruCutPaths],
-  ]) {
+  ].map(([role, color, contours]) => {
+    const operations = [];
     for (const contour of contours) {
       if (contour.kind === 'line') {
-        const line = [contour.x1, contour.y1, contour.x2, contour.y2].map(fmt4);
-        paths.push({ role, color, line, d: `M ${line[0]} ${line[1]} L ${line[2]} ${line[3]}` });
+        appendCutSubpaths(operations, [
+          { type: 'M', to: [contour.x1, contour.y1] },
+          { type: 'L', to: [contour.x2, contour.y2] },
+        ], false, [], true);
       } else if (Array.isArray(contour.beziersMm) && contour.beziersMm.length >= 2) {
-        const d = beziersToSvgD(contour.beziersMm, contour.closed !== false);
-        if (d) paths.push({ role, color, d });
+        const firstHole = operations.length;
         for (const hole of contour.holesMm || []) {
-          const holeD = beziersToSvgD(hole?.beziersMm, true);
-          if (holeD) paths.push({ role, color, d: holeD });
+          appendCutSubpaths(operations, normalizeSheetCutPath(
+            Array.isArray(hole) ? { kind: 'poly', pts: hole, beziersMm: hole.beziersMm, closed: true } : hole
+          )?.beziersMm, true);
         }
+        const requires = Array.from({ length: operations.length - firstHole }, (_, i) => firstHole + i);
+        appendCutSubpaths(operations, contour.beziersMm, contour.closed !== false, requires);
       }
     }
+    const paths = optimizeStickerCutLayer(operations, position);
+    const last = paths.at(-1);
+    if (last) position = (last.closed ? last.commands[0] : last.commands.at(-1)).to;
+    return { role, color, paths };
+  });
+  const result = { origin, layers, kissCount: kissCutPaths.length, thruCount: thruCutPaths.length };
+  if (sheet) {
+    const cache = cached || new Map();
+    cache.set(knifeRole, result);
+    if (!cached) cutToolpathCache.set(sheet, cache);
   }
-  return paths;
+  return result;
+}
+
+function appendCutSubpaths(operations, commands, closed, requires = [], line = false) {
+  let subpath = [];
+  for (const cmd of commands || []) {
+    if (cmd.type === 'M') {
+      if (subpath.length >= 2) operations.push({ commands: subpath, closed: false, requires, line });
+      subpath = [cmd];
+    } else if (subpath.length && cmd.type === 'Z') {
+      if (subpath.length >= 2) operations.push({ commands: subpath, closed: true, requires, line });
+      subpath = [];
+    } else if (subpath.length && (cmd.type === 'L' || cmd.type === 'C')) {
+      subpath.push(cmd);
+    }
+  }
+  if (subpath.length >= 2) operations.push({ commands: subpath, closed, requires, line });
 }
 
 /**
@@ -271,9 +313,7 @@ export function buildSheetCutSvgMm(sheet, { deviceProfile = CAMERACUT_DEVICE_PRO
   const regLayer = deviceProfile.regMarkLayer || 'RegMark';
   const kissLayer = deviceProfile.kissCutLayer || 'KissCut';
   const thruLayer = deviceProfile.thruCutLayer || 'ThruCut';
-  const cutPaths = classifySheetCutPaths(sheet, knifeRole);
-  const { kissCutPaths, thruCutPaths } = cutPaths;
-  const svgPaths = formatSheetCutSvgPaths(cutPaths);
+  const { layers: cutLayers, kissCount, thruCount } = getSheetCutToolpath(sheet, knifeRole);
 
   const lines = [
     `<?xml version="1.0" encoding="UTF-8"?>`,
@@ -307,21 +347,21 @@ export function buildSheetCutSvgMm(sheet, { deviceProfile = CAMERACUT_DEVICE_PRO
   }
   lines.push(`  </g>`);
 
-  const emitCutGroup = (groupId, role, strokeHex) => {
-    lines.push(`  <g id="${groupId}" data-layer="${groupId}" fill="none" stroke="${strokeHex}" stroke-width="0.2">`);
-    for (const { line, d } of svgPaths.filter((path) => path.role === role)) {
+  const emitCutGroup = (groupId, { color, paths }) => {
+    lines.push(`  <g id="${groupId}" data-layer="${groupId}" fill="none" stroke="${color}" stroke-width="0.2">`);
+    for (const { commands, closed, line } of paths) {
       if (line) {
-        const [x1, y1, x2, y2] = line;
+        const [x1, y1, x2, y2] = commands.flatMap((cmd) => cmd.to.map(fmt4));
         lines.push(`    <line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" />`);
       } else {
-        lines.push(`    <path d="${d}" />`);
+        lines.push(`    <path d="${beziersToSvgD(commands, closed)}" />`);
       }
     }
     lines.push(`  </g>`);
   };
 
-  emitCutGroup(kissLayer, KNIFE_ROLES.KISS_CUT, '#e11d48');
-  emitCutGroup(thruLayer, KNIFE_ROLES.THRU_CUT, '#0284c7');
+  emitCutGroup(kissLayer, cutLayers[0]);
+  emitCutGroup(thruLayer, cutLayers[1]);
 
   lines.push(`</svg>`);
   const svgText = `${lines.join('\n')}\n`;
@@ -330,8 +370,8 @@ export function buildSheetCutSvgMm(sheet, { deviceProfile = CAMERACUT_DEVICE_PRO
     bytes: new TextEncoder().encode(svgText),
     widthMm: W,
     heightMm: H,
-    kissCount: kissCutPaths.length,
-    thruCount: thruCutPaths.length,
+    kissCount,
+    thruCount,
     regMarkCount: (sheet?.pontMarks || []).length,
     layers: [regLayer, kissLayer, thruLayer],
   };
@@ -347,7 +387,7 @@ export function buildSheetCutDxfMm(sheet, { deviceProfile = CAMERACUT_DEVICE_PRO
   const regLayer = deviceProfile.regMarkLayer || 'RegMark';
   const kissLayer = deviceProfile.kissCutLayer || 'KissCut';
   const thruLayer = deviceProfile.thruCutLayer || 'ThruCut';
-  const { kissCutPaths, thruCutPaths } = classifySheetCutPaths(sheet, knifeRole);
+  const { layers: cutLayers, kissCount, thruCount } = getSheetCutToolpath(sheet, knifeRole);
 
   const out = [
     '0', 'SECTION',
@@ -396,25 +436,14 @@ export function buildSheetCutDxfMm(sheet, { deviceProfile = CAMERACUT_DEVICE_PRO
     }
   }
 
-  const emitPaths = (layerName, paths) => {
-    for (const cp of paths) {
-      if (cp.kind === 'line') {
-        pushPolyline(layerName, [[cp.x1, cp.y1], [cp.x2, cp.y2]], false);
-      } else if (Array.isArray(cp.beziersMm) && cp.beziersMm.length >= 2) {
-        const pts = sampleBeziersToPolylineMm(cp.beziersMm, 12);
-        pushPolyline(layerName, pts, cp.closed !== false);
-        if (Array.isArray(cp.holesMm)) {
-          for (const hl of cp.holesMm) {
-            const hpts = sampleBeziersToPolylineMm(hl?.beziersMm, 12);
-            pushPolyline(layerName, hpts, true);
-          }
-        }
-      }
+  const emitPaths = (layerName, { paths }) => {
+    for (const { commands, closed } of paths) {
+      pushPolyline(layerName, sampleBeziersToPolylineMm(commands), closed);
     }
   };
 
-  emitPaths(kissLayer, kissCutPaths);
-  emitPaths(thruLayer, thruCutPaths);
+  emitPaths(kissLayer, cutLayers[0]);
+  emitPaths(thruLayer, cutLayers[1]);
 
   out.push('0', 'ENDSEC', '0', 'EOF');
   const dxfText = `${out.join('\n')}\n`;
@@ -423,8 +452,8 @@ export function buildSheetCutDxfMm(sheet, { deviceProfile = CAMERACUT_DEVICE_PRO
     bytes: new TextEncoder().encode(dxfText),
     widthMm: W,
     heightMm: H,
-    kissCount: kissCutPaths.length,
-    thruCount: thruCutPaths.length,
+    kissCount,
+    thruCount,
     regMarkCount: (sheet?.pontMarks || []).length,
     layers: [regLayer, kissLayer, thruLayer],
   };
@@ -597,6 +626,7 @@ export async function exportProductionPackage({
   orientationDotsCount = 0,
   safePolygonMm = null,
   straightGridCutlines = null,
+  cameraCutSheets = null,
   includeDxf = true,
   includeSvg = true,
   includeIllustratorJsx = false,
@@ -647,7 +677,7 @@ export async function exportProductionPackage({
       bytes: printPdfBytes,
     });
     for (let sIdx = 0; sIdx < previewSheets.length; sIdx++) {
-      const sh = previewSheets[sIdx];
+      const sh = cameraCutSheets?.[sIdx] || previewSheets[sIdx];
       const suffix = previewSheets.length > 1 ? `_T${sIdx + 1}` : '';
       if (includeSvg) {
         const svgRes = buildSheetCutSvgMm(sh, { deviceProfile, knifeRole });

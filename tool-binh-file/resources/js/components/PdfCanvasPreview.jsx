@@ -432,10 +432,10 @@ export default function PdfCanvasPreview({
       ? duplexBackDescriptor
       : rawActiveSheet;
   const toolpaths = useMemo(
-    () => activeSheet && !inspectedPage ? getSheetCutSvgPaths(activeSheet, knifeRole) : [],
-    [activeSheet, inspectedPage, knifeRole]
+    () => rawActiveSheet && !inspectedPage ? getSheetCutSvgPaths(rawActiveSheet, knifeRole) : [],
+    [rawActiveSheet, inspectedPage, knifeRole]
   );
-  useEffect(() => { setToolpathOpen(false); }, [activeSheet, inspectedPage, knifeRole]);
+  useEffect(() => { setToolpathOpen(false); }, [rawActiveSheet, inspectedPage, knifeRole]);
 
   // Measure actual pasteboard container so Fit (100%) always fits inside the visible viewport without clipping
   useEffect(() => {

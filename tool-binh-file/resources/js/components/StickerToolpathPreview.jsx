@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 const TRAVEL_COLOR = '#64748b';
+const SEEK_STEPS = 10000;
 
 export default function StickerToolpathPreview({ paths, widthMm, heightMm, onClose }) {
   const dialogRef = useRef(null);
@@ -84,7 +85,7 @@ export default function StickerToolpathPreview({ paths, widthMm, heightMm, onClo
       <header className="flex items-center justify-between gap-4 border-b border-slate-200 px-4 py-3">
         <div>
           <h2 id="sticker-toolpath-title" className="text-sm font-bold">Mô phỏng đường bế</h2>
-          <p className="mt-0.5 text-xs text-slate-600">Theo thứ tự đường bế trong file SVG xuất</p>
+          <p className="mt-0.5 text-xs text-slate-600">Thứ tự tối ưu trong file bế SVG/DXF</p>
         </div>
         <button type="button" onClick={onClose} className="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-semibold hover:bg-slate-50">Đóng</button>
       </header>
@@ -145,11 +146,14 @@ export default function StickerToolpathPreview({ paths, widthMm, heightMm, onClo
           type="range"
           aria-label="Tiến độ mô phỏng đường bế"
           min="0"
-          max={total || 1}
-          step="any"
-          value={distance}
+          max={SEEK_STEPS}
+          step="1"
+          value={total ? Math.round(distance / total * SEEK_STEPS) : 0}
           disabled={!total}
-          onChange={(event) => { setPlaying(false); setDistance(Number(event.target.value)); }}
+          onChange={(event) => {
+            setPlaying(false);
+            setDistance(Number(event.target.value) / SEEK_STEPS * total);
+          }}
           className="block w-full accent-emerald-700"
         />
       </div>

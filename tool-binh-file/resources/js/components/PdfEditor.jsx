@@ -2133,73 +2133,74 @@ export default function PdfEditor() {
     parametricSafeZoneStats,
   ]);
 
-  const straightGridSummary = useMemo(() => {
+  const straightGridSummaries = useMemo(() => {
     if (
       mode !== 'sticker' ||
       isNonOrthogonalStickerLayout ||
       !effectiveSingleCut1Dao ||
       !effectiveStraightGrid1Dao
     ) {
-      return null;
+      return [];
     }
-    const activeSheet = plan?.sheets?.[currentSheetIndex] || plan?.sheets?.[0];
-    const placements = activeSheet?.placements || [];
-    if (placements.length === 0) return null;
-    const first = placements[0];
-    const cellWmm = Number(first?.trimW) || Number(plan?.summary?.trimW) || 50;
-    const cellHmm = Number(first?.trimH) || Number(plan?.summary?.trimH) || 50;
-    if (!(cellWmm > 0 && cellHmm > 0)) return null;
+    return (plan?.sheets || []).map((activeSheet) => {
+      const placements = activeSheet?.placements || [];
+      if (placements.length === 0) return null;
+      const first = placements[0];
+      const cellWmm = Number(first?.trimW) || Number(plan?.summary?.trimW) || 50;
+      const cellHmm = Number(first?.trimH) || Number(plan?.summary?.trimH) || 50;
+      if (!(cellWmm > 0 && cellHmm > 0)) return null;
 
-    const uniqueX = Array.from(
-      new Set(placements.map((p) => Number(Number(p.x || 0).toFixed(2))))
-    ).sort((a, b) => a - b);
-    const uniqueY = Array.from(
-      new Set(placements.map((p) => Number(Number(p.y || 0).toFixed(2))))
-    ).sort((a, b) => a - b);
-    const originXmm = uniqueX[0] ?? 0;
-    const originYmm = uniqueY[0] ?? 0;
+      const uniqueX = Array.from(
+        new Set(placements.map((p) => Number(Number(p.x || 0).toFixed(2))))
+      ).sort((a, b) => a - b);
+      const uniqueY = Array.from(
+        new Set(placements.map((p) => Number(Number(p.y || 0).toFixed(2))))
+      ).sort((a, b) => a - b);
+      const originXmm = uniqueX[0] ?? 0;
+      const originYmm = uniqueY[0] ?? 0;
 
-    // Strict orthogonal grid verification: never emit straight grid lines if any item is rotated to a different cell size or staggered off-grid!
-    const isOrthogonalZeroGutterGrid = placements.every((p) => {
-      const pw = Number(p?.trimW) || cellWmm;
-      const ph = Number(p?.trimH) || cellHmm;
-      if (Math.abs(pw - cellWmm) > 0.25 || Math.abs(ph - cellHmm) > 0.25) {
-        return false;
-      }
-      const colStep = (Number(p.x || 0) - originXmm) / cellWmm;
-      const rowStep = (Number(p.y || 0) - originYmm) / cellHmm;
-      return (
-        Math.abs(colStep - Math.round(colStep)) * cellWmm <= 0.25 &&
-        Math.abs(rowStep - Math.round(rowStep)) * cellHmm <= 0.25
-      );
-    });
-    if (!isOrthogonalZeroGutterGrid) {
-      // Support mixed 0°+90° Dutch-Cut 1-dao layouts (e.g. 115×70mm -> 10 horiz + 3 vert = 13 items/sheet)
-      const exactBoxes =
-        config.avoidCornerMarks !== false
-          ? buildExactPontMarkKeepOutBoxes(
-              activeSheet?.pontMarks || [],
-              plan?.sheetDim?.width || 330,
-              plan?.sheetDim?.height || 390,
-              config.clusterSplit || 'none'
-            )
-          : [];
-      return generateDeduplicated1DaoCutlinesFromPlacements(placements, {
-        overcutMm: 1.5,
-        sheetWidthMm: plan?.sheetDim?.width || 330,
-        sheetHeightMm: plan?.sheetDim?.height || 390,
-        cornerBoxes: exactBoxes,
+      // Strict orthogonal grid verification: never emit straight grid lines if any item is rotated to a different cell size or staggered off-grid!
+      const isOrthogonalZeroGutterGrid = placements.every((p) => {
+        const pw = Number(p?.trimW) || cellWmm;
+        const ph = Number(p?.trimH) || cellHmm;
+        if (Math.abs(pw - cellWmm) > 0.25 || Math.abs(ph - cellHmm) > 0.25) {
+          return false;
+        }
+        const colStep = (Number(p.x || 0) - originXmm) / cellWmm;
+        const rowStep = (Number(p.y || 0) - originYmm) / cellHmm;
+        return (
+          Math.abs(colStep - Math.round(colStep)) * cellWmm <= 0.25 &&
+          Math.abs(rowStep - Math.round(rowStep)) * cellHmm <= 0.25
+        );
       });
-    }
+      if (!isOrthogonalZeroGutterGrid) {
+        // Support mixed 0°+90° Dutch-Cut 1-dao layouts (e.g. 115×70mm -> 10 horiz + 3 vert = 13 items/sheet)
+        const exactBoxes =
+          config.avoidCornerMarks !== false
+            ? buildExactPontMarkKeepOutBoxes(
+                activeSheet?.pontMarks || [],
+                plan?.sheetDim?.width || 330,
+                plan?.sheetDim?.height || 390,
+                config.clusterSplit || 'none'
+              )
+            : [];
+        return generateDeduplicated1DaoCutlinesFromPlacements(placements, {
+          overcutMm: 1.5,
+          sheetWidthMm: plan?.sheetDim?.width || 330,
+          sheetHeightMm: plan?.sheetDim?.height || 390,
+          cornerBoxes: exactBoxes,
+        });
+      }
 
-    return generateStraightGridCutlines({
-      originXmm,
-      originYmm,
-      cols: Math.max(1, uniqueX.length),
-      rows: Math.max(1, uniqueY.length),
-      cellWmm,
-      cellHmm,
-      overcutMm: 1.5,
+      return generateStraightGridCutlines({
+        originXmm,
+        originYmm,
+        cols: Math.max(1, uniqueX.length),
+        rows: Math.max(1, uniqueY.length),
+        cellWmm,
+        cellHmm,
+        overcutMm: 1.5,
+      });
     });
   }, [
     mode,
@@ -2207,28 +2208,23 @@ export default function PdfEditor() {
     effectiveSingleCut1Dao,
     effectiveStraightGrid1Dao,
     plan,
-    currentSheetIndex,
+    config.avoidCornerMarks,
+    config.clusterSplit,
   ]);
+  const straightGridSummary = straightGridSummaries[currentSheetIndex] || straightGridSummaries[0] || null;
 
   const canvasPreviewPlan = useMemo(() => {
-    if (!effectiveStraightGrid1Dao || !straightGridSummary?.allLines?.length || !plan?.sheets?.length) {
-      return plan;
-    }
-    const targetIdx = currentSheetIndex < plan.sheets.length ? currentSheetIndex : 0;
-    const gridCutPaths = straightGridSummary.allLines.map((ln) => ({
-      kind: 'line',
-      x1: ln.x1,
-      y1: ln.y1,
-      x2: ln.x2,
-      y2: ln.y2,
-    }));
+    if (!straightGridSummaries.some((summary) => summary?.allLines?.length)) return plan;
     return {
       ...plan,
-      sheets: plan.sheets.map((sh, idx) =>
-        idx === targetIdx ? { ...sh, stickerCutPaths: gridCutPaths } : sh
-      ),
+      sheets: plan.sheets.map((sheet, index) => {
+        const lines = straightGridSummaries[index]?.allLines;
+        return lines?.length
+          ? { ...sheet, stickerCutPaths: lines.map(({ x1, y1, x2, y2 }) => ({ kind: 'line', x1, y1, x2, y2 })) }
+          : sheet;
+      }),
     };
-  }, [plan, effectiveStraightGrid1Dao, straightGridSummary, currentSheetIndex]);
+  }, [plan, straightGridSummaries]);
 
   const pdfBleedAssessment = useMemo(
     () =>
@@ -2403,6 +2399,7 @@ export default function PdfEditor() {
         straightGridCutlines: effectiveStraightGrid1Dao ? straightGridSummary : null,
         includeDxf: cameraCutIncludeDxf,
         includeSvg: cameraCutIncludeSvg,
+        cameraCutSheets: canvasPreviewPlan?.sheets,
         includeIllustratorJsx: illustratorIncludeJsx,
       });
 
