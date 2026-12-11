@@ -1316,14 +1316,25 @@ export async function buildV1StickerTabPlan({
   }
 
   if (config.repeatCompleteSets) {
-    const page = payloadPages[0];
-    const sourceCount = page.contoursMm?.length || 0;
+    const isSinglePageMultiContour =
+      payloadPages.length === 1 && (payloadPages[0]?.contoursMm?.length || 0) >= 2;
+    const isMultiPageSingleSku =
+      payloadPages.length >= 2 && payloadPages.every((p) => (p?.contoursMm?.length || 0) === 1);
+    const sourceCount = isSinglePageMultiContour
+      ? payloadPages[0].contoursMm.length
+      : isMultiPageSingleSku
+        ? payloadPages.length
+        : 0;
     const unavailable = (reason) => ({ supported: false, unsupportedReasons: [reason], warnings: [], checkpoint: null, previewPlan: null });
-    if (payloadPages.length !== 1 || sourceCount < 2 || config.stickerUnit === 'sheet') {
-      return unavailable('Nhân bộ để đầy tờ cần một trang nguồn có nhiều tem rời.');
+    if ((!isSinglePageMultiContour && !isMultiPageSingleSku) || sourceCount < 2 || config.stickerUnit === 'sheet') {
+      return unavailable('Nhân bộ để đầy tờ cần nguồn có từ 2 tem rời trở lên.');
     }
 
-    const safeGap = 2 * Math.max(0, Number(page.bleedOffsetMm) || 0) + 0.2;
+    const maxPageBleedMm = payloadPages.reduce(
+      (acc, pg) => Math.max(acc, Math.max(0, Number(pg?.bleedOffsetMm) || 0)),
+      0
+    );
+    const safeGap = 2 * maxPageBleedMm + 0.2;
     const sharedConfig = {
       ...config,
       repeatCompleteSets: false,
@@ -1377,7 +1388,14 @@ export async function buildV1StickerTabPlan({
     }
     return {
       ...(method === 'grid' ? grid : nesting),
-      completeSetFill: { method, setsPerSheet, sourceCount, gridSets, nestingSets },
+      completeSetFill: {
+        method,
+        setsPerSheet,
+        sourceCount,
+        gridSets,
+        nestingSets,
+        gridCapacity: gridSets > 0 ? grid.summary.completeSetGridCapacity : null,
+      },
     };
   }
 
@@ -1666,6 +1684,7 @@ export async function buildV1StickerTabPlan({
   let trueShapeInterlockMeta = null;
   let honeycombMeta = null;
   let multiShapeNestMeta = null;
+  let completeSetGridCapacity = null;
   let effectiveBleedPolicy = bleedPolicy;
   let effectiveBleedOverlapConfirmed = bleedOverlapConfirmed;
   let effectiveBleedOverlapJustification = bleedOverlapJustification;
@@ -2499,6 +2518,7 @@ export async function buildV1StickerTabPlan({
               };
             }
             if (completeSetGrid) {
+              completeSetGridCapacity = orient.cap;
               rows = Math.ceil((completeSets * entry.contourCount) / columns);
             } else if (entry.contourCount === 99 && maxFitCols >= 9 && maxFitRows >= 11) {
               columns = 9;
@@ -2797,6 +2817,7 @@ export async function buildV1StickerTabPlan({
           sheetHeightMm,
           cutGapXMm,
           cutGapYMm,
+          completeSetGridCapacity,
           columns: firstTpl?.gridSpec?.columns || 0,
           rows: firstTpl?.gridSpec?.rows || 0,
           rotationDeg: firstTpl?.gridSpec?.rotationDeg || 0,

@@ -6011,12 +6011,32 @@ export default function BleedAndContourStudio({
                     const blob = await new Promise((resolve) => paddedHandoff.canvas.toBlob(resolve, 'image/png'));
                     if (!blob) throw new Error('Không thể xuất PNG artwork sạch để chuyển sang Bình Tem V1.');
                     const cleanArtworkBytes = new Uint8Array(await blob.arrayBuffer());
+                    const splitSkuPages =
+                      paddedHandoff.contoursMm.length > 1
+                        ? paddedHandoff.contoursMm.map((ct, idx) => ({
+                            pageNum: idx + 1,
+                            label: `Tem #${idx + 1}`,
+                            cleanArtworkCanvas: paddedHandoff.canvas,
+                            cleanArtworkBytes,
+                            sourceSizeMm: paddedHandoff.sizeMm,
+                            contoursMm: [ct],
+                            flatBleedColors:
+                              applyBleedFill &&
+                              contourBleedFillMode === 'per_sticker' &&
+                              Array.isArray(resolvedPerStickerColors) &&
+                              resolvedPerStickerColors[idx]
+                                ? [resolvedPerStickerColors[idx]]
+                                : null,
+                            bleedOffsetMm: effBleedMm,
+                          }))
+                        : null;
                     if (typeof onSendV1StickersToImpose === 'function') {
                       onSendV1StickersToImpose({
                         cleanArtworkCanvas: paddedHandoff.canvas,
                         cleanArtworkBytes,
                         sourceSizeMm: paddedHandoff.sizeMm,
                         contoursMm: paddedHandoff.contoursMm,
+                        ...(splitSkuPages ? { pages: splitSkuPages, splitFromSingleSheet: true } : {}),
                         flatBleedColors: applyBleedFill && contourBleedFillMode === 'per_sticker' ? resolvedPerStickerColors : null,
                         bleedOffsetMm: effBleedMm,
                         contourProvenance,

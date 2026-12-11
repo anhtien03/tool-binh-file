@@ -345,6 +345,7 @@ export default function PdfEditor() {
   const [v1MultiShapeTrueNest, setV1MultiShapeTrueNest] = useState(false);
   const [v1MultiNestAllocationMode, setV1MultiNestAllocationMode] = useState('set');
   const [v1PageRunCounts, setV1PageRunCounts] = useState({});
+  const [v1DisabledPageNums, setV1DisabledPageNums] = useState({});
   const v1PipelineCacheRef = useRef(null);
   if (!v1PipelineCacheRef.current) {
     v1PipelineCacheRef.current = createStickerPipelineCache();
@@ -1584,12 +1585,34 @@ export default function PdfEditor() {
     return [];
   }, [v1StickerPayload]);
 
+  const v1ActivePages = useMemo(() => {
+    const enabled = v1SelectedPages.filter((pg) => !v1DisabledPageNums[pg.pageNum]);
+    return enabled.length > 0 ? enabled : v1SelectedPages.slice(0, 1);
+  }, [v1SelectedPages, v1DisabledPageNums]);
+
+  const effectiveV1StickerPayload = useMemo(() => {
+    if (!v1StickerPayload) return null;
+    if (!Array.isArray(v1StickerPayload.pages) || v1StickerPayload.pages.length <= 1) {
+      return v1StickerPayload;
+    }
+    if (v1ActivePages.length === v1StickerPayload.pages.length) {
+      return v1StickerPayload;
+    }
+    return {
+      ...v1StickerPayload,
+      pages: v1ActivePages,
+      contoursMm: v1ActivePages.flatMap((pg) => pg.contoursMm || []),
+    };
+  }, [v1StickerPayload, v1ActivePages]);
+
   const v1IsSingleContourMode =
-    v1SelectedPages.length > 0 &&
-    v1SelectedPages.every((pg) => (pg?.contoursMm?.length || 0) === 1) &&
+    v1ActivePages.length > 0 &&
+    v1ActivePages.every((pg) => (pg?.contoursMm?.length || 0) === 1) &&
     stickerUnit !== 'sheet';
-  const v1CanRepeatCompleteSets = v1SelectedPages.length === 1 &&
-    (v1SelectedPages[0]?.contoursMm?.length || 0) > 1 && stickerUnit !== 'sheet';
+  const v1CanRepeatCompleteSets =
+    stickerUnit !== 'sheet' &&
+    ((v1ActivePages.length === 1 && (v1ActivePages[0]?.contoursMm?.length || 0) > 1) ||
+      (v1ActivePages.length > 1 && v1ActivePages.every((pg) => (pg?.contoursMm?.length || 0) === 1)));
   const v1RepeatCompleteSetsActive = v1RepeatCompleteSets && v1CanRepeatCompleteSets;
 
   // Reset export record only when source payload changes (preserve across config edits so STALE_EXPORT_VS_PREVIEW alerts!)
@@ -1660,7 +1683,7 @@ export default function PdfEditor() {
         const globalRun = !isSingleContourMode && Number.isFinite(parsedQty) && parsedQty >= 1 ? parsedQty : 1;
         const quantityByPage = isSingleContourMode
           ? Object.fromEntries(
-              v1SelectedPages.map((pg) => [
+              v1ActivePages.map((pg) => [
                 pg.pageNum,
                 v1PageRunCounts[pg.pageNum] || (Number.isFinite(parsedQty) && parsedQty >= 1 ? parsedQty : 0),
               ])
@@ -1669,7 +1692,7 @@ export default function PdfEditor() {
         const runCountByPage = !isSingleContourMode ? v1PageRunCounts : null;
 
         const res = await buildV1StickerTabPlan({
-          v1Payload: v1StickerPayload,
+          v1Payload: effectiveV1StickerPayload,
           config: {
             ...config,
             repeatCompleteSets: v1RepeatCompleteSetsActive,
@@ -1730,8 +1753,8 @@ export default function PdfEditor() {
     };
   }, [
     isV1StickerActive,
-    v1StickerPayload,
-    v1SelectedPages,
+    effectiveV1StickerPayload,
+    v1ActivePages,
     config,
     v1BleedPolicy,
     v1BleedOverlapConfirmed,
@@ -4253,6 +4276,7 @@ export default function PdfEditor() {
               v1PipelineCacheRef.current = createStickerPipelineCache();
               setSelectedImpositionOptionId(null);
               setV1StickerPayload(payload);
+              setV1DisabledPageNums({});
               setV1RepeatCompleteSets(false);
               setV1LastExport(null);
               const pagesList =
@@ -4263,12 +4287,13 @@ export default function PdfEditor() {
                 pagesList.length > 0 && pagesList.every((pg) => (pg?.contoursMm?.length || 0) === 1);
               const isSinglePageSingleSkuHandoff = pagesList.length === 1 && isSingleContourHandoff;
               const initRuns = {};
-              if (!isSingleContourHandoff) {
+              if (!isSinglePageSingleSkuHandoff) {
                 for (const pg of pagesList) {
                   initRuns[pg.pageNum || 1] = 1;
                 }
               }
               setV1PageRunCounts(initRuns);
+              setShowStickerQtyTable(pagesList.length > 1);
               setStickerQtyInput('');
               setStickerAutoFillSheet(isSinglePageSingleSkuHandoff);
               setMarginIncludesMarks(true);
@@ -5385,8 +5410,8 @@ export default function PdfEditor() {
                       : null
                   }
                   v1ArtworkPages={
-                    isV1StickerActive && Array.isArray(v1StickerPayload?.pages)
-                      ? v1StickerPayload.pages.map((pg) => ({
+                    isV1StickerActive && Array.isArray(effectiveV1StickerPayload?.pages)
+                      ? effectiveV1StickerPayload.pages.map((pg) => ({
                           img: pg.cleanArtworkCanvas,
                           mediaWmm: pg.sourceSizeMm.w,
                           mediaHmm: pg.sourceSizeMm.h,
@@ -7787,21 +7812,89 @@ export default function PdfEditor() {
                 </div>
 
                 {showStickerQtyTable && isV1StickerActive && v1SelectedPages.length > 0 && (
-                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-2 flex flex-col gap-1.5 max-h-40 overflow-y-auto">
-                    <div className="flex items-center justify-between text-[10px] text-slate-500 font-semibold">
+                  <div
+                    data-testid="v1-per-sticker-sku-list"
+                    className="bg-slate-50 border border-slate-200 rounded-xl p-2 flex flex-col gap-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-1.5 text-[10px] text-slate-600 font-semibold">
                       <span>
                         {v1IsSingleContourMode
-                          ? `Số lượng tem từng mẫu V1 (${v1SelectedPages.length} mẫu):`
-                          : `Số tờ in từng trang V1 (${v1SelectedPages.length} trang):`}
+                          ? `Từng mẫu tem (${v1ActivePages.length}/${v1SelectedPages.length} bật):`
+                          : `Số tờ từng trang (${v1SelectedPages.length} trang):`}
                       </span>
                       <span className="font-mono text-[#087F5B]">
-                        Tổng: {plan.summary?.physicalSheets || v1SelectedPages.length} tờ
+                        Tổng: {plan.summary?.physicalSheets || v1ActivePages.length} tờ
                       </span>
                     </div>
-                    {v1SelectedPages.map((vpg, idx) => (
-                      <div key={`v1-qty-${vpg.pageNum}`} className="flex items-center justify-between gap-1.5 text-[11px]">
-                        <span className="truncate text-slate-700 font-medium flex-1 min-w-0">
-                          #{idx + 1}. Trang {vpg.pageNum} ({vpg.contoursMm?.length || 0} tem)
+                    {v1SelectedPages.length > 1 && (
+                      <div className="grid grid-cols-2 gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCollation('stepAndRepeat');
+                            setSelectedImpositionOptionId(null);
+                          }}
+                          className={`px-1.5 py-1 rounded border text-[9.5px] font-bold cursor-pointer transition-colors ${
+                            collation === 'stepAndRepeat'
+                              ? 'bg-[#087F5B] text-white border-[#087F5B]'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-[#DDF5EC]'
+                          }`}
+                        >
+                          1 mẫu/tờ (S&amp;R)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCollation('sequential');
+                            setSelectedImpositionOptionId(null);
+                          }}
+                          className={`px-1.5 py-1 rounded border text-[9.5px] font-bold cursor-pointer transition-colors ${
+                            collation !== 'stepAndRepeat'
+                              ? 'bg-[#087F5B] text-white border-[#087F5B]'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-[#DDF5EC]'
+                          }`}
+                        >
+                          Trộn nhiều mẫu (N-Up)
+                        </button>
+                      </div>
+                    )}
+                    <div className="flex flex-col gap-1 max-h-48 overflow-y-auto pr-0.5">
+                    {v1SelectedPages.map((vpg, idx) => {
+                      const isDisabled = Boolean(v1DisabledPageNums[vpg.pageNum]);
+                      const firstBbox = vpg.contoursMm?.[0]?.bboxMm;
+                      const dimLabel =
+                        firstBbox && firstBbox.w > 0 && firstBbox.h > 0
+                          ? `${Number(firstBbox.w).toFixed(0)}×${Number(firstBbox.h).toFixed(0)}mm`
+                          : `${vpg.contoursMm?.length || 0} tem`;
+                      const curVal = v1PageRunCounts[vpg.pageNum] ?? 1;
+                      return (
+                      <div
+                        key={`v1-qty-${vpg.pageNum}`}
+                        className={`flex items-center justify-between gap-1 text-[11px] rounded-lg px-1.5 py-1 border ${
+                          isDisabled
+                            ? 'bg-slate-100/80 border-slate-200 text-slate-400'
+                            : 'bg-white border-slate-200 text-slate-700'
+                        }`}
+                      >
+                        {v1SelectedPages.length > 1 && (
+                          <input
+                            type="checkbox"
+                            checked={!isDisabled}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setV1DisabledPageNums((prev) => {
+                                const next = { ...prev, [vpg.pageNum]: !checked };
+                                const remaining = v1SelectedPages.filter((p) => !next[p.pageNum]).length;
+                                return remaining >= 1 ? next : prev;
+                              });
+                            }}
+                            title={isDisabled ? 'Bật lại mẫu tem này' : 'Tạm ẩn mẫu tem này khỏi bài bình'}
+                            className="accent-[#087F5B] shrink-0 cursor-pointer"
+                          />
+                        )}
+                        <span className="truncate font-semibold flex-1 min-w-0">
+                          {vpg.label || `Tem #${idx + 1}`}{' '}
+                          <span className="text-[9.5px] font-mono text-slate-400 font-normal">({dimLabel})</span>
                         </span>
                         {smartClusterMode === CLUSTER_MODES.BY_ORDER && (
                           <input
@@ -7813,21 +7906,55 @@ export default function PdfEditor() {
                             }}
                             title="Mã đơn hàng để chia cụm sản xuất"
                             placeholder="DON-01"
-                            className="w-16 bg-white border border-indigo-300 rounded px-1 py-0.5 text-[10px] font-mono font-bold text-indigo-800"
+                            className="w-14 bg-white border border-indigo-300 rounded px-1 py-0.5 text-[10px] font-mono font-bold text-indigo-800"
                           />
                         )}
-                        <input
-                          type="number"
-                          min="1"
-                          value={v1PageRunCounts[vpg.pageNum] ?? 1}
-                          onChange={(e) => {
-                            const n = Math.max(1, parseInt(e.target.value, 10) || 1);
-                            setV1PageRunCounts((prev) => ({ ...prev, [vpg.pageNum]: n }));
-                          }}
-                          className="w-16 bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[11px] font-mono text-right font-bold text-[#087F5B]"
-                        />
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={isDisabled || curVal <= 1}
+                            onClick={() => {
+                              setStickerAutoFillSheet(false);
+                              setV1PageRunCounts((prev) => ({
+                                ...prev,
+                                [vpg.pageNum]: Math.max(1, (prev[vpg.pageNum] ?? 1) - 1),
+                              }));
+                            }}
+                            className="w-5 h-5 rounded border border-slate-200 bg-slate-50 hover:bg-slate-200 text-slate-700 font-bold text-xs flex items-center justify-center cursor-pointer disabled:opacity-35"
+                          >
+                            −
+                          </button>
+                          <input
+                            type="number"
+                            min="1"
+                            disabled={isDisabled}
+                            value={curVal}
+                            onChange={(e) => {
+                              const n = Math.max(1, parseInt(e.target.value, 10) || 1);
+                              setStickerAutoFillSheet(false);
+                              setV1PageRunCounts((prev) => ({ ...prev, [vpg.pageNum]: n }));
+                            }}
+                            className="w-11 bg-white border border-slate-300 rounded px-1 py-0.5 text-[11px] font-mono text-center font-bold text-[#087F5B]"
+                          />
+                          <button
+                            type="button"
+                            disabled={isDisabled}
+                            onClick={() => {
+                              setStickerAutoFillSheet(false);
+                              setV1PageRunCounts((prev) => ({
+                                ...prev,
+                                [vpg.pageNum]: (prev[vpg.pageNum] ?? 1) + 1,
+                              }));
+                            }}
+                            className="w-5 h-5 rounded border border-slate-200 bg-slate-50 hover:bg-slate-200 text-slate-700 font-bold text-xs flex items-center justify-center cursor-pointer disabled:opacity-35"
+                          >
+                            +
+                          </button>
+                        </div>
                       </div>
-                    ))}
+                      );
+                    })}
+                    </div>
                   </div>
                 )}
 
