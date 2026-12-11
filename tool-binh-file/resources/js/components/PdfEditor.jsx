@@ -2957,6 +2957,7 @@ export default function PdfEditor() {
             orientationDotsCount: 3,
             ...(sopMachineId === 'avitech_sop' ? { orientationDotsCount: 2, orientationDotStyle: 'dash' } : {}),
             exportMode: isCutOnlyAi ? 'cut_only' : 'full',
+            includeBleedOutline: false,
             safePolygonMm: parametricMarkLayout?.safePolygonMm || null,
             straightGridCutlines: effectiveStraightGrid1Dao ? straightGridSummary : null,
           });
@@ -3113,7 +3114,10 @@ export default function PdfEditor() {
           window.URL.revokeObjectURL(url);
         } else {
           let pdfBytesOutput = await exportStickerPdf(sourceFiles, plan, legacyConfig, stickerRole);
-          let outName = `${stickerRole === 'cut' ? 'FileBe' : 'FileIn'}_${baseName}`;
+          let outName =
+            stickerRole === 'ai_cut_only'
+              ? `FileBe_${baseName.replace(/\.pdf$/i, '')}.ai`
+              : `${stickerRole === 'cut' ? 'FileBe' : 'FileIn'}_${baseName}`;
           if (stickerRole === 'print' && stickerDuplexMirror) {
             const duplexRes = await buildDuplexMirrorStickerPdf({
               frontPdfBytes: pdfBytesOutput,
@@ -4125,13 +4129,13 @@ export default function PdfEditor() {
 
           {(activeStudio === 'namecard' || activeStudio === 'sticker' || activeStudio === 'booklet') && (
             <button
-              onClick={() => (mode === 'sticker' && isV1StickerActive ? handleExportProductionPackage() : handleDownload('print'))}
+              onClick={() => handleDownload('print')}
               disabled={!isExportSynced}
               title={
                 !isExportSynced
                   ? 'Đang cập nhật bài bình hoặc chưa đủ điều kiện xuất'
-                  : mode === 'sticker' && isV1StickerActive
-                    ? 'Xuất gói sản xuất đồng bộ theo nơi nhận đã chọn'
+                  : mode === 'sticker'
+                    ? 'Xuất File IN (.PDF) sạch: chỉ có Artwork + Bleed tràn nền + Boong (không nét đứt bleed, không đường cắt)'
                     : 'Xuất file PDF chuẩn vector để đưa vào máy in'
               }
               className={`h-8 px-3.5 rounded-md text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
@@ -10052,13 +10056,6 @@ export default function PdfEditor() {
                       <div className="text-[9.5px] text-slate-600 leading-snug">{rasterStatusNote}</div>
                     )}
                   </div>
-                    </>
-                  )}
-                </div>
-                </div>
-
-                {/* STICKY BOTTOM EXPORT BAR (always visible without scrolling; dropdown opens upward) */}
-                <div className="shrink-0 bg-white border-t border-[#E2E8F0] px-3.5 py-2.5 flex flex-col gap-2 shadow-[0_-4px_12px_rgba(15,23,42,0.06)]">
                   {mode === 'sticker' && isV1StickerActive && (
                     <div
                       data-testid="production-package-bar"
@@ -10066,7 +10063,7 @@ export default function PdfEditor() {
                     >
                       <div className="flex items-center justify-between gap-1.5">
                         <span className="text-[10px] font-extrabold text-[#064E3B] uppercase">
-                          Bước 3 · Gói xuất sản xuất
+                          Gói xuất nâng cao (.ZIP)
                         </span>
                         <select
                           data-testid="production-target-select"
@@ -10136,10 +10133,10 @@ export default function PdfEditor() {
                         data-testid="export-production-package-btn"
                         onClick={handleExportProductionPackage}
                         disabled={!isExportSynced}
-                        className={`w-full py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                        className={`w-full py-1.5 px-3 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                           !isExportSynced
                             ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
-                            : 'bg-[#087F5B] hover:bg-[#064E3B] text-white shadow-xs'
+                            : 'bg-slate-800 hover:bg-slate-900 text-white shadow-xs'
                         }`}
                       >
                         <PkIcon name="download" className="w-3.5 h-3.5 shrink-0" />
@@ -10148,38 +10145,37 @@ export default function PdfEditor() {
                             ? isRecomputingPlan || v1PlanLoading
                               ? 'Đang đồng bộ bài bình...'
                               : 'Chưa đủ điều kiện xuất'
-                            : `Xuất gói sản xuất (${PRODUCTION_TARGET_META[productionTarget]?.shortLabel || 'ZIP'})`}
+                            : `Xuất gói ZIP (${PRODUCTION_TARGET_META[productionTarget]?.shortLabel || 'ZIP'})`}
                         </span>
                       </button>
                     </div>
                   )}
+                    </>
+                  )}
+                </div>
+                </div>
 
-                  {/* UX-2 Unified Export Split Button (1 Primary #087F5B CTA + Organized Drop-Up Menu) */}
+                {/* STICKY BOTTOM EXPORT BAR (always visible without scrolling; dropdown opens upward) */}
+                <div className="shrink-0 bg-white border-t border-[#E2E8F0] px-3.5 py-2.5 flex flex-col gap-2 shadow-[0_-4px_12px_rgba(15,23,42,0.06)]">
+                  {mode === 'sticker' && (
+                    <button
+                      type="button"
+                      data-testid="export-cut-ai-btn"
+                      onClick={() => handleDownload('ai_cut_only')}
+                      disabled={!isExportSynced}
+                      title="Xuất File BẾ (.AI) đường cắt chuẩn vector Spot CutContour + Boong (không artwork, không nét bleed)"
+                      className="w-full py-2 px-3 rounded-lg bg-white hover:bg-[#FDF2F8] border border-[#DB2777] text-[#9D174D] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shadow-2xs"
+                    >
+                      <PkIcon name="blade" className="w-3.5 h-3.5 shrink-0 text-[#DB2777]" />
+                      <span>Xuất File BẾ (.AI)</span>
+                    </button>
+                  )}
+
+                  {/* UX-2 Unified Export Split Button (1 Primary #087F5B CTA + Compact Drop-Up Menu) */}
                   <ExportSplitButton
                     dropUp
                     fullWidth
                     primaryLabel={
-                      loading
-                        ? 'Đang xuất...'
-                        : !isExportSynced && (isRecomputingPlan || v1PlanLoading)
-                          ? 'Đang cập nhật...'
-                          : mode === 'booklet'
-                          ? 'Xuất PDF Sách'
-                          : 'Xuất File IN'
-                    }
-                    onPrimaryClick={() => handleDownload('print')}
-                    primaryDisabled={!isExportSynced}
-                    loading={loading || exporting}
-                    menuItems={[
-                      ...(mode === 'sticker'
-                        ? [
-                            {
-                              id: 'sop_pair_export',
-                              label: 'Xuất Cặp File Chuẩn Xưởng (File In .PDF giữ layer + Khuôn Bế .AI)',
-                              disabled:
-                                loading ||
-                                !isV1StickerActive ||
-                                !v1PlanState?.supported ||
                                 !v1PlanState?.checkpoint,
                               onClick: handleExportSopPair,
                             },

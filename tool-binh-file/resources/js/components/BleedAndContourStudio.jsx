@@ -3332,7 +3332,10 @@ export default function BleedAndContourStudio({
       };
       if (kind === 'PRINT_PDF') {
         const res = await exportStandalonePrintPdf(baseExportCanvas, baseExportTransparent, sizeMm, contoursMm, commonOpts);
-        triggerBlobDownload(res.bytes, 'application/pdf', `Print_${base}.pdf`);
+        triggerBlobDownload(res.bytes, 'application/pdf', `FileIn_${base}.pdf`);
+      } else if (kind === 'CUT_AI') {
+        const res = await exportStandaloneCutPdf(baseExportCanvas, baseExportTransparent, sizeMm, contoursMm, commonOpts);
+        triggerBlobDownload(res.bytes, 'application/pdf', `FileBe_${resolvedSpotConfig.spotName}_${base}.ai`);
       } else if (kind === 'CUT_PDF') {
         const res = await exportStandaloneCutPdf(baseExportCanvas, baseExportTransparent, sizeMm, contoursMm, commonOpts);
         triggerBlobDownload(res.bytes, 'application/pdf', `Cut_${resolvedSpotConfig.spotName}_${base}.pdf`);
@@ -6120,31 +6123,8 @@ export default function BleedAndContourStudio({
 
         {/* Sticky Bottom Export Bar (always reachable regardless of panel scroll) */}
         <div className="shrink-0 bg-[#F8FAFC] border-t border-[#E2E8F0] p-3 flex flex-col gap-2">
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={handleExportPdf}
-              disabled={loading || !renderedCanvas}
-              className={`h-9 px-2.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${loading || !renderedCanvas
-                ? 'bg-[#E2E8F0] text-[#94A3B8] cursor-not-allowed'
-                : 'bg-[#087F5B] hover:bg-[#064E3B] text-white shadow-xs'
-                }`}
-            >
-              <PkIcon name="download" className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{loading ? 'Đang xử lý...' : 'Tải PDF nguyên tờ'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSplitExport(false)}
-              disabled={loading || contoursMm.length === 0}
-              className="h-9 px-2.5 rounded-lg bg-white hover:bg-[#DDF5EC] border border-[#087F5B] text-[#064E3B] text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              <PkIcon name="layers" className="w-3.5 h-3.5 shrink-0 text-[#087F5B]" />
-              <span className="truncate">Tách {contoursMm.length} trang</span>
-            </button>
-          </div>
-          {subMode === 'contour' && (
-            <div className="flex flex-col gap-1.5 pt-1 border-t border-[#E2E8F0]">
+          {subMode === 'contour' ? (
+            <div className="flex flex-col gap-2">
               {prepressQaReport && (() => {
                 // Hide routine missing-pHYs notice (already shown calmly in Size box) and avoid repeating
                 // contour geometry / crowded-sheet bleed messages already handled in the main status card above.
@@ -6216,54 +6196,45 @@ export default function BleedAndContourStudio({
                   <span>Boong</span>
                 </label>
               </div>
-              <div className="grid grid-cols-5 gap-1">
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={() => handleExportStandalonePrintOrCut('PRINT_PDF')}
                   disabled={loading || !renderedCanvas || contoursMm.length === 0}
-                  className="h-7 px-1 rounded bg-white hover:bg-[#ECFDF5] border border-[#087F5B] text-[#064E3B] text-[9.5px] font-bold cursor-pointer disabled:opacity-40"
-                  title="Xuất riêng File Print PDF (chỉ Artwork + Bleed + Boong, không có nét đường cắt)"
+                  className={`h-9 px-2.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${loading || !renderedCanvas || contoursMm.length === 0
+                    ? 'bg-[#E2E8F0] text-[#94A3B8] cursor-not-allowed'
+                    : 'bg-[#087F5B] hover:bg-[#064E3B] text-white shadow-xs'
+                    }`}
+                  title="File in PDF sạch: chỉ có Artwork + Bleed tràn nền, không có nét đứt xanh bleed và đường cắt"
                 >
-                  In PDF
+                  <PkIcon name="download" className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{loading ? 'Đang xử lý...' : 'Tải File IN (.PDF)'}</span>
                 </button>
                 <button
                   type="button"
-                  onClick={handleExportTransparentPng}
+                  onClick={() => handleExportStandalonePrintOrCut('CUT_AI')}
                   disabled={loading || !renderedCanvas || contoursMm.length === 0}
-                  className="h-7 px-1 rounded bg-white hover:bg-[#F0F9FF] border border-[#0284C7] text-[#0369A1] text-[9.5px] font-bold cursor-pointer disabled:opacity-40"
-                  title="Xuất riêng File Print PNG độ phân giải gốc, tràn màu Bleed, nền trong suốt"
+                  className="h-9 px-2.5 rounded-lg bg-white hover:bg-[#FDF2F8] border border-[#DB2777] text-[#9D174D] text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                  title="File bế .AI thuần vector đường cắt chuẩn Spot Color (khớp 1:1 mm với File In)"
                 >
-                  In PNG
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleExportStandalonePrintOrCut('CUT_PDF')}
-                  disabled={loading || !renderedCanvas || contoursMm.length === 0}
-                  className="h-7 px-1 rounded bg-white hover:bg-[#FDF2F8] border border-[#DB2777] text-[#9D174D] text-[9.5px] font-bold cursor-pointer disabled:opacity-40"
-                  title="Xuất riêng File Cut PDF thuần vector Spot Color (0 ảnh raster)"
-                >
-                  Cut PDF
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleExportStandalonePrintOrCut('CUT_SVG')}
-                  disabled={loading || !renderedCanvas || contoursMm.length === 0}
-                  className="h-7 px-1 rounded bg-white hover:bg-[#FDF2F8] border border-[#DB2777] text-[#9D174D] text-[9.5px] font-bold cursor-pointer disabled:opacity-40"
-                  title="Xuất riêng File Cut SVG 1:1 mm thuần vector mở trực tiếp bằng Illustrator / CorelDRAW"
-                >
-                  Cut SVG
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleExportStandalonePrintOrCut('CUT_DXF')}
-                  disabled={loading || !renderedCanvas || contoursMm.length === 0}
-                  className="h-7 px-1 rounded bg-white hover:bg-[#FDF2F8] border border-[#DB2777] text-[#9D174D] text-[9.5px] font-bold cursor-pointer disabled:opacity-40"
-                  title="Xuất riêng File Cut DXF chuẩn Millimeter ($INSUNITS=4) cho máy cắt CNC/Laser/Flatbed"
-                >
-                  Cut DXF
+                  <PkIcon name="blade" className="w-3.5 h-3.5 shrink-0 text-[#DB2777]" />
+                  <span className="truncate">Tải File BẾ (.AI)</span>
                 </button>
               </div>
             </div>
+          ) : (
+            <button
+              type="button"
+              onClick={handleExportPdf}
+              disabled={loading || !renderedCanvas}
+              className={`h-9 px-2.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${loading || !renderedCanvas
+                ? 'bg-[#E2E8F0] text-[#94A3B8] cursor-not-allowed'
+                : 'bg-[#087F5B] hover:bg-[#064E3B] text-white shadow-xs'
+                }`}
+            >
+              <PkIcon name="download" className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{loading ? 'Đang xử lý...' : 'Tải File IN (.PDF)'}</span>
+            </button>
           )}
         </div>
       </aside>
