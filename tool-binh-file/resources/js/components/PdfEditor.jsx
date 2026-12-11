@@ -6602,20 +6602,38 @@ export default function PdfEditor() {
                   className="rounded-xl border border-slate-200 bg-white p-2.5 flex flex-col gap-2"
                 >
                   <div className="flex items-center justify-between gap-1.5">
-                    <span className="text-[10.5px] font-bold text-slate-800">Số mặt in &amp; chế độ dao</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10.5px] font-bold text-slate-800">Số mặt in &amp; chế độ dao</span>
+                      <span className="group/duplexhelp relative inline-flex items-center justify-center w-4 h-4 rounded-full bg-slate-100 hover:bg-emerald-100 border border-slate-300 text-[10px] font-extrabold text-slate-600 hover:text-emerald-800 cursor-help">
+                        ?
+                        <span
+                          role="tooltip"
+                          className="pointer-events-none invisible opacity-0 group-hover/duplexhelp:visible group-hover/duplexhelp:opacity-100 transition-opacity duration-150 absolute left-0 top-full mt-1.5 z-50 w-64 rounded-lg bg-slate-900 text-white text-[10.5px] font-normal leading-snug px-2.5 py-2 shadow-lg whitespace-normal"
+                        >
+                          <span className="block font-bold text-emerald-300 mb-1">Số mặt in:</span>
+                          <span className="block">• <b>1 mặt:</b> In decal 1 mặt bình thường.</span>
+                          <span className="block">• <b>2 mặt giống:</b> Mặt sau giống hệt mặt trước (tự lật trục).</span>
+                          <span className="block mb-1.5">• <b>2 mặt khác:</b> Nạp thêm file mặt sau riêng + bù lệch X/Y.</span>
+                          <span className="block font-bold text-emerald-300 mb-1">Chế độ dao bế:</span>
+                          <span className="block">• <b>Bế demi:</b> Chỉ cắt lớp mặt decal, giữ lớp đế để bóc dán.</span>
+                          <span className="block">• <b>Bế đứt:</b> Cắt xuyên cả đế để tem/thẻ rớt rời từng miếng.</span>
+                          <span className="block">• <b>Cả hai dao:</b> Xuất cả 2 lớp dao demi + đứt rời.</span>
+                        </span>
+                      </span>
+                    </div>
                     <span className="text-[9.5px] font-mono text-slate-500">
                       {stickerDuplexMode === STICKER_DUPLEX_MODES.SINGLE
                         ? '1 mặt'
                         : stickerDuplexMode === STICKER_DUPLEX_MODES.DUPLEX_SAME
-                          ? '2 mặt giống nhau'
-                          : '2 mặt khác nội dung'}
+                          ? '2 mặt giống'
+                          : '2 mặt khác'}
                     </span>
                   </div>
                   <div className="grid grid-cols-3 gap-1">
                     {[
                       { id: STICKER_DUPLEX_MODES.SINGLE, label: '1 mặt' },
-                      { id: STICKER_DUPLEX_MODES.DUPLEX_SAME, label: '2M cùng ND' },
-                      { id: STICKER_DUPLEX_MODES.DUPLEX_DIFF, label: '2M khác ND' },
+                      { id: STICKER_DUPLEX_MODES.DUPLEX_SAME, label: '2 mặt giống' },
+                      { id: STICKER_DUPLEX_MODES.DUPLEX_DIFF, label: '2 mặt khác' },
                     ].map((opt) => (
                       <button
                         key={opt.id}
@@ -6638,11 +6656,11 @@ export default function PdfEditor() {
                     ))}
                   </div>
 
-                  {/* Mapping loại đường dao (KissCut / ThruCut / Cả hai) */}
+                  {/* Mapping loại đường dao (Bế demi / Bế đứt / Cả hai dao) */}
                   <div className="grid grid-cols-3 gap-1">
                     {[
-                      { id: KNIFE_ROLES.KISS_CUT, label: 'Bế nửa (KissCut)' },
-                      { id: KNIFE_ROLES.THRU_CUT, label: 'Bế rớt (ThruCut)' },
+                      { id: KNIFE_ROLES.KISS_CUT, label: 'Bế demi' },
+                      { id: KNIFE_ROLES.THRU_CUT, label: 'Bế đứt' },
                       { id: KNIFE_ROLES.BOTH, label: 'Cả hai dao' },
                     ].map((kr) => (
                       <button
