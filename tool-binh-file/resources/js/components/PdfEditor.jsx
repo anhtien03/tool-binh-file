@@ -8041,7 +8041,7 @@ export default function PdfEditor() {
                       {openStickerSubSection === 'pont' && (
                         <div className="flex flex-col gap-2 pt-1 border-t border-slate-100">
                           <div className="flex flex-col gap-1">
-                            <label className="text-[10px] font-bold text-slate-500">CHUẨN MÁY BẾ</label>
+                            <label className="text-[10px] font-bold text-slate-500">KIỂU BOONG</label>
                             <select
                               value={activeMachineProfile?.id || (machineProfileId === 'custom' ? 'custom' : 'cn_circle')}
                               onChange={(e) => {
@@ -8058,7 +8058,7 @@ export default function PdfEditor() {
                             >
                               {listVisibleMachineProfiles().map((mp) => (
                                 <option key={mp.id} value={mp.id}>
-                                  {mp.label}
+                                  {String(mp.label || '').replace(/^[^—]+—\s*/, '')}
                                 </option>
                               ))}
                               <option value="custom">Tùy chỉnh</option>
