@@ -2362,7 +2362,6 @@ export default function PdfEditor() {
       return;
     }
     setLoading(true);
-    setExporting(true);
     setError(null);
     setSuccess(false);
     try {
@@ -2435,7 +2434,6 @@ export default function PdfEditor() {
       setError(err?.message || 'Không thể xuất gói sản xuất.');
     } finally {
       setLoading(false);
-      setExporting(false);
     }
   };
 
@@ -10176,6 +10174,27 @@ export default function PdfEditor() {
                     dropUp
                     fullWidth
                     primaryLabel={
+                      loading
+                        ? 'Đang xuất...'
+                        : !isExportSynced && (isRecomputingPlan || v1PlanLoading)
+                          ? 'Đang cập nhật...'
+                          : mode === 'booklet'
+                          ? 'Xuất PDF Sách'
+                          : 'Xuất File IN (.PDF)'
+                    }
+                    onPrimaryClick={() => handleDownload('print')}
+                    primaryDisabled={!isExportSynced}
+                    loading={loading || exporting}
+                    menuItems={[
+                      ...(mode === 'sticker'
+                        ? [
+                            {
+                              id: 'sop_pair_export',
+                              label: 'Xuất cả cặp (File In .PDF + File Bế .AI)',
+                              disabled:
+                                loading ||
+                                !isV1StickerActive ||
+                                !v1PlanState?.supported ||
                                 !v1PlanState?.checkpoint,
                               onClick: handleExportSopPair,
                             },
@@ -10184,39 +10203,11 @@ export default function PdfEditor() {
                               label: 'Xuất File Cắt sạch (.ai — chỉ Boong + Khuôn bế)',
                               disabled:
                                 loading ||
-                                !isV1StickerActive ||
-                                !v1PlanState?.supported ||
-                                !v1PlanState?.checkpoint,
-                              onClick: () => handleDownload('ai_cut_only'),
-                            },
-                            {
-                              id: 'cut_pdf',
-                              label: 'Xuất File BẾ (CutContour PDF)',
-                              disabled:
-                                loading ||
                                 (isV1StickerActive
                                   ? !v1PlanState?.supported || !v1PlanState?.checkpoint
                                   : sourceFiles.length === 0),
-                              onClick: () => handleDownload('cut'),
+                              onClick: () => handleDownload('ai_cut_only'),
                             },
-                            ...(isV1StickerActive
-                              ? [
-                                  {
-                                    id: 'ai_layered',
-                                    label: 'Xuất File AI phân lớp (.ai)',
-                                    disabled:
-                                      loading || !v1PlanState?.supported || !v1PlanState?.checkpoint,
-                                    onClick: () => handleDownload('ai'),
-                                  },
-                                ]
-                              : [
-                                  {
-                                    id: 'cut_svg',
-                                    label: 'Xuất File BẾ (.SVG)',
-                                    disabled: loading || sourceFiles.length === 0,
-                                    onClick: () => handleDownload('svg'),
-                                  },
-                                ]),
                           ]
                         : []),
                       ...(mode === 'booklet'
