@@ -1,6 +1,9 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import PdfCanvasPreview from './PdfCanvasPreview';
+import StickerPreflightPanel from './StickerPreflightPanel';
+import StickerSampleIntake from './StickerSampleIntake';
 import OptimizationProgressCard from './OptimizationProgressCard';
+import { buildStickerPreflightReport } from '../engine/stickerSheetPreflight.js';
 
 const DielineStudio = React.lazy(() => import('./DielineStudio'));
 const Book3DViewer = React.lazy(() => import('./Book3DViewer'));
@@ -23,10 +26,7 @@ import {
   HoverHelpBadge,
 } from './VisualControls';
 import { PkIcon, PkShortcutsModal } from './PrintKitUI';
-import {
-  humanizePrintKitMessage,
-  formatFriendlyStatusBadge,
-} from '../engine/humanizePrintKitError';
+import { humanizePrintKitMessage } from '../engine/humanizePrintKitError';
 import {
   clearWorkspaceDocumentCache,
   evictWorkspaceDocumentCacheExcept,
@@ -332,6 +332,7 @@ export default function PdfEditor() {
 
   // --- PrintKit V1 Authoritative Sticker Handoff State (from BleedAndContourStudio) ---
   const [v1StickerPayload, setV1StickerPayload] = useState(null);
+  const [awaitingStickerLayout, setAwaitingStickerLayout] = useState(false);
   const [v1PlanState, setV1PlanState] = useState(null);
   const [v1PlanLoading, setV1PlanLoading] = useState(false);
   const [v1PlanProgressPct, setV1PlanProgressPct] = useState(0);
@@ -414,11 +415,6 @@ export default function PdfEditor() {
   // Wave 1 Card 13 + Stage B: Duplex Through-Cut CNC Sticker (1 mặt / 2 mặt cùng nội dung / 2 mặt khác nội dung)
   const [stickerDuplexMode, setStickerDuplexMode] = useState(STICKER_DUPLEX_MODES.SIMPLEX);
   const stickerDuplexMirror = stickerDuplexMode !== STICKER_DUPLEX_MODES.SIMPLEX;
-  const setStickerDuplexMirror = useCallback((enabled) => {
-    setStickerDuplexMode((prev) =>
-      enabled ? (prev === STICKER_DUPLEX_MODES.SIMPLEX ? STICKER_DUPLEX_MODES.SAME_CONTENT : prev) : STICKER_DUPLEX_MODES.SIMPLEX
-    );
-  }, []);
   const [stickerMirrorAxis, setStickerMirrorAxis] = useState(DUPLEX_MIRROR_AXES.HORIZONTAL);
   const [stickerBackArtworkMirrored, setStickerBackArtworkMirrored] = useState(false); // default false -> back text reads right-way-up
   const [stickerBackOffsetXmm, setStickerBackOffsetXmm] = useState(0);
@@ -500,7 +496,6 @@ export default function PdfEditor() {
   const [stickerAutoFillSheet, setStickerAutoFillSheet] = useState(true);
   const [stickerQtyInput, setStickerQtyInput] = useState('');
   const [showStickerQtyTable, setShowStickerQtyTable] = useState(false);
-  const [showExtendedStickerSettings, setShowExtendedStickerSettings] = useState(false);
   const [openStickerSubSection, setOpenStickerSubSection] = useState('pont');
   const [clusterSplit, setClusterSplit] = useState('none'); // 'none' | 'split2H' | 'split2V' | 'split3H'
   const [stickerTrimMarks, setStickerTrimMarks] = useState('none'); // 'none' | 'guillotine'
@@ -1568,6 +1563,34 @@ export default function PdfEditor() {
   // Authoritative V1/H.2 plan for Bình Tem Bế when handed off from BleedAndContourStudio.
   // Preview and Export ALWAYS share this exact single H.2 plan (NEVER silently falls back to legacy).
   const isV1StickerActive = mode === 'sticker' && Boolean(v1StickerPayload);
+  const waitingForStickerLayout = isV1StickerActive && awaitingStickerLayout && Boolean(v1StickerPayload?.samplePdf);
+  const handleDownloadSamplePdf = () => {
+    const pdf = v1StickerPayload?.samplePdf;
+    if (!pdf?.bytes) return;
+    const url = URL.createObjectURL(new Blob([pdf.bytes], { type: 'application/pdf' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = pdf.name;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  };
+  const handleChooseStickerLayout = (nextCollation) => {
+    setCollation(nextCollation);
+    setSelectedImpositionOptionId(null);
+    setCurrentSheetIndex(0);
+    setZoom(1);
+    setFocusRectMm(null);
+    if (v1StickerPayload?.samplePdf) setStickerAutoFillSheet(false);
+    else if (nextCollation === 'stepAndRepeat') setStickerAutoFillSheet(true);
+    if (nextCollation === 'stepAndRepeat') setV1RepeatCompleteSets(false);
+    if (waitingForStickerLayout) {
+      setInspectorTab('basic');
+      setShowSettingsPanel(true);
+      setAwaitingStickerLayout(false);
+    }
+  };
   const v1SelectedPages = useMemo(() => {
     if (!v1StickerPayload) return [];
     if (Array.isArray(v1StickerPayload.pages) && v1StickerPayload.pages.length > 0) {
@@ -1649,7 +1672,7 @@ export default function PdfEditor() {
   }, [stickerLayout, v1RepeatCompleteSetsActive]);
 
   useEffect(() => {
-    if (!isV1StickerActive) {
+    if (!isV1StickerActive || waitingForStickerLayout) {
       v1ComputeReqIdRef.current += 1;
       v1ComputeAbortRef.current?.abort();
       v1ComputeAbortRef.current = null;
@@ -1723,11 +1746,7 @@ export default function PdfEditor() {
         if (isCurrentRun()) {
           setV1PlanState(res);
           setV1PlanLoading(false);
-          if (!res.supported && res.unsupportedReasons?.length) {
-            setError(res.unsupportedReasons[0]);
-          } else {
-            setError(null);
-          }
+          setError(null);
         }
       } catch (err) {
         if (isComputeAbortError(err) || controller.signal.aborted) {
@@ -1745,7 +1764,7 @@ export default function PdfEditor() {
             checkpoint: null,
             previewPlan: null,
           });
-          setError(err?.message || 'Không thể lập kế hoạch bình tem V1/H.2.');
+          setError(null);
         }
       }
     })();
@@ -1755,6 +1774,7 @@ export default function PdfEditor() {
     };
   }, [
     isV1StickerActive,
+    waitingForStickerLayout,
     effectiveV1StickerPayload,
     v1ActivePages,
     config,
@@ -2270,11 +2290,17 @@ export default function PdfEditor() {
     stickerBackOffsetYmm,
   ]);
 
+  const stickerPreflight = useMemo(
+    () => isV1StickerActive ? buildStickerPreflightReport(v1PlanState) : null,
+    [isV1StickerActive, v1PlanState],
+  );
   const isExportSynced =
     !isRecomputingPlan &&
+    !waitingForStickerLayout &&
     !v1PlanLoading &&
     !loading &&
     !exporting &&
+    !stickerPreflight?.blocking &&
     (isV1StickerActive ? Boolean(v1PlanState?.supported && v1PlanState?.checkpoint) : sourceFiles.length > 0 && plan.sheets.length > 0);
 
   const packageManifestPreview = useMemo(() => {
@@ -2318,27 +2344,23 @@ export default function PdfEditor() {
     return { perSheet, reqTotal, sheetsNeeded, produced, spare };
   }, [v1PlanState?.summary, plan?.summary?.itemsPerSheet, plan?.sheets?.length, stickerQtyInput]);
 
-  const handleJumpToIssueOnPreview = useCallback(
-    (issueText = '', kind = 'cut_overlap') => {
-      const sheets = canvasPreviewPlan?.sheets || [];
-      const sh = sheets[Math.min(currentSheetIndex, Math.max(0, sheets.length - 1))] || sheets[0];
-      if (!sh || !Array.isArray(sh.placements) || sh.placements.length === 0) return;
-      const numMatch = String(issueText || '').match(/#(\d+)/);
-      const targetIdx = numMatch ? Math.max(0, Math.min(sh.placements.length - 1, parseInt(numMatch[1], 10) - 1)) : 0;
-      const pl = sh.placements[targetIdx] || sh.placements[0];
-      if (!pl) return;
-      setZoom((z) => Math.max(2.2, z));
-      setFocusRectMm({
-        xMm: pl.x ?? pl.xMm ?? 0,
-        yMm: pl.y ?? pl.yMm ?? 0,
-        wMm: pl.trimW ?? pl.wMm ?? 20,
-        hMm: pl.trimH ?? pl.hMm ?? 20,
-        kind,
-        label: numMatch ? `Vị trí #${numMatch[1]}` : 'Vị trí cần kiểm tra',
-      });
-    },
-    [canvasPreviewPlan, currentSheetIndex]
-  );
+  const handleShowPreflightLocation = useCallback(({ focus, sheetIndex, label }, issue) => {
+    setInspectedPageIndex(null);
+    setCurrentSheetIndex(sheetIndex);
+    setDuplexPreviewMode('front');
+    setShowCutLayer(true);
+    if (issue.code === 'REG_MARK_INTRUSION') setShowMarksLayer(true);
+    if (issue.code.startsWith('BLEED') || issue.code === 'REG_MARK_INTRUSION') {
+      setShowBleedOverlay(true);
+      setOverlayShowBleed(true);
+    }
+    setFocusRectMm({
+      ...focus, sheetIndex, label: label || issue.title,
+      kind: issue.severity === 'info' ? 'waste_bleed_info' : issue.severity === 'warning' ? 'gap_short' : 'cut_overlap',
+    });
+  }, []);
+
+  useEffect(() => { setFocusRectMm(null); }, [canvasPreviewPlan]);
 
   // Auto-collapse Left Pages Sidebar on narrow viewports so center preview stays prioritized
   useEffect(() => {
@@ -2765,6 +2787,7 @@ export default function PdfEditor() {
   };
 
   const handleExportSopPair = async () => {
+    if (stickerPreflight?.blocking) return;
     if (!isV1StickerActive || !v1PlanState?.supported || !v1PlanState?.checkpoint) {
       setError(
         v1PlanState?.unsupportedReasons?.[0] ||
@@ -2922,6 +2945,7 @@ export default function PdfEditor() {
   };
 
   const handleDownload = async (stickerRole = 'print') => {
+    if (mode === 'sticker' && stickerPreflight?.blocking) return;
     if (isV1StickerActive) {
       if (!v1PlanState?.supported || !v1PlanState?.checkpoint) {
         setError(v1PlanState?.unsupportedReasons?.[0] || 'Kế hoạch bình tem V1 chưa hợp lệ — không thể xuất file.');
@@ -3940,13 +3964,10 @@ export default function PdfEditor() {
     setInspectorTab('basic');
   }, [mode]);
 
-  // Snap inspector scroll to top on tab switch & auto-expand sticker advanced controls in Nâng cao tab
+  // Start each inspector tab at its first setting.
   useEffect(() => {
     if (inspectorScrollRef.current) {
       inspectorScrollRef.current.scrollTop = 0;
-    }
-    if (inspectorTab === 'advanced' && mode === 'sticker') {
-      setShowExtendedStickerSettings(true);
     }
   }, [inspectorTab, mode]);
 
@@ -3997,7 +4018,18 @@ export default function PdfEditor() {
           <span className="h-5 w-px bg-[#E2E8F0] hidden md:block shrink-0" />
 
           {/* Active Document Tab Pill */}
-          {sourceFiles.length > 0 ? (
+          {isV1StickerActive ? (
+            <div data-testid="sticker-source-name" title={v1StickerPayload.sourceFileName}
+              className="hidden min-w-0 max-w-64 items-center gap-1.5 rounded-md bg-slate-100 px-2 py-1 text-xs text-slate-700 md:flex">
+              <span className="truncate font-semibold">{v1StickerPayload.sourceFileName}</span>
+              {v1StickerPayload.samplePdf && (
+                <button type="button" onClick={handleDownloadSamplePdf} title="Tải PDF từng mẫu"
+                  className="shrink-0 font-semibold text-emerald-800 hover:underline">
+                  PDF · {v1StickerPayload.samplePdf.pageCount} trang
+                </button>
+              )}
+            </div>
+          ) : sourceFiles.length > 0 ? (
             <div className="flex items-center bg-[#F3F5F7] rounded-md border border-[#E2E8F0] overflow-hidden min-w-[120px] max-w-[260px] shrink">
               <button
                 onClick={() => {
@@ -4249,6 +4281,10 @@ export default function PdfEditor() {
               v1PipelineCacheRef.current = createStickerPipelineCache();
               setSelectedImpositionOptionId(null);
               setV1StickerPayload(payload);
+              setAwaitingStickerLayout(Boolean(payload.samplePdf));
+              setV1PlanState(null);
+              setZoom(1);
+              setFocusRectMm(null);
               setV1DisabledPageNums({});
               setV1RepeatCompleteSets(false);
               setV1LastExport(null);
@@ -4268,7 +4304,7 @@ export default function PdfEditor() {
               setV1PageRunCounts(initRuns);
               setShowStickerQtyTable(pagesList.length > 1);
               setStickerQtyInput('');
-              setStickerAutoFillSheet(isSinglePageSingleSkuHandoff || collation === 'stepAndRepeat');
+              setStickerAutoFillSheet(!payload.samplePdf && (isSinglePageSingleSkuHandoff || collation === 'stepAndRepeat'));
               setMarginIncludesMarks(true);
               const is320x330 =
                 Math.abs((payload?.sourceSizeMm?.w || 0) - 320) < 3 &&
@@ -4512,7 +4548,7 @@ export default function PdfEditor() {
             {/* 2. LEFT SIDEBAR: PAGES MANAGER (CSS-hidden on collapse/Focus to preserve scroll) */}
             <aside
               className={`${
-                isFocusMode || !showPagesSidebar
+                waitingForStickerLayout || isFocusMode || !showPagesSidebar
                   ? 'hidden'
                   : 'w-[172px] xl:w-[196px] flex'
               } pk-panel-transition bg-white border-r border-[#E2E8F0] p-2 flex-col gap-2 overflow-hidden h-full shrink-0`}
@@ -4902,7 +4938,7 @@ export default function PdfEditor() {
               {/* WORKSPACE RIBBON TOOLBAR */}
               <div className="min-h-[40px] px-3 py-1 bg-[#F8FAFC] border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2 shrink-0 select-none">
                 {/* Left: Zoom & View Guides Controls */}
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className={waitingForStickerLayout ? 'hidden' : 'flex flex-wrap items-center gap-1.5'}>
                   <div className="flex items-center bg-white border border-[#E2E8F0] rounded-md px-1 py-0.5 text-xs font-mono text-[#64748B]">
                     <button
                       onClick={() =>
@@ -5173,10 +5209,14 @@ export default function PdfEditor() {
                     <span className="px-2 py-0.5 rounded bg-white border border-[#E2E8F0] text-[#475569] font-sans font-medium whitespace-nowrap">
                       Chế độ Xem tài liệu gốc
                     </span>
+                  ) : waitingForStickerLayout ? (
+                    <span className="rounded bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-800">
+                      Chờ chọn cách bình
+                    </span>
                   ) : (
                     <>
                       <span className="px-2 py-0.5 rounded bg-[#DDF5EC] text-[#064E3B] font-bold whitespace-nowrap">
-                        {plan.summary.itemsPerSheet} con/tờ
+                        {isV1StickerActive ? (plan.sheets[currentSheetIndex]?.placements?.length ?? plan.summary.itemsPerSheet) : plan.summary.itemsPerSheet} con/tờ
                         {plan.summary.secondaryCount > 0 && ` (${plan.summary.primaryCount}+${plan.summary.secondaryCount})`}
                       </span>
                       <span className="px-2 py-0.5 rounded bg-white border border-[#E2E8F0] text-[#17212F] font-semibold whitespace-nowrap">
@@ -5218,6 +5258,7 @@ export default function PdfEditor() {
                 const humanizedTopErr = humanizePrintKitMessage(error, {
                   gutterMm: Math.min(gutterX, gutterY),
                   bleedMm,
+                  jobs: v1PlanState?.jobs,
                 });
                 return (
                   <div className="px-3 py-2 bg-rose-50 border-b border-rose-200 text-rose-900 text-xs shrink-0 flex flex-wrap items-center justify-between gap-2">
@@ -5320,7 +5361,15 @@ export default function PdfEditor() {
                     </div>
                   )
                 )}
-                <PdfCanvasPreview
+                {waitingForStickerLayout ? (
+                  <StickerSampleIntake
+                    pages={v1SelectedPages}
+                    artworkBytes={v1StickerPayload.cleanArtworkBytes}
+                    pdf={v1StickerPayload.samplePdf}
+                    onDownload={handleDownloadSamplePdf}
+                    onChoose={handleChooseStickerLayout}
+                  />
+                ) : <PdfCanvasPreview
                   sourceFiles={sourceFiles}
                   plan={canvasPreviewPlan}
                   margins={
@@ -5337,7 +5386,7 @@ export default function PdfEditor() {
                   showRulers={showRulers}
                   previewMirrorBleed={mode === 'grid' && previewMirrorBleed && pdfBleedAssessment.hasConfirmedTrim}
                   mirrorBleedMm={mirrorBleedMm}
-                  focusRectMm={focusRectMm}
+                  focusRectMm={focusRectMm?.sheetIndex === currentSheetIndex ? focusRectMm : null}
                   duplexPreviewMode={mode === 'sticker' && stickerDuplexMirror ? duplexPreviewMode : 'front'}
                   duplexBackDescriptor={mode === 'sticker' && stickerDuplexMirror ? duplexBackDescriptor : null}
                   duplexBackArtwork={mode === 'sticker' && stickerDuplexMirror ? stickerBackSource?.previewCanvas || null : null}
@@ -5395,7 +5444,7 @@ export default function PdfEditor() {
                   }
                   parametricMarkLayout={mode === 'sticker' ? parametricMarkLayout : null}
                   showSafeZoneOverlay={mode === 'sticker' && showSafeZoneOverlay}
-                />
+                />}
                 <OptimizationProgressCard
                   visible={exporting || rasterExporting}
                   floating={true}
@@ -5440,7 +5489,7 @@ export default function PdfEditor() {
             </main>
 
             {/* 4A. ACTIVE TOOL SETTINGS DRAWER (Penpot-refined, CSS-hidden on collapse/Focus to preserve scroll & state) */}
-            {activeStudio !== 'viewer' && (
+            {activeStudio !== 'viewer' && !waitingForStickerLayout && (
               <aside
                 className={`${
                   !showSettingsPanel || isFocusMode
@@ -7290,10 +7339,11 @@ export default function PdfEditor() {
                   </select>
                 </div>
 
-                {/* TÁC VỤ */}
+                {/* Cách bình */}
                 <div className="grid grid-cols-[88px_1fr] items-center gap-2">
-                  <label className="text-[11px] font-bold text-slate-600">TÁC VỤ</label>
+                  <label htmlFor="sticker-collation" className="text-[11px] font-bold text-slate-600">CÁCH BÌNH</label>
                   <select
+                    id="sticker-collation"
                     value={
                       collation === 'mixed'
                         ? 'mixed'
@@ -7301,22 +7351,14 @@ export default function PdfEditor() {
                         ? 'stepAndRepeat'
                         : 'sequential'
                     }
-                    onChange={(e) => {
-                      const nextCol = e.target.value;
-                      setCollation(nextCol);
-                      setSelectedImpositionOptionId(null);
-                      if (nextCol === 'stepAndRepeat') {
-                        setStickerAutoFillSheet(true);
-                        setV1RepeatCompleteSets(false);
-                      }
-                    }}
+                    onChange={(e) => handleChooseStickerLayout(e.target.value)}
                     className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-800"
                   >
                     {isV1StickerActive && (
                       <option value="mixed">Hỗn hợp S&amp;R + N-Up (Thông minh)</option>
                     )}
-                    <option value="sequential">Dàn nhiều mẫu (N-Up Multi-SKU)</option>
-                    <option value="stepAndRepeat">Bình trang (S&amp;R — 1 mẫu/tờ)</option>
+                    <option value="sequential">Ghép nhiều mẫu chung tờ</option>
+                    <option value="stepAndRepeat">Mỗi tờ một mẫu</option>
                   </select>
                 </div>
 
@@ -7464,8 +7506,8 @@ export default function PdfEditor() {
 
                     {collation === 'stepAndRepeat' && v1SelectedPages.length > 1 ? (
                       <div className="rounded-lg border border-emerald-200 bg-emerald-50/80 px-2.5 py-2 text-[10.5px] text-emerald-900 leading-snug">
-                        <strong>Đang nhân đầy từng mẫu trên từng tờ riêng (S&amp;R):</strong>{' '}
-                        Tờ 1 = đầy Tem #1, Tờ 2 = đầy Tem #2… (mỗi tờ chỉ 1 mẫu). Muốn gộp nhiều mẫu lên cùng 1 tờ, đổi <strong>TÁC VỤ</strong> sang <em>Dàn nhiều mẫu (N-Up)</em>.
+                        <strong>Mỗi tờ một mẫu.</strong>{' '}
+                        {stickerAutoFillSheet ? 'Mỗi mẫu được nhân đầy tờ theo khổ giấy.' : 'Số tem trên tờ tính theo số lượng đã nhập cho từng mẫu.'}
                       </div>
                     ) : (
                       v1CanRepeatCompleteSets && (
@@ -7473,7 +7515,12 @@ export default function PdfEditor() {
                           <input
                             type="checkbox"
                             checked={v1RepeatCompleteSets}
-                            onChange={(e) => setV1RepeatCompleteSets(e.target.checked)}
+                            onChange={(e) => {
+                              setV1RepeatCompleteSets(e.target.checked);
+                              setCurrentSheetIndex(0);
+                              setZoom(1);
+                              setFocusRectMm(null);
+                            }}
                             className="mt-0.5 accent-[#087F5B]"
                           />
                           <span>
@@ -7505,6 +7552,9 @@ export default function PdfEditor() {
                                       const cand = v1PlanState.completeSetFill.candidates[mKey];
                                       if (!cand) return null;
                                       const isWin = v1PlanState.completeSetFill.method === mKey;
+                                      const reason = !cand.passed && cand.reason
+                                        ? humanizePrintKitMessage(cand.reason, { jobs: v1PlanState.jobs }).detail
+                                        : '';
                                       return (
                                         <div key={mKey} className="flex items-start justify-between gap-1.5">
                                           <span className={isWin ? 'font-bold text-[#064E3B]' : 'text-slate-600'}>
@@ -7514,9 +7564,9 @@ export default function PdfEditor() {
                                               ? `${cand.setsPerSheet} bộ (${cand.stickersPerSheet} tem)`
                                               : `Chưa đạt`}
                                           </span>
-                                          {!cand.passed && cand.reason && (
-                                            <span className="text-[9.5px] text-amber-800 truncate max-w-[155px]" title={cand.reason}>
-                                              {cand.reason}
+                                          {reason && (
+                                            <span className="text-[9.5px] text-amber-800 truncate max-w-[155px]" title={reason}>
+                                              {reason}
                                             </span>
                                           )}
                                         </div>
@@ -7708,7 +7758,14 @@ export default function PdfEditor() {
                         (Number(v1StickerPayload?.bleedOffsetMm) || 0) * 2 && (
                         <div className="col-span-2 text-[9.5px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1 leading-snug">
                           Đang giữ khe an toàn tối thiểu{' '}
-                          <strong>{((Number(v1StickerPayload?.bleedOffsetMm) || 0) * 2).toFixed(1)} mm</strong> (2×bleed) để không chạm nền. Tăng vượt mức này hoặc bật <em>Cho phép chồng tràn nền vùng rác</em> ở Bước 3 để co hẹp hơn.
+                          <strong>{((Number(v1StickerPayload?.bleedOffsetMm) || 0) * 2).toFixed(1)} mm</strong> (2×bleed).
+                          {!v1RepeatCompleteSetsActive && (
+                            <button type="button"
+                              onClick={() => { setInspectorTab('advanced'); setOpenStickerSubSection('pont'); }}
+                              className="ml-1 font-semibold underline">
+                              Cài đặt khe bleed
+                            </button>
+                          )}
                         </div>
                       )}
                   </div>
@@ -8258,6 +8315,32 @@ export default function PdfEditor() {
                               Tránh vùng góc boong (nhét thêm tem dải giữa)
                             </label>
                           )}
+                          {isV1StickerActive && (
+                            <label className="flex items-start gap-2 border-t border-slate-100 pt-1.5 text-[11px] text-slate-700">
+                              <input
+                                type="checkbox"
+                                className="mt-0.5 accent-[#087F5B]"
+                                checked={!v1RepeatCompleteSetsActive && v1BleedPolicy === 'allow_overlap'}
+                                disabled={v1RepeatCompleteSetsActive}
+                                onChange={(event) => {
+                                  const allow = event.target.checked;
+                                  setV1BleedPolicy(allow ? 'allow_overlap' : 'strict');
+                                  setV1BleedOverlapConfirmed(allow);
+                                  setV1BleedOverlapJustification(allow ? 'Người dùng cho phép bleed chạm ở giấy bỏ' : '');
+                                }}
+                              />
+                              <span>
+                                Cho phép bleed chạm ở vùng giấy bỏ
+                                {v1RepeatCompleteSetsActive && (
+                                  <span className="block text-[10px] text-slate-500">Nhân bộ đang giữ khe bleed riêng.</span>
+                                )}
+                                {!v1RepeatCompleteSetsActive && !v1PlanLoading &&
+                                  v1BleedPolicy === 'strict' && v1PlanState?.uiParams?.bleedPolicy === 'allow_overlap' && (
+                                    <span className="block text-[10px] text-slate-500">Kiểu xếp hiện tại đã cho phép bleed giao nhẹ ở giấy bỏ.</span>
+                                  )}
+                              </span>
+                            </label>
+                          )}
                         </div>
                       )}
                     </div>
@@ -8295,15 +8378,6 @@ export default function PdfEditor() {
                               Thanh canh giấy (Paper Guides) ở 4 mép tờ
                             </label>
                           )}
-                          <label className="flex items-center gap-2 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              className="accent-[#087F5B]"
-                              checked={showSafeArea}
-                              onChange={(e) => setShowSafeArea(e.target.checked)}
-                            />
-                            Hiển thị vùng an toàn ({safeInsetMm} mm)
-                          </label>
                         </div>
                       )}
                     </div>
@@ -9606,7 +9680,7 @@ export default function PdfEditor() {
             </div>
 
                 {/* Job Checks Section (compact inside Settings Panel) */}
-                {plan.jobChecks && plan.jobChecks.length > 0 && (
+                {!isV1StickerActive && plan.jobChecks && plan.jobChecks.length > 0 && (
                   <div className="pt-2 border-t border-slate-100 flex flex-col gap-1.5">
                     <div className="flex items-center justify-between">
                       <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
@@ -9651,261 +9725,10 @@ export default function PdfEditor() {
 
                 {/* Export Buttons */}
                 <div className="flex flex-col gap-2 pt-2 border-t border-slate-100">
-                  {isV1StickerActive && (() => {
-                    const rawErrors = !v1PlanState?.supported && Array.isArray(v1PlanState?.unsupportedReasons)
-                      ? v1PlanState.unsupportedReasons
-                      : [];
-                    const rawWarnings = Array.isArray(v1PlanState?.warnings) ? v1PlanState.warnings : [];
-                    const humanizedErrors = rawErrors.map((msg) =>
-                      humanizePrintKitMessage(msg, {
-                        gutterMm: Math.min(gutterX, gutterY),
-                        bleedMm,
-                      })
-                    );
-                    const humanizedWarnings = rawWarnings.map((msg) =>
-                      humanizePrintKitMessage(msg, {
-                        gutterMm: Math.min(gutterX, gutterY),
-                        bleedMm,
-                      })
-                    );
-                    const v1StatusKey = !v1PlanState?.supported
-                      ? 'BLOCK'
-                      : humanizedWarnings.some((item) => item.severity !== 'info') ? 'WARNING' : 'PASS';
-                    const v1StatusBadge = formatFriendlyStatusBadge(v1StatusKey, {
-                      stickersPerSheet: v1PlanState?.summary?.stickersPerSheet,
-                      physicalSheets: v1PlanState?.summary?.physicalSheets,
-                    });
-                    const cardToneClass =
-                      v1StatusBadge.tone === 'error'
-                        ? 'border-rose-200 bg-rose-50/75'
-                        : v1StatusBadge.tone === 'warning'
-                        ? 'border-amber-200 bg-amber-50/75'
-                        : 'border-emerald-200 bg-emerald-50/70';
-                    const headerToneClass =
-                      v1StatusBadge.tone === 'error'
-                        ? 'text-rose-900'
-                        : v1StatusBadge.tone === 'warning'
-                        ? 'text-amber-900'
-                        : 'text-emerald-900';
-                    return (
-                      <div
-                        data-testid="v1-sticker-status-card"
-                        className={`rounded-xl border px-2.5 py-2 text-[11px] flex flex-col gap-1.5 ${cardToneClass}`}
-                      >
-                        <div className={`flex flex-col gap-0.5 ${headerToneClass}`}>
-                          <div className="flex items-center justify-between gap-2 font-bold">
-                            <span>
-                              {v1StatusBadge.tone === 'success' ? '✓ ' : v1StatusBadge.tone === 'warning' ? '⚠ ' : '⛔ '}
-                              {v1StatusBadge.label}
-                            </span>
-                          </div>
-                          {v1StatusBadge.sublabel && (
-                            <span className="text-[10px] opacity-85 font-medium">{v1StatusBadge.sublabel}</span>
-                          )}
-                        </div>
-
-                        {v1PlanState?.supported && v1PlanState?.summary && (
-                          <div className="text-[10px] text-emerald-800 flex flex-col gap-1">
-                            <div>
-                              <strong>{v1PlanState.summary.stickersPerSheet}</strong> tem/tờ · Cần in{' '}
-                              <strong>{v1PlanState.summary.physicalSheets}</strong> tờ ({v1PlanState.summary.totalSheets}{' '}
-                              khuôn) · Xoay <strong>{v1PlanState.summary.rotationDeg}°</strong>
-                            </div>
-                            {(v1PlanState.yieldSummary?.readout || v1PlanState.summary?.yieldReadout) && (
-                              <div className="font-bold text-[#064E3B] bg-white/90 rounded-lg border border-emerald-200 px-2 py-1 text-[10px]">
-                                {v1PlanState.yieldSummary?.readout || v1PlanState.summary?.yieldReadout}
-                              </div>
-                            )}
-                            {v1PlanState.wasteMetrics && (
-                              <div className="grid grid-cols-2 gap-1 bg-white/80 rounded-lg border border-emerald-200/80 px-2 py-1 font-mono text-[9.5px]">
-                                <span>
-                                  Hiệu suất: <strong className="text-[#087F5B]">{v1PlanState.wasteMetrics.utilizationPct}%</strong>
-                                </span>
-                                <span>
-                                  Giấy dư:{' '}
-                                  <strong className="text-amber-700">
-                                    {v1PlanState.wasteMetrics.wastePct}% ({v1PlanState.wasteMetrics.wasteAreaCm2} cm²)
-                                  </strong>
-                                </span>
-                              </div>
-                            )}
-                            {Array.isArray(v1PlanState.clusters) && v1PlanState.clusters.length > 1 && (
-                              <div className="text-[9.5px] text-indigo-800 font-semibold">
-                                Chia cụm ({v1PlanState.clusters.length}):{' '}
-                                {v1PlanState.clusters.map((c) => `${c.clusterLabel} (${c.physicalSheets} tờ)`).join(' · ')}
-                              </div>
-                            )}
-                          </div>
-                        )}
-
-                        {humanizedErrors.map((item, idx) => (
-                          <div
-                            key={`v1-err-${idx}`}
-                            data-testid="v1-humanized-error-card"
-                            className="rounded-lg border border-rose-300 bg-white/95 p-2 text-[10.5px] text-rose-950 flex flex-col gap-1.5"
-                          >
-                            <div className="flex items-start justify-between gap-1.5">
-                              <div className="font-bold text-rose-800">{item.title}</div>
-                              <button
-                                type="button"
-                                onClick={() => handleJumpToIssueOnPreview(rawErrors[idx] || item.title, 'cut_overlap')}
-                                className="px-1.5 py-0.5 rounded bg-rose-100 hover:bg-rose-200 text-rose-800 text-[9.5px] font-bold shrink-0 cursor-pointer"
-                                title="Phóng to vào vị trí tem lỗi trên bản xem trước"
-                              >
-                                Soi vị trí
-                              </button>
-                            </div>
-                            {item.detail && <div className="text-[10px] text-slate-700 leading-snug">{item.detail}</div>}
-                            {Array.isArray(item.actions) && item.actions.length > 0 && (
-                              <div className="flex flex-col gap-1 pt-0.5">
-                                {item.actions.map((act) => (
-                                  <button
-                                    key={act.id}
-                                    type="button"
-                                    onClick={() => handlePrintKitAutoFix(act)}
-                                    className="w-full px-2 py-1.5 rounded-md bg-[#087F5B] hover:bg-[#064E3B] text-white text-[10.5px] font-bold text-center cursor-pointer shadow-2xs transition-colors"
-                                  >
-                                    {act.label}
-                                  </button>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        ))}
-
-                        {humanizedWarnings.map((item, idx) => (
-                          <div
-                            key={`v1-warn-${idx}`}
-                            data-testid={item.severity === 'info' ? 'v1-humanized-info-card' : 'v1-humanized-warning-card'}
-                            className={`rounded-lg border p-2 text-[10.5px] flex flex-col gap-1.5 ${
-                              item.severity === 'info'
-                                ? 'border-sky-200 bg-sky-50/75 text-sky-900'
-                                : 'border-amber-300 bg-white/95 text-amber-950'
-                            }`}
-                          >
-                            <div className="flex items-start justify-between gap-1.5">
-                              <div className={`font-bold ${item.severity === 'info' ? 'text-sky-900' : 'text-amber-800'}`}>
-                                {item.severity === 'info' ? 'ℹ ' : ''}{item.title}
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleJumpToIssueOnPreview(
-                                    rawWarnings[idx] || item.title,
-                                    item.severity === 'info' ? 'waste_bleed_info' : 'short_gap'
-                                  )
-                                }
-                                className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold shrink-0 cursor-pointer ${
-                                  item.severity === 'info'
-                                    ? 'bg-sky-100 hover:bg-sky-200 text-sky-900'
-                                    : 'bg-amber-100 hover:bg-amber-200 text-amber-900'
-                                }`}
-                                title="Phóng to vào vị trí trên bản xem trước"
-                              >
-                                Soi vị trí
-                              </button>
-                            </div>
-                            {item.detail && <div className="text-[10px] text-slate-700 leading-snug">{item.detail}</div>}
-                            {Array.isArray(item.actions) && item.actions.length > 0 && (
-                              <div className="flex flex-col gap-1 pt-0.5">
-                                {item.actions.map((act) => (
-                                  <button
-                                    key={act.id}
-                                    type="button"
-                                    onClick={() => handlePrintKitAutoFix(act)}
-                                    className="w-full px-2 py-1.5 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-[10.5px] font-bold text-center cursor-pointer shadow-2xs transition-colors"
-                                  >
-                                    {act.label}
-                                  </button>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        ))}
-
-                        <label className="flex items-center gap-1.5 text-[10px] text-slate-700 font-semibold cursor-pointer pt-0.5">
-                          <input
-                            type="checkbox"
-                            checked={!v1RepeatCompleteSetsActive && v1BleedPolicy === 'allow_overlap'}
-                            disabled={v1RepeatCompleteSetsActive}
-                            onChange={(e) => {
-                              const allow = e.target.checked;
-                              setV1BleedPolicy(allow ? 'allow_overlap' : 'strict');
-                              setV1BleedOverlapConfirmed(allow);
-                              setV1BleedOverlapJustification(
-                                allow ? 'Người dùng xác nhận tem cùng màu nền ở vùng rác' : ''
-                              );
-                            }}
-                          />
-                          Cho phép chồng tràn nền vùng rác (cùng màu nền)
-                        </label>
-
-                        <details className="rounded-lg border border-slate-200/80 bg-white/75 px-2 py-1 text-[9.5px] text-slate-600">
-                          <summary className="cursor-pointer font-semibold text-slate-700 select-none">
-                            Chi tiết kỹ thuật
-                          </summary>
-                          <div className="mt-1.5 flex flex-col gap-1 font-mono text-[9px] text-slate-600 break-words">
-                            <div className="flex items-center justify-between">
-                              <span>PrintKit V1 / H.2</span>
-                              <span>{v1StickerPayload?.contourProvenance?.badge || 'V1'}</span>
-                            </div>
-                            {v1PlanState?.cacheStats && (
-                              <div>
-                                {v1PlanState.summary?.geometryStatus} · BLEED: {v1PlanState.cacheStats.bleedEngineCalls} lần · Cache hit:{' '}
-                                {v1PlanState.cacheStats.geoCacheHits} · Layout: {v1PlanState.cacheStats.lastLayoutMs}ms
-                              </div>
-                            )}
-                            {v1LastExport?.postExportVerification && (
-                              <div>
-                                Hậu kiểm CUT.pdf: {v1LastExport.postExportVerification.status} · Hausdorff{' '}
-                                {v1LastExport.postExportVerification.metrics?.maxHausdorffMm?.toFixed?.(4) ?? '0'}mm · Khấc mới:{' '}
-                                {v1LastExport.postExportVerification.metrics?.newKinksCount ?? 0}
-                              </div>
-                            )}
-                            {rawErrors.map((rawMsg, i) => (
-                              <div key={`raw-err-${i}`} className="text-rose-700">
-                                [RAW] {rawMsg}
-                              </div>
-                            ))}
-                            {rawWarnings.map((rawMsg, i) => (
-                              <div key={`raw-warn-${i}`} className={humanizedWarnings[i]?.severity === 'info' ? 'text-slate-600' : 'text-amber-700'}>
-                                [{humanizedWarnings[i]?.severity === 'info' ? 'INFO' : 'WARN'}] {rawMsg}
-                              </div>
-                            ))}
-                          </div>
-                        </details>
-                      </div>
-                    );
-                  })()}
                   {inspectorTab === 'advanced' && (
                     <>
                   {mode === 'sticker' ? (
                     <>
-                      {/* Wave 1 Card 13: Bình 2 mặt (Bế rớt lật gương mặt sau) */}
-                      <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2 flex flex-col gap-1.5">
-                        <label className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[#17212F] cursor-pointer">
-                          <span>Bình 2 mặt (Bế rớt lật gương)</span>
-                          <input
-                            type="checkbox"
-                            className="accent-[#087F5B]"
-                            checked={stickerDuplexMirror}
-                            onChange={(e) => setStickerDuplexMirror(e.target.checked)}
-                          />
-                        </label>
-                        {stickerDuplexMirror && (
-                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#E2E8F0]">
-                            <span className="text-[10px] text-[#64748B]">Trục lật mặt sau:</span>
-                            <select
-                              value={stickerMirrorAxis}
-                              onChange={(e) => setStickerMirrorAxis(e.target.value)}
-                              className="bg-white border border-[#CBD5E1] rounded px-1.5 py-0.5 text-[10.5px] font-semibold text-[#17212F]"
-                            >
-                              <option value={DUPLEX_MIRROR_AXES.HORIZONTAL}>Lật ngang (Trái ↔ Phải)</option>
-                              <option value={DUPLEX_MIRROR_AXES.VERTICAL}>Lật dọc (Đầu ↔ Chân)</option>
-                            </select>
-                          </div>
-                        )}
-                      </div>
                       {isV1StickerActive && (
                         <>
                           {Array.isArray(v1LastExport?.aiDownloadLinks) && v1LastExport.aiDownloadLinks.length > 0 && (
@@ -10159,6 +9982,15 @@ export default function PdfEditor() {
 
                 {/* STICKY BOTTOM EXPORT BAR (always visible without scrolling; dropdown opens upward) */}
                 <div className="shrink-0 bg-white border-t border-[#E2E8F0] px-3.5 py-2.5 flex flex-col gap-2 shadow-[0_-4px_12px_rgba(15,23,42,0.06)]">
+                  {mode === 'sticker' && isV1StickerActive && (
+                    <StickerPreflightPanel
+                      report={stickerPreflight}
+                      pending={isRecomputingPlan || v1PlanLoading}
+                      sheetIndex={currentSheetIndex}
+                      onShowLocation={handleShowPreflightLocation}
+                      onFix={handlePrintKitAutoFix}
+                    />
+                  )}
                   {mode === 'sticker' && (
                     <button
                       type="button"
@@ -10195,21 +10027,13 @@ export default function PdfEditor() {
                             {
                               id: 'sop_pair_export',
                               label: 'Xuất cả cặp (File In .PDF + File Bế .AI)',
-                              disabled:
-                                loading ||
-                                !isV1StickerActive ||
-                                !v1PlanState?.supported ||
-                                !v1PlanState?.checkpoint,
+                              disabled: !isExportSynced || !isV1StickerActive,
                               onClick: handleExportSopPair,
                             },
                             {
                               id: 'ai_cut_only',
                               label: 'Xuất File Cắt sạch (.ai — chỉ Boong + Khuôn bế)',
-                              disabled:
-                                loading ||
-                                (isV1StickerActive
-                                  ? !v1PlanState?.supported || !v1PlanState?.checkpoint
-                                  : sourceFiles.length === 0),
+                              disabled: !isExportSynced,
                               onClick: () => handleDownload('ai_cut_only'),
                             },
                           ]

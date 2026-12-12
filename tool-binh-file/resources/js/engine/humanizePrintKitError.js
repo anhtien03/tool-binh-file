@@ -4,11 +4,16 @@
  * while preserving the raw technical message for collapsible diagnostics.
  */
 
-function stripInternalPrintKitTokens(text) {
+function stripInternalPrintKitTokens(text, jobs) {
   if (!text) return '';
   return String(text)
     .replace(/\bTPL-[A-Z0-9_-]+::[A-Z0-9_-]+#(\d+)\b/g, 'Tem #$1')
-    .replace(/\bJOB-[A-Z0-9_-]+#(\d+)\b/g, 'Tem #$1')
+    .replace(/\b(?:Job\s+)?(?:P\d+-)?JOB-[A-Z0-9_-]+#(\d+)\b/gi, 'Tem #$1')
+    .replace(/\b(?:Job\s+)?((?:P\d+-)?JOB-[A-Z0-9_-]+)\b/gi, (_, jobId) => {
+      const index = jobs?.findIndex((job) => job.jobId === jobId) ?? -1;
+      const sampleNumber = index >= 0 ? index + 1 : Number(jobId.match(/^JOB-(\d+)$/i)?.[1]);
+      return sampleNumber > 0 ? `Tem #${sampleNumber}` : 'Một mẫu tem';
+    })
     .replace(/\bTPL-[A-Z0-9_-]+::[A-Z0-9_-]+\b/g, 'Bài in')
     .replace(/\bTPL-[A-Z0-9_-]+\b/g, 'Bài in')
     .replace(/\s{2,}/g, ' ')
@@ -19,7 +24,7 @@ function stripInternalPrintKitTokens(text) {
  * Convert a raw PrintKit technical message into an operator-friendly structure.
  *
  * @param {string|Error|unknown} rawMessage
- * @param {{ gutterMm?: number, bleedMm?: number }} [context]
+ * @param {{ gutterMm?: number, bleedMm?: number, jobs?: Array<{ jobId: string }> }} [context]
  * @returns {{
  *   title: string,
  *   detail: string,
@@ -150,7 +155,7 @@ export function humanizePrintKitMessage(rawMessage, context = {}) {
   }
 
   // 5. Fallback: strip internal template/job IDs while keeping raw intact
-  const cleaned = stripInternalPrintKitTokens(raw);
+  const cleaned = stripInternalPrintKitTokens(raw, context.jobs);
   const isErrorLike = /\b(error|block|blocked|failed|fatal|invalid)\b|lỗi|không thể/i.test(raw);
 
   return {

@@ -287,7 +287,14 @@ test('H2-07: CUT collision / cutGapMm violation blocks with CUT_COLLISION', asyn
         bleedOverlapConfirmed: true,
         bleedOverlapJustification: 'uniform cream background',
       }),
-    { code: 'CUT_GAP_VIOLATION' }
+    (error) => {
+      assert.equal(error.code, 'CUT_GAP_VIOLATION');
+      const rejected = error.details?.rejectedBatch;
+      assert.equal(rejected?.validation.valid, false);
+      assert.equal(rejected.impositionPlan.sheets[0].placements.length, 4);
+      assert.ok(rejected.validation.templates[0].errors.some((issue) => issue.pair?.length === 2));
+      return true;
+    }
   );
 });
 

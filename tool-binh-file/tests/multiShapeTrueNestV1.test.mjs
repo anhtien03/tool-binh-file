@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PDFDocument } from 'pdf-lib';
 import { packMultiShapeTrueNest } from '../resources/js/engine/multiShapeTrueNestPacker.js';
+import { buildStickerSheetPreflight } from '../resources/js/engine/stickerSheetPreflight.js';
 import {
   buildV1StickerTabPlan,
   exportV1StickerBatchBundle,
@@ -253,6 +254,13 @@ test('Repeat complete sets fills one sheet using equal quantities and strict ble
   const quantities = Object.values(Object.groupBy(sheet.placements, (p) => p.jobId)).map((group) => group.length);
   assert.deepEqual(quantities, Array(2).fill(plan.completeSetFill.setsPerSheet));
   assert.equal(plan.summary.spareQuantity, 0);
+  const [preflight] = buildStickerSheetPreflight(plan);
+  assert.equal(preflight.count, sheet.placements.length);
+  assert.ok(preflight.cutGap.mm >= 4.15);
+  assert.ok(preflight.bleedGap.mm > 0);
+  assert.equal(preflight.overlapCount, 0);
+  assert.match(preflight.cutGap.label, /^Tem #\d+ và #\d+$/);
+  assert.ok(preflight.cutGap.focus.wMm > 0 && preflight.cutGap.focus.hMm > 0);
 });
 
 test('MSN-02 & MSN-04: Balanced Fill allocation & Web Worker PACK_MULTISHAPE_TRUENEST progress telemetry', async () => {

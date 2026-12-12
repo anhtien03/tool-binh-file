@@ -1577,7 +1577,7 @@ export async function buildV1StickerTabPlan({
   const safeW = Math.max(0, sheetWidthMm - marginsMm.left - marginsMm.right);
   const safeH = Math.max(0, sheetHeightMm - marginsMm.top - marginsMm.bottom);
 
-  const completeSetCandidate = completeSetGrid || completeSetNesting;
+  const completeSetCandidate = completeSetGrid || completeSetStrip || completeSetNesting;
   const sourceBatchKey = computeSourceBatchKey(payloadPages, baseName) + (completeSetCandidate ? '::completeSets' : '');
   const layoutKey = [
     sourceBatchKey,
@@ -2890,11 +2890,26 @@ export async function buildV1StickerTabPlan({
         throw createComputeAbortError();
       }
 
-      const checkpoint = await createCheckpointKBatch({
-        jobs: allJobs,
-        ...uiParams,
-        allowWarnings: true,
-      });
+      let checkpoint;
+      try {
+        checkpoint = await createCheckpointKBatch({ jobs: allJobs, ...uiParams, allowWarnings: true });
+      } catch (error) {
+        const rejectedBatch = error?.details?.rejectedBatch;
+        if (!rejectedBatch) throw error;
+        return {
+          supported: false,
+          unsupportedReasons: [error.message],
+          warnings: [],
+          checkpoint: null,
+          rejectedBatch,
+          jobs: allJobs,
+          uiParams,
+          previewPlan: buildPreviewPlanFromH2Batch(rejectedBatch, allJobs, {
+            pontType, machineProfileId, assetIdToPageIdx, baseName, marginsMm, stickerLayout, cutGapMm,
+            showSlugLine: false,
+          }),
+        };
+      }
 
       // Compute exact Phase 4 waste & utilization metrics on the active authoritative BatchPlan
       const activeBlueprintsForMetrics = checkpoint.batchPlan.impositionPlan.sheets.map((sh) => {
@@ -3833,6 +3848,9 @@ export async function buildV1StickerTabPlan({
             exportedPrintPdfBytes: printPdfBytes,
             exportedCutPageFiles: cutPageFiles,
           });
+          if (previewParity.status === 'MISMATCH') {
+            throw new Error(previewParity.summaryMessage || 'File xuất lệch bài bình đã duyệt.');
+          }
 
           return {
             printPdfBytes,

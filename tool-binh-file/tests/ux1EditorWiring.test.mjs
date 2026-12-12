@@ -72,9 +72,9 @@ test('Live parity with humanizePrintKitError.js and OptimizationProgressCard.jsx
   );
 });
 
-test('PdfEditor.jsx wires 1-Click Auto-Fix actions, friendly status header, and collapsible Chi tiết kỹ thuật', () => {
-  assert.ok(pdfEditorSrc.includes('formatFriendlyStatusBadge('), 'Must call formatFriendlyStatusBadge');
-  assert.ok(pdfEditorSrc.includes('humanizePrintKitMessage('), 'Must call humanizePrintKitMessage');
+test('PdfEditor.jsx wires 1-Click Auto-Fix actions, StickerPreflightPanel, and collapsible Chi tiết kỹ thuật', () => {
+  assert.ok(pdfEditorSrc.includes('StickerPreflightPanel'), 'Must mount StickerPreflightPanel');
+  assert.ok(pdfEditorSrc.includes('buildStickerPreflightReport('), 'Must compute buildStickerPreflightReport');
 
   // 1-Click Auto-Fix handler actions
   assert.ok(pdfEditorSrc.includes("action.id === 'auto_increase_gap'"), 'Must handle auto_increase_gap action');
@@ -95,11 +95,11 @@ test('PdfEditor.jsx wires 1-Click Auto-Fix actions, friendly status header, and 
     'Auto-fix must set Vietnamese v1BleedOverlapJustification'
   );
 
-  // Collapsible technical details wrapping raw telemetry
+  // Collapsible StickerPreflightPanel replaces legacy raw telemetry block
   assert.match(
     pdfEditorSrc,
-    /<details[\s\S]*?<summary[^>]*>[\s\S]*?Chi tiết kỹ thuật[\s\S]*?<\/summary>[\s\S]*?PrintKit V1 \/ H\.2[\s\S]*?Cache hit:[\s\S]*?<\/details>/,
-    'Raw telemetry (PrintKit V1 / H.2, Cache hit) must be inside collapsible <details><summary>Chi tiết kỹ thuật</summary>'
+    /<StickerPreflightPanel[\s\S]*?report=\{stickerPreflight\}[\s\S]*?onShowLocation=\{handleShowPreflightLocation\}[\s\S]*?onFix=\{handlePrintKitAutoFix\}/,
+    'PdfEditor.jsx must mount StickerPreflightPanel with report, onShowLocation, and onFix={handlePrintKitAutoFix}'
   );
 });
 

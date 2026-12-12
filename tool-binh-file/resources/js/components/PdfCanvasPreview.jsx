@@ -513,20 +513,36 @@ export default function PdfCanvasPreview({
   const canvasWidth = Math.round(baseWidth * zoom);
   const canvasHeight = Math.round(baseHeight * zoom);
 
-  // Auto-scroll preview viewport to focusRectMm when user clicks an error/issue item
+  useEffect(() => {
+    if (!focusRectMm || !onZoomChange) return;
+    const pane = isSideBySide ? printPaneRef.current : viewportRef.current;
+    if (!pane) return;
+    const mmToPx = baseWidth / Math.max(1, sheetDim.width);
+    const width = Math.max(10, focusRectMm.wMm || 0) * mmToPx;
+    const height = Math.max(10, focusRectMm.hMm || 0) * mmToPx;
+    const fit = Math.min((pane.clientWidth - 72) / width, (pane.clientHeight - 72) / height);
+    onZoomChange(Math.min(7, Math.max(1.2, fit)));
+  }, [focusRectMm, onZoomChange, isSideBySide, baseWidth, sheetDim.width]);
+
   useEffect(() => {
     if (!focusRectMm || !Number.isFinite(focusRectMm.xMm) || !Number.isFinite(focusRectMm.yMm)) return;
     const targetPane = isSideBySide ? printPaneRef.current : viewportRef.current;
-    if (!targetPane) return;
-    const scale = canvasWidth / Math.max(1, sheetDim.width);
-    const cxPx = (focusRectMm.xMm + (focusRectMm.wMm || 0) / 2) * scale;
-    const cyPx = (focusRectMm.yMm + (focusRectMm.hMm || 0) / 2) * scale;
-    targetPane.scrollTo({
-      left: Math.max(0, cxPx - targetPane.clientWidth / 2 + 24),
-      top: Math.max(0, cyPx - targetPane.clientHeight / 2 + 24),
-      behavior: 'smooth',
+    const canvas = canvasRef.current;
+    if (!targetPane || !canvas) return;
+    const frame = requestAnimationFrame(() => {
+      const content = canvas.getBoundingClientRect();
+      const viewport = targetPane.getBoundingClientRect();
+      const scale = canvasWidth / Math.max(1, sheetDim.width);
+      const cx = (focusRectMm.xMm + (focusRectMm.wMm || 0) / 2) * scale;
+      const cy = (focusRectMm.yMm + (focusRectMm.hMm || 0) / 2) * scale;
+      targetPane.scrollTo({
+        left: Math.max(0, targetPane.scrollLeft + content.left - viewport.left + cx - targetPane.clientWidth / 2),
+        top: Math.max(0, targetPane.scrollTop + content.top - viewport.top + cy - targetPane.clientHeight / 2),
+        behavior: 'smooth',
+      });
     });
-  }, [focusRectMm, canvasWidth, sheetDim.width, isSideBySide]);
+    return () => cancelAnimationFrame(frame);
+  }, [focusRectMm, canvasWidth, canvasHeight, sheetDim.width, isSideBySide]);
 
   // 2. Render active SheetPlan onto Canvas (supports single combined or split Print + Cut)
   useEffect(() => {

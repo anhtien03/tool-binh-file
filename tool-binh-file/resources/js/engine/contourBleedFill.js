@@ -3882,7 +3882,7 @@ function paintStickerBleedZone(
                *  - ZERO pixels from neighboring stickers (strictly clips original artwork to target sticker's CUT minus holes!)
                *  - Exact Per-Pixel Nearest-Edge EDT Bleed painted cleanly inside the target sticker's BLEED zone (and inward into holes!)
                *  - Exact closed Cubic Bézier `CutContour` (CMYK Magenta) for BOTH outer contour AND interior `holesMm`
-               *  - Optional `BleedContour` (CMYK Cyan) + exact TrimBox / BleedBox / CropBox!
+               *  - TrimBox / BleedBox / CropBox without a printed bleed guide
                */
               export async function exportIsolatedSplitStickersPdf(
                 rawCanvas,
@@ -3895,8 +3895,8 @@ function paintStickerBleedZone(
                   mode = 'auto',
                   solidColorHex = '#ffffff',
                   perStickerColors = null,
-                  includeBleedContour = true,
                   bleedOffsetMm = null,
+                  requireAllPages = false,
                 } = {}
               ) {
                 if (!rawCanvas || !Array.isArray(contoursMm) || contoursMm.length === 0) {
@@ -3924,7 +3924,6 @@ function paintStickerBleedZone(
 
                 const doc = await PDFDocument.create();
                 const magentaCut = cmyk(0, 1, 0, 0);
-                const cyanBleed = cmyk(1, 0, 0, 0);
 
                 for (let idx = 0; idx < contoursMm.length; idx++) {
                   const poly = contoursMm[idx];
@@ -4070,9 +4069,6 @@ function paintStickerBleedZone(
 
                   const toLocalPdfPt = (xMm, yMm) => [(xMm - minX) * SPLIT_MM_TO_PT, pageHPt - (yMm - minY) * SPLIT_MM_TO_PT];
 
-                  if (includeBleedContour && bleedPoly) {
-                    drawBezierLoopOnPdfPage(page, bleedPoly, toLocalPdfPt, { color: cyanBleed, thicknessPt: 0.25 });
-                  }
                   drawBezierLoopOnPdfPage(page, poly, toLocalPdfPt, { color: magentaCut, thicknessPt: 0.3 });
                   if (Array.isArray(poly.holesMm) && poly.holesMm.length > 0) {
                     for (const hPoly of poly.holesMm) {
@@ -4081,6 +4077,9 @@ function paintStickerBleedZone(
                   }
                 }
 
+                if (requireAllPages && doc.getPageCount() !== contoursMm.length) {
+                  throw new Error(`PDF mẫu chỉ tạo được ${doc.getPageCount()}/${contoursMm.length} trang. Kiểm tra lại đường bế.`);
+                }
                 return await doc.save();
               }
 

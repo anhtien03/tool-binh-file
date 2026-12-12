@@ -3377,7 +3377,7 @@ export default function BleedAndContourStudio({
               solidColorHex: contourBleedColorHex,
               perStickerColors: resolvedPerStickerColors,
               bleedOffsetMm: showBleedContour ? bleedOffsetMm : 0,
-              includeBleedGuide: showBleedContour && bleedOffsetMm > 0,
+              includeBleedGuide: false,
               includeRegistrationMarks: includeRegMarksOnExport,
               spotColorName: resolvedSpotConfig.spotName,
               spotCmykFallback: resolvedSpotConfig.cmyk,
@@ -3389,7 +3389,7 @@ export default function BleedAndContourStudio({
             sourceType,
             sourceFile,
             activePdfPage,
-            includeBleedContour: showBleedContour && bleedOffsetMm > 0,
+            includeBleedContour: false,
           });
         }
       } else {
@@ -3503,7 +3503,6 @@ export default function BleedAndContourStudio({
           bleedOffsetMm: showBleedContour ? bleedOffsetMm : 0,
           solidColorHex: contourBleedColorHex,
           perStickerColors: resolvedPerStickerColors,
-          includeBleedContour: showBleedContour && bleedOffsetMm > 0,
         });
         outName = `Tach_${contoursMm.length}Tem_${base}.pdf`;
       }
@@ -6014,6 +6013,24 @@ export default function BleedAndContourStudio({
                     const blob = await new Promise((resolve) => paddedHandoff.canvas.toBlob(resolve, 'image/png'));
                     if (!blob) throw new Error('Không thể xuất PNG artwork sạch để chuyển sang Bình Tem V1.');
                     const cleanArtworkBytes = new Uint8Array(await blob.arrayBuffer());
+                    const samplePdf = sourceType === 'image' && typeof onSendV1StickersToImpose === 'function'
+                      ? {
+                          name: `MauTem_${(sourceFile?.name || 'tem').replace(/\.[^.]+$/, '')}.pdf`,
+                          pageCount: contoursMm.length,
+                          bytes: await exportIsolatedSplitStickersPdf(
+                            printArtworkCanvas || renderedCanvas,
+                            sizeMm.w, sizeMm.h, contoursMm, effBleedMm,
+                            {
+                              applyBleedFill,
+                              mode: contourBleedFillMode,
+                              bleedOffsetMm: effBleedMm,
+                              solidColorHex: contourBleedColorHex,
+                              perStickerColors: resolvedPerStickerColors,
+                              requireAllPages: true,
+                            },
+                          ),
+                        }
+                      : null;
                     const splitSkuPages =
                       paddedHandoff.contoursMm.length > 1
                         ? paddedHandoff.contoursMm.map((ct, idx) => ({
@@ -6044,6 +6061,7 @@ export default function BleedAndContourStudio({
                         bleedOffsetMm: effBleedMm,
                         contourProvenance,
                         sourceFileName: sourceFile?.name || 'tem',
+                        samplePdf,
                         preferredLayout: useFreeformNest ? 'nesting' : 'optimal',
                         multiShapeTrueNest: useFreeformNest,
                       });
@@ -6075,19 +6093,16 @@ export default function BleedAndContourStudio({
                         <span className="text-lg shrink-0">✂️</span>
                         <div className="min-w-0">
                           <div className={`text-xs font-bold ${isContourApproved ? 'text-white' : 'text-slate-800'}`}>
-                            Bình tem (Bình bài Bế Tem V1)
+                            Chuyển sang Bình Tem Bế
                           </div>
                           <div className={`text-[11px] truncate ${isContourApproved ? 'text-emerald-100' : 'text-slate-500'}`}>
-                            Mang theo artwork, CUT Bézier gốc, màu bleed &amp; kích thước
+                            {sourceType === 'image' ? 'Tạo PDF từng mẫu rồi chọn cách bình' : 'Mang theo ảnh in, bleed và đường bế vector'}
                           </div>
                         </div>
                       </div>
-                      <span className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold shrink-0 ${isContourApproved ? 'bg-white/20 text-white' : 'bg-emerald-100 text-emerald-800'}`}>
-                        V1
-                      </span>
                     </button>
 
-                    <button
+                    {sourceType === 'pdf' && <button
                       type="button"
                       onClick={() => triggerV1Handoff(true)}
                       disabled={loading || contoursMm.length === 0}
@@ -6104,7 +6119,7 @@ export default function BleedAndContourStudio({
                       <span className="px-1.5 py-0.5 rounded bg-[#087F5B] text-white text-[9px] font-extrabold whitespace-nowrap shrink-0">
                         TRUE-NEST
                       </span>
-                    </button>
+                    </button>}
                   </>
                 );
               })()}

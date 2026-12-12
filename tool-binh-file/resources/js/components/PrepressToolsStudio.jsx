@@ -1308,7 +1308,7 @@ export default function PrepressToolsStudio({
                       <div className="text-[11px] mt-0.5">{preflightReport.missingTrimCount}/{preflightReport.totalPages} trang chưa có Bleed</div>
                     </div>
                     <div className={`p-3 rounded-lg border ${preflightReport.hasRgb ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-[#DDF5EC] border-[#087F5B]/30 text-[#064E3B]'}`}>
-                      <div className="font-bold">{preflightReport.hasRgb ? 'Có hệ màu RGB' : 'Chuẩn CMYK'}</div>
+                      <div className="font-bold">{preflightReport.hasRgb ? 'Có hệ màu RGB' : 'Chưa phát hiện RGB vector'}</div>
                       <div className="text-[11px] mt-0.5">{preflightReport.hasRgb ? 'Nên kiểm tra lại màu in' : 'Không phát hiện RGB vector'}</div>
                     </div>
                     <div className={`p-3 rounded-lg border ${preflightReport.lowEdgeSafeCount > 0 ? 'bg-rose-50 border-rose-200 text-[#DC4545]' : 'bg-[#DDF5EC] border-[#087F5B]/30 text-[#064E3B]'}`}>

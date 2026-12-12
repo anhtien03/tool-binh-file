@@ -377,6 +377,13 @@ test('P3-04: Preview-vs-Export Parity catches STALE_EXPORT_VS_PREVIEW, SHEET_SIZ
     verifyEachCutPage: true,
   });
   assert.equal(bundle.previewParity.status, PARITY_STATUS.VERIFIED);
+  const cutWithNotes = await checkPreviewVsExportParity({
+    v1PlanState: plan1,
+    exportedPrintPdfBytes: bundle.printPdfBytes,
+    exportedCutPageFiles: bundle.cutPageFiles.map((file) => ({ ...file, verification: { passed: true, status: 'WARNING' } })),
+  });
+  assert.equal(cutWithNotes.status, PARITY_STATUS.WARNING);
+  assert.ok(cutWithNotes.sheetChecks.every((sheet) => sheet.cutOk && sheet.printSizeOk));
   assert.equal(bundle.previewParity.inSync, true);
   assert.equal(bundle.previewParity.discrepancies.length, 0);
 
@@ -740,7 +747,7 @@ test('P4-05: UI source wiring audit & 17/17 LOCKED engine files SHA-256 unchange
     'selectedImpositionOptionId',
     'orderIdByPage',
     'smartOptions',
-    'wasteMetrics',
+    'StickerPreflightPanel',
   ]) {
     assert.ok(editorSrc.includes(token), `PdfEditor.jsx missing token: ${token}`);
   }

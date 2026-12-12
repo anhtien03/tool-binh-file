@@ -12,6 +12,7 @@ import {
   exportV1StickerBatchBundle,
 } from '../resources/js/engine/stickerTabV1Adapter.js';
 import { createStickerPipelineCache } from '../resources/js/engine/stickerPipelineCache.js';
+import { buildStickerPreflightReport } from '../resources/js/engine/stickerSheetPreflight.js';
 import { buildRigidMatrixMm, applyRigidMatrixMm } from '../resources/js/engine/batchImpositionAdapter.js';
 import { sampleLocalContourToPolygonMm, polygonMinDistanceMm } from '../resources/js/engine/trueShapeInterlockPacker.js';
 import { computeParametricMarkLayout, SAFE_ZONE_CORNER_STYLES } from '../resources/js/engine/parametricMarkGeometry.js';
@@ -295,6 +296,14 @@ test('ACCEPTANCE-20TEM: 330x390mm, margin 10mm, circle5mm@10mm, bleed 2mm, CUT>=
   assert.ok(csf.stripSets >= 8, `Expected Strip-DP >= 8 sets (>=160 stickers), got ${csf.stripSets}`);
   assert.ok(csf.setsPerSheet >= 8, `Expected winning setsPerSheet >= 8, got ${csf.setsPerSheet}`);
   assert.ok(plan.summary.stickersPerSheet >= 160, `Expected >= 160 stickers, got ${plan.summary.stickersPerSheet}`);
+  const preflight = buildStickerPreflightReport(plan);
+  assert.equal(preflight.blocking, false, JSON.stringify(preflight.issues));
+  assert.equal(preflight.sheets[0].count, plan.summary.stickersPerSheet);
+  assert.ok(preflight.sheets[0].cutGap.mm >= 4.18);
+  assert.ok(preflight.sheets[0].bleedGap.mm >= 0.18);
+  console.log('[PREFLIGHT-20TEM]', preflight.sheets[0].count, 'tem,',
+    preflight.issues.filter((issue) => issue.severity === 'error').length, 'lỗi,',
+    preflight.issues.length, 'cảnh báo/lưu ý');
 
   // Verify EQUAL copy count for all 20 source stickers
   const placements = plan.checkpoint.batchPlan.impositionPlan.sheets[0].placements;
@@ -392,13 +401,14 @@ test('ACCEPTANCE-20TEM: 330x390mm, margin 10mm, circle5mm@10mm, bleed 2mm, CUT>=
   });
   assert.equal(bundle.finalCheck?.productionReady, true, `Export check failed: ${JSON.stringify(bundle.finalCheck?.errors)}`);
 
-  const outPrintPdf = path.join(ARTIFACT_DIR, 'StripDP_20Tem_330x390_PRINT.pdf');
-  const outCutPdf = path.join(ARTIFACT_DIR, 'StripDP_20Tem_330x390_CUT.pdf');
-  const outPreviewPng = path.join(ARTIFACT_DIR, 'StripDP_20Tem_330x390_PREVIEW.png');
-
-  fs.writeFileSync(outPrintPdf, bundle.printPdfBytes);
-  fs.writeFileSync(outCutPdf, bundle.cutPageFiles[0].bytes);
-  fs.writeFileSync(outPreviewPng, renderSheetPreviewPng(plan, 330, 390, { markInsetMm: 10, markSizeMm: 5, scale: 3 }));
+  const previewPng = renderSheetPreviewPng(plan, 330, 390, { markInsetMm: 10, markSizeMm: 5, scale: 3 });
+  assert.ok(previewPng.byteLength > 0);
+  const outputDir = process.env.PRINTKIT_STRIP_ARTIFACT_DIR;
+  if (outputDir) {
+    fs.writeFileSync(path.join(outputDir, 'StripDP_20Tem_330x390_PRINT.pdf'), bundle.printPdfBytes);
+    fs.writeFileSync(path.join(outputDir, 'StripDP_20Tem_330x390_CUT.pdf'), bundle.cutPageFiles[0].bytes);
+    fs.writeFileSync(path.join(outputDir, 'StripDP_20Tem_330x390_PREVIEW.png'), previewPng);
+  }
 
   const loadedPrint = await PDFDocument.load(bundle.printPdfBytes);
   const loadedCut = await PDFDocument.load(bundle.cutPageFiles[0].bytes);

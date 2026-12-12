@@ -542,7 +542,7 @@ export async function checkPreviewVsExportParity({
     });
   }
 
-  const maxHausdorff = Number(lastExport?.postExportVerification?.maxHausdorffMm);
+  const maxHausdorff = Number(lastExport?.postExportVerification?.metrics?.maxHausdorffMm ?? lastExport?.postExportVerification?.maxHausdorffMm);
   if (Number.isFinite(maxHausdorff) && maxHausdorff > geometryToleranceMm) {
     discrepancies.push({
       code: 'GEOMETRY_DEVIATION_EXCEEDED',
@@ -667,7 +667,8 @@ export async function checkPreviewVsExportParity({
         }
       }
 
-      if (cf.verification && cf.verification.status !== 'PASS') {
+      const cutHasWarnings = cf.verification?.status === 'WARNING' && cf.verification?.passed === true;
+      if (cf.verification && cf.verification.status !== 'PASS' && !cutHasWarnings) {
         cutOk = false;
         discrepancies.push({
           code: 'GEOMETRY_DEVIATION_EXCEEDED',
@@ -677,17 +678,24 @@ export async function checkPreviewVsExportParity({
           message: `Tờ #${i + 1} CUT PDF không đạt hậu kiểm hình học (${cf.verification.status}).`,
         });
       }
+      if (cutHasWarnings) {
+        discrepancies.push({
+          code: 'CUT_VERIFIED_WITH_NOTES', severity: 'WARNING', role: 'CUT', sheetIndex: i,
+          message: `Tờ #${i + 1} CUT PDF khớp hình học và có lưu ý hậu kiểm.`,
+        });
+      }
 
       const existing = sheetChecks[i];
       if (existing) {
         existing.cutOk = cutOk;
         if (!cutOk) existing.status = PARITY_STATUS.MISMATCH;
+        else if (cutHasWarnings && existing.status !== PARITY_STATUS.MISMATCH) existing.status = PARITY_STATUS.WARNING;
       } else {
         sheetChecks.push({
           sheetIndex: i,
           sheetNumber: sh.sheetNumber || i + 1,
           cutOk,
-          status: cutOk ? PARITY_STATUS.VERIFIED : PARITY_STATUS.MISMATCH,
+          status: !cutOk ? PARITY_STATUS.MISMATCH : cutHasWarnings ? PARITY_STATUS.WARNING : PARITY_STATUS.VERIFIED,
         });
       }
     }

@@ -248,6 +248,13 @@ export async function buildProductionBatchPlanH2({
       throw new ProductionPlanValidationError(firstErr.code, firstErr.message, {
         templateId: tpl.templateId,
         errors: contourCheck.errors,
+        rejectedBatch: {
+          impositionPlan: { sheets: [...sheets, sheet], productionProfile: normProfile },
+          validation: { valid: false, templates: [...contourValidations, contourCheck] },
+          productionOrderManifest: {
+            runCountsByTemplateId: { ...runCountsByTemplateId, [tpl.templateId]: tpl.runCount },
+          },
+        },
       });
     }
     contourValidations.push(contourCheck);
