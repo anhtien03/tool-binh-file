@@ -386,9 +386,10 @@ export function buildPairThumbnailsModel(previewPlan, { parityReport = null } = 
   return sheets.map((sh, idx) => {
     const overlay = analyzeArtworkCutOverlay(sh);
     const cutPaths = Array.isArray(sh.stickerCutPaths) ? sh.stickerCutPaths : [];
-    // Cap SVG paths per mini-thumbnail at 140 for instant rendering even on ultra-dense sheets
-    const cutSvgPaths = cutPaths.slice(0, 140).map(buildCutPathSvgD).filter(Boolean);
-    const placementRects = (sh.placements || []).slice(0, 140).map((p) => ({
+    // Allow up to 1000 items per mini-thumbnail so 144/160/180+ sticker sheets never look truncated
+    const THUMB_CAP = 1000;
+    const cutSvgPaths = cutPaths.slice(0, THUMB_CAP).map(buildCutPathSvgD).filter(Boolean);
+    const placementRects = (sh.placements || []).slice(0, THUMB_CAP).map((p) => ({
       x: r4(p.x),
       y: r4(p.y),
       w: r4(p.trimW),

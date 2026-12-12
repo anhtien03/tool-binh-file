@@ -4715,22 +4715,48 @@ export default function PdfEditor() {
                                     fill="#0f172a"
                                   />
                                 ))}
-                                {pt.placementRects.map((rc, rIdx) => {
-                                  const color = modelPalette[(rc.artworkPageIdx || 0) % modelPalette.length];
-                                  return (
-                                    <rect
-                                      key={rIdx}
-                                      x={rc.x}
-                                      y={rc.y}
-                                      width={rc.w}
-                                      height={rc.h}
-                                      fill={color}
-                                      fillOpacity="0.34"
-                                      stroke={color}
-                                      strokeWidth={Math.max(0.8, pt.widthMm * 0.004)}
-                                    />
-                                  );
-                                })}
+                                {pt.cutSvgPaths.length > 0 && pt.cutSvgPaths.length === pt.placementRects.length
+                                  ? pt.cutSvgPaths.map((d, rIdx) => {
+                                      const rc = pt.placementRects[rIdx];
+                                      const pageIdx = rc?.artworkPageIdx || 0;
+                                      const bleedHex =
+                                        effectiveV1StickerPayload?.pages?.[pageIdx]?.flatBleedColors?.[0] ||
+                                        effectiveV1StickerPayload?.flatBleedColors?.[pageIdx] ||
+                                        null;
+                                      const color = bleedHex || modelPalette[pageIdx % modelPalette.length];
+                                      return (
+                                        <path
+                                          key={rIdx}
+                                          d={d}
+                                          fill={color}
+                                          fillOpacity={bleedHex ? '0.88' : '0.42'}
+                                          stroke={bleedHex ? '#64748b' : color}
+                                          strokeOpacity={bleedHex ? '0.45' : '0.85'}
+                                          strokeWidth={Math.max(0.7, pt.widthMm * 0.0035)}
+                                        />
+                                      );
+                                    })
+                                  : pt.placementRects.map((rc, rIdx) => {
+                                      const pageIdx = rc.artworkPageIdx || 0;
+                                      const bleedHex =
+                                        effectiveV1StickerPayload?.pages?.[pageIdx]?.flatBleedColors?.[0] ||
+                                        effectiveV1StickerPayload?.flatBleedColors?.[pageIdx] ||
+                                        null;
+                                      const color = bleedHex || modelPalette[pageIdx % modelPalette.length];
+                                      return (
+                                        <rect
+                                          key={rIdx}
+                                          x={rc.x}
+                                          y={rc.y}
+                                          width={rc.w}
+                                          height={rc.h}
+                                          fill={color}
+                                          fillOpacity={bleedHex ? '0.88' : '0.34'}
+                                          stroke={bleedHex ? '#64748b' : color}
+                                          strokeWidth={Math.max(0.8, pt.widthMm * 0.004)}
+                                        />
+                                      );
+                                    })}
                               </svg>
                             </div>
 
