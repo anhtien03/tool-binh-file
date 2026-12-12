@@ -4,6 +4,12 @@
  * while preserving the raw technical message for collapsible diagnostics.
  */
 
+function fmtMmVi(value, maxFrac = 2) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return '';
+  return `${n.toLocaleString('vi-VN', { maximumFractionDigits: maxFrac })} mm`;
+}
+
 function stripInternalPrintKitTokens(text, jobs) {
   if (!text) return '';
   return String(text)
@@ -12,7 +18,7 @@ function stripInternalPrintKitTokens(text, jobs) {
     .replace(/\b(?:Job\s+)?((?:P\d+-)?JOB-[A-Z0-9_-]+)\b/gi, (_, jobId) => {
       const index = jobs?.findIndex((job) => job.jobId === jobId) ?? -1;
       const sampleNumber = index >= 0 ? index + 1 : Number(jobId.match(/^JOB-(\d+)$/i)?.[1]);
-      return sampleNumber > 0 ? `Tem #${sampleNumber}` : 'Một mẫu tem';
+      return sampleNumber > 0 ? `Mẫu #${sampleNumber}` : 'Một mẫu nguồn';
     })
     .replace(/\bTPL-[A-Z0-9_-]+::[A-Z0-9_-]+\b/g, 'Bài in')
     .replace(/\bTPL-[A-Z0-9_-]+\b/g, 'Bài in')
@@ -45,21 +51,24 @@ export function humanizePrintKitMessage(rawMessage, context = {}) {
   // 1. Strict BLEED clearance violated
   if (/strict\s+BLEED\s+clearance\s+violated|BLEED_STRICT_VIOLATION/i.test(raw)) {
     const neededGapMm = Math.max(2, Math.round(Number(context?.bleedMm || 1.5) * 2 * 10) / 10);
+    const measuredGap = Number.isFinite(Number(context?.measuredCutGapMm))
+      ? `Khe bế đo được ${fmtMmVi(context.measuredCutGapMm)}, `
+      : '';
     return {
       title: 'Vùng tràn nền giữa các tem đang chạm nhau',
-      detail: `Khe hở hiện tại nhỏ hơn tổng tràn nền 2 bên (${neededGapMm} mm). Bạn có thể tự tăng khe bế hoặc cho phép dùng chung tràn nền ở vùng rác.`,
+      detail: `${measuredGap}nhỏ hơn tổng tràn nền hai bên (${fmtMmVi(neededGapMm)}). Hãy tăng khe bế hoặc cho phép dùng chung tràn nền ở vùng giấy bỏ.`,
       severity: 'error',
       code: 'BLEED_STRICT_VIOLATION',
       raw,
       actions: [
         {
           id: 'auto_increase_gap',
-          label: `Tự tăng khe bế lên ${neededGapMm} mm`,
+          label: `Tự tăng khe bế lên ${fmtMmVi(neededGapMm)}`,
           payload: { gapMm: neededGapMm },
         },
         {
           id: 'allow_bleed_overlap',
-          label: 'Cho phép chồng tràn nền vùng rác',
+          label: 'Cho phép chồng tràn nền vùng giấy bỏ',
           payload: {},
         },
       ],
@@ -105,18 +114,29 @@ export function humanizePrintKitMessage(rawMessage, context = {}) {
   const isBleedIntrusion = /intrudes\s+into\s+CUT\s+interior|BLEED_INTRUDES_NEIGHBOR_CUT/i.test(raw);
   if (isCutGapViolation || isBleedIntrusion || /CUT_COLLISION|CUT(?:[–-]CUT|\s+contours).*\b(?:overlap|intersect|touch|collide)/i.test(raw)) {
     const gap = raw.match(/gap\s+([\d.]+)\s*mm\s*<\s*required\s+([\d.]+)\s*mm/i);
+    const measuredMm = gap ? Number(gap[1]) : Number(context?.measuredCutGapMm);
+    const requiredMm = gap ? Number(gap[2]) : Number(context?.bleedMm || context?.gutterMm || 0);
+    let detail;
+    if (gap) {
+      detail = `Khe bế đo được ${fmtMmVi(measuredMm)}, yêu cầu tối thiểu ${fmtMmVi(requiredMm)}.`;
+    } else if (isBleedIntrusion) {
+      detail =
+        Number.isFinite(measuredMm) && requiredMm > 0
+          ? `Khe bế đo được ${fmtMmVi(measuredMm)}, nhỏ hơn bề rộng bleed ${fmtMmVi(requiredMm)} nên màu tem bên cạnh lấn vào thành phẩm.`
+          : 'Phần màu bleed của tem bên cạnh lấn vào thành phẩm sau khi bế. Hãy tăng khe bế.';
+    } else {
+      detail = 'Hai đường bế đang chạm hoặc giao nhau. Hãy tăng khoảng cách giữa hai tem trước khi xuất file.';
+    }
     return {
       title: isCutGapViolation ? 'Hai đường bế quá sát nhau' : isBleedIntrusion ? 'Bleed lấn vào thành phẩm tem bên cạnh' : 'Hai đường bế giao nhau',
-      detail: gap
-        ? `Khe đo được ${gap[1]} mm, thấp hơn mức yêu cầu ${gap[2]} mm.`
-        : isBleedIntrusion ? 'Phần màu của tem bên cạnh có thể còn lại trên thành phẩm sau khi bế.' : 'Hãy tăng khoảng cách giữa hai tem trước khi xuất file.',
+      detail,
       severity: 'error',
       code: isCutGapViolation ? 'CUT_GAP_VIOLATION' : isBleedIntrusion ? 'BLEED_INTRUDES_NEIGHBOR_CUT' : 'CUT_COLLISION',
       raw,
       actions: [
         {
           id: 'auto_increase_gap',
-          label: 'Tăng khe bế an toàn (+1.5 mm)',
+          label: `Tăng khe bế an toàn (+${fmtMmVi(1.5)})`,
           payload: { deltaMm: 1.5 },
         },
       ],

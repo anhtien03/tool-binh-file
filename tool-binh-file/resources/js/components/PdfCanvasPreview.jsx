@@ -1507,7 +1507,7 @@ export default function PdfCanvasPreview({
             <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="currentColor">
               <path d="M5 3.5v9l7-4.5z" />
             </svg>
-            Xem đường bế chạy
+            Mô phỏng đường bế chạy
           </button>
         </div>
       )}

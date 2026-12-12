@@ -4073,11 +4073,11 @@ export default function PdfEditor() {
         {/* Right Primary & Secondary Utility Actions */}
         <div className="flex items-center gap-1.5 shrink-0">
           <label
-            title="Mở file PDF mới từ máy tính"
+            title="Mở file PDF, PNG hoặc JPG mới từ máy tính"
             className="h-8 px-2.5 rounded-md bg-white hover:bg-[#F3F5F7] border border-[#CBD5E1] text-xs font-semibold text-[#17212F] cursor-pointer flex items-center gap-1.5 transition-colors shrink-0"
           >
             <PkIcon name="folder" className="w-3.5 h-3.5 text-[#087F5B] shrink-0" />
-            <span className="hidden lg:inline whitespace-nowrap">{sourceFiles.length > 0 ? 'Mở file khác' : 'Mở file PDF'}</span>
+            <span className="hidden lg:inline whitespace-nowrap">{sourceFiles.length > 0 ? 'Mở file khác' : 'Mở file'}</span>
             <input
               type="file"
               accept=".pdf,application/pdf,.png,.jpg,.jpeg,image/png,image/jpeg"
@@ -5169,14 +5169,14 @@ export default function PdfEditor() {
                             setPairViewMode(PAIR_VIEW_MODES.SINGLE);
                             setSplitStickerPreview(false);
                           }}
-                          title="Xem đơn trang gộp"
+                          title="Chỉ xem bài in (ẩn khung bế tách riêng)"
                           className={`px-2 py-0.5 rounded whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                             pairViewMode === PAIR_VIEW_MODES.SINGLE
                               ? 'bg-[#17212F] text-white'
                               : 'text-[#475569] hover:bg-[#F3F5F7]'
                           }`}
                         >
-                          Đơn
+                          Chỉ xem bài in
                         </button>
                       </div>
                       {pairViewMode === PAIR_VIEW_MODES.OVERLAY && (
@@ -5251,6 +5251,25 @@ export default function PdfEditor() {
                       {plan.summary.ratioSheetsNeeded > 0 && (
                         <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-bold whitespace-nowrap">
                           In {plan.summary.ratioSheetsNeeded} tờ
+                        </span>
+                      )}
+                      {mode === 'sticker' && (
+                        <span
+                          role="status"
+                          data-testid="imposition-sync-status"
+                          className={`px-2 py-0.5 rounded font-sans text-[10px] font-semibold whitespace-nowrap border ${
+                            isRecomputingPlan || v1PlanLoading
+                              ? 'bg-sky-50 border-sky-200 text-sky-800'
+                              : stickerPreflight?.blocking
+                                ? 'bg-rose-50 border-rose-200 text-rose-800'
+                                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          }`}
+                        >
+                          {isRecomputingPlan || v1PlanLoading
+                            ? 'Đang tính lại…'
+                            : stickerPreflight?.blocking
+                              ? 'Bị chặn xuất'
+                              : `Đã áp dụng · khe ${Math.min(gutterX, gutterY).toLocaleString('vi-VN', { maximumFractionDigits: 2 })} mm`}
                         </span>
                       )}
                     </>
@@ -5664,7 +5683,7 @@ export default function PdfEditor() {
             {/* Multi-File Upload & Gang-Run Item List */}
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-800">1. Nạp &amp; kiểm tra file nguồn</span>
+                <span className="text-xs font-bold text-slate-800">1. File nguồn</span>
                 {pdfPages.length > 0 && (
                   <span className="px-2 py-0.5 rounded-full bg-[#E6F4EF] text-[#087F5B] text-[10px] font-mono font-bold">
                     {pdfPages.length} trang
@@ -6670,7 +6689,7 @@ export default function PdfEditor() {
                 {inspectorTab === 'basic' && (
                   <>
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-800">Bước 1 · Khổ in, Mặt in &amp; Máy bế</span>
+                  <span className="text-xs font-bold text-slate-800">3. Mặt in, Dao &amp; Máy bế</span>
                   <span className="px-2 py-0.5 rounded-full bg-[#E6F4EF] text-[#087F5B] text-[10px] font-bold">
                     {stickerUnit === 'sheet' ? 'Nguyên tấm decal' : 'Từng tem'}
                   </span>
@@ -7289,49 +7308,6 @@ export default function PdfEditor() {
                   </div>
                     </div>
                   </details>
-
-                  {/* 1-Click Xuất Cặp File Chuẩn Xưởng */}
-                  {isV1StickerActive && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveStudio('bleed');
-                        setShowSettingsPanel(true);
-                      }}
-                      className="w-full py-1.5 px-2.5 rounded-lg bg-white hover:bg-[#E6F4EF] border border-[#087F5B]/40 text-[#064E3B] text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                    >
-                      <span>← Quay lại chỉnh Bù xén / Tách / Gộp tem</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    data-testid="export-sop-pair-btn"
-                    onClick={handleExportSopPair}
-                    disabled={
-                      loading ||
-                      !isV1StickerActive ||
-                      !v1PlanState?.supported ||
-                      !v1PlanState?.checkpoint
-                    }
-                    title={
-                      !isV1StickerActive
-                        ? 'Cần qua Bù xén & Tạo đường cắt để chuyển sang kế hoạch V1 trước khi xuất cặp PDF + AI giữ layer'
-                        : 'Xuất đồng thời File In (.PDF giữ layer, tắt Khuon Be & Vung In) và File Khuôn Bế (.AI, xóa Noi dung & Vung In)'
-                    }
-                    className={`w-full py-2 px-2.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                      loading ||
-                      !isV1StickerActive ||
-                      !v1PlanState?.supported ||
-                      !v1PlanState?.checkpoint
-                        ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
-                        : 'bg-[#087F5B] hover:bg-[#064E3B] text-white shadow-xs'
-                    }`}
-                  >
-                    <PkIcon name="layers" className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">
-                      Xuất Cặp File Chuẩn Xưởng (File In .PDF giữ layer + Khuôn Bế .AI)
-                    </span>
-                  </button>
                 </div>
 
                 {/* ĐƠN VỊ BÌNH: Từng tem vs Nguyên tấm decal */}
@@ -7365,57 +7341,60 @@ export default function PdfEditor() {
                   </select>
                 </div>
 
-                {/* Cách bình */}
-                <div className="grid grid-cols-[88px_1fr] items-center gap-2">
-                  <label htmlFor="sticker-collation" className="text-[11px] font-bold text-slate-600">CÁCH BÌNH</label>
-                  <select
-                    id="sticker-collation"
-                    value={
-                      collation === 'mixed'
-                        ? 'mixed'
-                        : collation === 'stepAndRepeat'
-                        ? 'stepAndRepeat'
-                        : 'sequential'
-                    }
-                    onChange={(e) => handleChooseStickerLayout(e.target.value)}
-                    className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-800"
-                  >
-                    {isV1StickerActive && (
-                      <option value="mixed">Hỗn hợp S&amp;R + N-Up (Thông minh)</option>
-                    )}
-                    <option value="sequential">Ghép nhiều mẫu chung tờ</option>
-                    <option value="stepAndRepeat">Mỗi tờ một mẫu</option>
-                  </select>
-                </div>
-
-                {/* CÁCH THỨC RÁP (Legacy only when ĐƠN VỊ BÌNH = Nguyên tấm decal) */}
-                {!isV1StickerActive && stickerUnit === 'sheet' && (
-                  <div className="grid grid-cols-[88px_1fr] items-center gap-2">
-                    <label className="text-[11px] font-bold text-slate-600">CÁCH THỨC RÁP</label>
-                    <select
-                      value={collation}
-                      onChange={(e) => setCollation(e.target.value)}
-                      className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-800"
-                    >
-                      <option value="sequential">Xếp lần lượt</option>
-                      <option value="cutAndStack">Xếp chồng (Cut &amp; Stack)</option>
-                      <option value="ratioStack">Ghép theo tỷ lệ SL</option>
-                    </select>
-                  </div>
-                )}
-
-                {/* BƯỚC 2: KIỂU XẾP VÀ SỐ LƯỢNG */}
+                {/* 4. CÁCH BÌNH, KIỂU XẾP VÀ SỐ LƯỢNG */}
                 <div className="flex flex-col gap-1.5 pt-1 border-t border-slate-100">
                   <div className="flex items-center justify-between gap-1.5">
-                    <span className="text-xs font-bold text-slate-800">Bước 2 · Kiểu xếp &amp; Số lượng</span>
-                    <HoverHelpBadge ariaLabel="Hướng dẫn chọn kiểu xếp tem" widthPx={268}>
-                      <span className="block font-bold text-emerald-300 mb-1">Hướng dẫn chọn kiểu xếp:</span>
+                    <span className="text-xs font-bold text-slate-800">4. Cách bình, Kiểu xếp &amp; Số lượng</span>
+                    <HoverHelpBadge ariaLabel="Hướng dẫn chọn cách bình và kiểu xếp" widthPx={268}>
+                      <span className="block font-bold text-emerald-300 mb-1">Cách bình (nhóm mẫu theo tờ):</span>
+                      <span className="block mb-1.5">• <b>Ghép chung tờ</b> / <b>Mỗi tờ một mẫu</b> quyết định mẫu nào nằm trên cùng tờ.</span>
+                      <span className="block font-bold text-emerald-300 mb-1">Kiểu xếp (cách dàn tem trong tờ):</span>
                       <span className="block">• <b>Lưới thẳng:</b> Xếp thẳng hàng 0°, dễ cắt/bế 1 dao.</span>
                       <span className="block">• <b>Tự xoay 0–90°:</b> Tự xoay ngang/dọc để được nhiều tem nhất.</span>
                       <span className="block">• <b>Tổ Ong:</b> Xếp so le, tối ưu cho tem tròn / bầu dục.</span>
                       <span className="block">• <b>Lồng ghép:</b> Lồng khít tem dáng tự do vào hốc trống.</span>
                     </HoverHelpBadge>
                   </div>
+
+                  {/* Cách bình */}
+                  <div className="grid grid-cols-[88px_1fr] items-center gap-2">
+                    <label htmlFor="sticker-collation" className="text-[11px] font-bold text-slate-600">CÁCH BÌNH</label>
+                    <select
+                      id="sticker-collation"
+                      value={
+                        collation === 'mixed'
+                          ? 'mixed'
+                          : collation === 'stepAndRepeat'
+                          ? 'stepAndRepeat'
+                          : 'sequential'
+                      }
+                      onChange={(e) => handleChooseStickerLayout(e.target.value)}
+                      className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-800"
+                    >
+                      {isV1StickerActive && (
+                        <option value="mixed">Hỗn hợp S&amp;R + N-Up (Thông minh)</option>
+                      )}
+                      <option value="sequential">Ghép nhiều mẫu chung tờ</option>
+                      <option value="stepAndRepeat">Mỗi tờ một mẫu</option>
+                    </select>
+                  </div>
+
+                  {/* CÁCH THỨC RÁP (Legacy only when ĐƠN VỊ BÌNH = Nguyên tấm decal) */}
+                  {!isV1StickerActive && stickerUnit === 'sheet' && (
+                    <div className="grid grid-cols-[88px_1fr] items-center gap-2">
+                      <label className="text-[11px] font-bold text-slate-600">CÁCH THỨC RÁP</label>
+                      <select
+                        value={collation}
+                        onChange={(e) => setCollation(e.target.value)}
+                        className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-800"
+                      >
+                        <option value="sequential">Xếp lần lượt</option>
+                        <option value="cutAndStack">Xếp chồng (Cut &amp; Stack)</option>
+                        <option value="ratioStack">Ghép theo tỷ lệ SL</option>
+                      </select>
+                    </div>
+                  )}
+
                   <StickerLayoutCardPicker
                     value={stickerLayout}
                     onChange={handleStickerLayoutChange}

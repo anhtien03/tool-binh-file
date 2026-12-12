@@ -86,7 +86,7 @@ test('repeated samples use their own rotation and report the source sample numbe
   });
   assert.equal(report.sheets[0].cutGap.mm, 6);
   assert.deepEqual(report.sheets[0].cutGap.focus, { xMm: 10, yMm: 10, wMm: 30, hMm: 16 });
-  assert.equal(report.issues[0].detail, 'Tem #2 không đạt kiểm định hình học');
+  assert.equal(report.issues[0].detail, 'Mẫu #2 không đạt kiểm định hình học');
   assert.match(report.issues[0].raw, /P2-JOB-/);
 });
 

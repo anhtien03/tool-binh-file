@@ -54,8 +54,12 @@ export default function StickerSampleIntake({ pages, artworkBytes, pdf, onDownlo
                     <image href={artworkUrl} width={sourceSizeMm.w} height={sourceSizeMm.h} clipPath={`url(#sample-trim-${pageNum})`} />
                   </svg>
                 )}
-                <div className="mt-1 font-semibold">{label || `Tem #${pageNum}`}</div>
-                {width > 0 && height > 0 && <div className="text-[10px] text-slate-500">{width.toFixed(1)} × {height.toFixed(1)} mm</div>}
+                <div className="mt-1 font-semibold">{label ? label.replace(/^Tem\s*#/i, 'Mẫu #') : `Mẫu #${pageNum}`}</div>
+                {width > 0 && height > 0 && (
+                  <div className="text-[10px] text-slate-500">
+                    {width.toLocaleString('vi-VN', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} × {height.toLocaleString('vi-VN', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} mm
+                  </div>
+                )}
               </li>
             );
           })}

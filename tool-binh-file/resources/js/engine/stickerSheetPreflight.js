@@ -131,7 +131,12 @@ export function buildStickerSheetPreflight(plan) {
         focus: regionFocus(error.region) || (geometry.length ? focusOf(...geometry) : null),
       };
       issues.push({
-        ...humanizePrintKitMessage(error.message, { bleedMm: plan.uiParams?.bleedOutsetMm, jobs: plan.jobs }),
+        ...humanizePrintKitMessage(error.message, {
+          bleedMm: plan.uiParams?.bleedOutsetMm,
+          gutterMm: plan.uiParams?.cutGapMm,
+          measuredCutGapMm: cutGap?.mm,
+          jobs: plan.jobs,
+        }),
         code: error.code, severity: 'error', locations: location.focus ? [location] : [],
       });
     }
@@ -218,6 +223,14 @@ export function buildStickerPreflightReport(plan) {
   }
   if (!plan.supported && ![...grouped.values()].some((issue) => issue.severity === 'error')) {
     append({ code: 'PLAN_UNAVAILABLE', severity: 'error', title: 'Chưa có bài bình để xuất' });
+  }
+  // Deduplicate cascading errors from the same root cause:
+  // If bleed already intrudes into a neighbor CUT (or CUTs collide/violate gap), don't double-count BLEED_STRICT_VIOLATION.
+  if (
+    grouped.has('BLEED_STRICT_VIOLATION') &&
+    (grouped.has('BLEED_INTRUDES_NEIGHBOR_CUT') || grouped.has('CUT_COLLISION') || grouped.has('CUT_GAP_VIOLATION'))
+  ) {
+    grouped.delete('BLEED_STRICT_VIOLATION');
   }
   const rank = { error: 0, warning: 1, info: 2 };
   const issues = [...grouped.values()].sort((a, b) => rank[a.severity] - rank[b.severity]);
