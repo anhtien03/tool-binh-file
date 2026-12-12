@@ -145,6 +145,17 @@ export function buildStickerSheetPreflight(plan) {
       const check = job?.validation?.geometryValidation;
       const first = placements.find((p) => p.jobId === id);
       if (!first?.cut || !['WARNING', 'FAIL'].includes(check?.bleedStatus)) return [];
+      if (check.bleedStatus === 'WARNING') {
+        const targetMm = Number(job?.bleedConfig?.bleedOffsetMm ?? plan.uiParams?.bleedOutsetMm ?? 0);
+        const minMm = Number(check.metrics?.minDistMm);
+        const underMm = Number(
+          check.bleedDiagnostics?.[0]?.underDeviationMm ?? check.metrics?.underDeviationMm ?? 0
+        );
+        // Ignore harmless concave-pocket fill where bleed is >= target (only warn when bleed is actually thin/deficient)
+        if (targetMm > 0 && Number.isFinite(minMm) && minMm >= targetMm - 0.15 && !(underMm > 0.05)) {
+          return [];
+        }
+      }
       return [{
         label: `Tem #${first.number}`,
         focus: focusOf(first.bleed || first.cut),
@@ -160,8 +171,8 @@ export function buildStickerSheetPreflight(plan) {
       locations: overlapRegions.length ? overlapRegions : touching ? [bleedGap] : [],
     });
     if (bleedNotes.length) issues.push({
-      code: 'BLEED_WIDTH', severity: 'warning', title: 'Bề rộng bleed cần kiểm tra',
-      detail: `${bleedNotes.length} mẫu có bề rộng bleed ngoài mức kiểm tra của bài.`, locations: bleedNotes,
+      code: 'BLEED_WIDTH', severity: 'warning', title: 'Bleed mỏng hơn mức cài đặt',
+      detail: `${bleedNotes.length} mẫu có đoạn bleed mỏng hơn mức cài đặt, dễ lộ mép trắng khi bế.`, locations: bleedNotes,
     });
     return {
       cutGap, bleedGap, markGap, overlapRegions, bleedNotes, overlapCount, issues,

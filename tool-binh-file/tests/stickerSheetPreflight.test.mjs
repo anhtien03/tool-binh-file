@@ -89,3 +89,40 @@ test('repeated samples use their own rotation and report the source sample numbe
   assert.equal(report.issues[0].detail, 'Tem #2 không đạt kiểm định hình học');
   assert.match(report.issues[0].raw, /P2-JOB-/);
 });
+
+test('BLEED_WIDTH ignores harmless concave pocket fill (min >= target) and only warns when bleed is deficient', () => {
+  const mkPlan = (minDistMm, maxDistMm, underDeviationMm = 0) => ({
+    supported: true,
+    uiParams: { bleedOutsetMm: 2 },
+    jobs: [
+      {
+        jobId: 'J1',
+        bleedConfig: { bleedOffsetMm: 2 },
+        productionGeometry: { cutTargetMm: rect(0, 0, 20, 20), bleedTargetMm: rect(-2, -2, 24, 24) },
+        validation: {
+          geometryValidation: {
+            bleedStatus: 'WARNING',
+            metrics: { minDistMm, maxDistMm, underDeviationMm },
+          },
+        },
+      },
+    ],
+    checkpoint: {
+      batchPlan: {
+        impositionPlan: {
+          sheets: [
+            { widthMm: 80, heightMm: 80, placements: [{ jobId: 'J1', placementId: 'p1', rigidMatrixMm: [1, 0, 0, 1, 20, 20] }] },
+          ],
+        },
+      },
+    },
+  });
+
+  // Concave pocket fill (e.g. scalloped Bakery sticker): minDistMm=2.0, maxDistMm=2.55 -> no warning
+  const okReport = buildStickerPreflightReport(mkPlan(2.0, 2.55, 0));
+  assert.equal(okReport.issues.some((i) => i.code === 'BLEED_WIDTH'), false);
+
+  // Genuinely thin bleed: minDistMm=1.45 < 1.85 -> must warn
+  const thinReport = buildStickerPreflightReport(mkPlan(1.45, 2.0, 0.55));
+  assert.equal(thinReport.issues.some((i) => i.code === 'BLEED_WIDTH'), true);
+});
