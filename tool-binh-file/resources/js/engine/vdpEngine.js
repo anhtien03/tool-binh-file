@@ -146,9 +146,16 @@ function recordsToTabular(records) {
   return { headers, rows };
 }
 
-/**
- * Parse RFC-4180 CSV or Tab-separated (pasted from Excel) text into { headers, rows }.
- */
+// Excel's Unicode Text export includes a UTF-16 byte order mark.
+export function decodeTabularText(bytes) {
+  const [first, second] = bytes;
+  let encoding = 'utf-8';
+  if (first === 0xff && second === 0xfe) encoding = 'utf-16le';
+  if (first === 0xfe && second === 0xff) encoding = 'utf-16be';
+  return new TextDecoder(encoding).decode(bytes);
+}
+
+/** Parse RFC-4180 CSV or tab-separated text into { headers, rows }. */
 export function parseTabularData(rawText) {
   const cleaned = String(rawText || '').replace(/^\uFEFF/, '');
   if (!cleaned.trim()) return { headers: [], rows: [] };
@@ -213,6 +220,7 @@ export function renderVdpTemplate(template, row, rowIndex = 0, options = {}) {
     const trimmedKey = rawKey.trim();
     if (!trimmedKey) return '';
 
+    if (trimmedKey === 'STT' && Object.hasOwn(safeRow, 'STT')) return String(safeRow.STT ?? '');
     if (trimmedKey.toLowerCase() === 'stt') {
       const val = start + rowIndex * step;
       if (pad > 0) {
@@ -514,7 +522,7 @@ export function resolveVdpTemplatePageIndex(
  * - `mode: 'numbering'`: generates `start..end` by `step` on `pageIndex`
  * - `mode: 'static'`: generates `staticCount` unnumbered copies of `pageIndex`
  */
-export function expandNumberingBatches(batches, { maxTotal = 5000, totalPages = 1 } = {}) {
+export function expandNumberingBatches(batches, { maxTotal = Infinity, totalPages = 1 } = {}) {
   const list = Array.isArray(batches) ? batches : [];
   const maxIdx = Math.max(0, (parseInt(totalPages, 10) || 1) - 1);
   const items = [];
@@ -529,7 +537,10 @@ export function expandNumberingBatches(batches, { maxTotal = 5000, totalPages = 
 
     if (mode === 'static') {
       const qty = Math.max(0, parseInt(b.staticCount, 10) || 0);
-      for (let k = 0; k < qty && items.length < maxTotal; k++) {
+      if (!Number.isSafeInteger(qty) || items.length + qty > maxTotal) {
+        throw new RangeError(`${batchLabel} vượt giới hạn số bản in. Hãy tách lô trước khi xuất.`);
+      }
+      for (let k = 0; k < qty; k++) {
         items.push({
           batchId: b.id || `batch-${bIdx + 1}`,
           batchIndex: bIdx,
@@ -544,11 +555,19 @@ export function expandNumberingBatches(batches, { maxTotal = 5000, totalPages = 
     } else {
       const step = Math.max(1, parseInt(b.step, 10) || 1);
       const start = parseInt(b.start, 10) || 0;
-      const end = Math.max(start, parseInt(b.end, 10) || start);
+      const end = b.end == null || b.end === '' ? start : parseInt(b.end, 10);
+      if (![start, end, step].every(Number.isSafeInteger) || end < start) {
+        throw new RangeError(`${batchLabel} có dãy số không hợp lệ. Kiểm tra số đầu, số cuối và bước nhảy.`);
+      }
+      const quantity = Math.floor((end - start) / step) + 1;
+      if (!Number.isSafeInteger(quantity) || items.length + quantity > maxTotal) {
+        throw new RangeError(`${batchLabel} vượt giới hạn số bản in. Hãy tách lô trước khi xuất.`);
+      }
       const pad = Math.max(1, parseInt(b.pad, 10) || 1);
       const prefix = b.prefix ?? '';
       const suffix = b.suffix ?? '';
-      for (let n = start; n <= end && items.length < maxTotal; n += step) {
+      for (let k = 0; k < quantity; k++) {
+        const n = start + k * step;
         items.push({
           batchId: b.id || `batch-${bIdx + 1}`,
           batchIndex: bIdx,

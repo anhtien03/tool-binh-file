@@ -1,3 +1,7 @@
+import { planRanges, detectBlankPairs, sampleInk, templatePage, stackGrid } from '../engine/vdpRanges';
+import { embedReference, readNumberReference } from '../engine/vdpReference';
+import VdpRangePanel from './VdpRangePanel';
+import DigitPreview from './DigitPreview';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
@@ -19,6 +23,7 @@ import {
   buildWidestNumberSample,
   computeAlignedTextX,
   computePdfBaselineYFromTop,
+  decodeTabularText,
   encodeBarcode1D,
   encodeQrMatrix,
   expandNumberingBatches,
@@ -263,6 +268,98 @@ async function splitPdfDocIntoRipChunks(outDoc, { chunkSizePages = 0, baseFileNa
   }
   return chunks;
 }
+function createTemplateLoader(outDoc, srcPages) {
+  const cache = new Map();
+  return async (pageIndex) => {
+    if (cache.has(pageIndex)) return cache.get(pageIndex);
+    const page = srcPages[pageIndex];
+    if (!page) throw new RangeError(`Không tìm thấy trang phôi ${pageIndex + 1}. Kiểm tra lại mẫu đã chọn.`);
+    const { x, y, width, height } = page.getMediaBox();
+    const box = { left: x, bottom: y, right: x + width, top: y + height };
+    // PDF page rotation is not inherited when embedding a page as a Form XObject.
+    const angle = ((page.getRotation().angle % 360) + 360) % 360;
+    const matrix = {
+      0: [1, 0, 0, 1, -x, -y],
+      90: [0, -1, 1, 0, -y, box.right],
+      180: [-1, 0, 0, -1, box.right, box.top],
+      270: [0, 1, -1, 0, box.top, -x],
+    }[angle];
+    if (!matrix) throw new RangeError(`Trang ${pageIndex + 1} có góc xoay PDF không hợp lệ.`);
+    const embedded = await outDoc.embedPage(page, box, matrix);
+    const swap = angle === 90 || angle === 270;
+    const entry = { embedded, pageIndex, width: swap ? height : width, height: swap ? width : height };
+    cache.set(pageIndex, entry);
+    return entry;
+  };
+}
+
+// Consecutive templates with the same page size share a stack. Restart the
+// cutting grid when the size changes so stack order still follows the input.
+async function drawCutAndStack({
+  outDoc, font, entries, repeatParts, sheet, gutterMm, sheetsPerBook, orderCode,
+  getTemplate, drawOverlay, describe, onProgress,
+}) {
+  const sheetWpt = sheet.width * MM_TO_PT;
+  const sheetHpt = sheet.height * MM_TO_PT;
+  const gap = Math.max(0, Number(gutterMm) || 0) * MM_TO_PT;
+  const runs = [];
+  for (let i = 0; i < entries.length; i += repeatParts) {
+    const { width, height, pageIndex } = await getTemplate(entries[i].item);
+    let run = runs.at(-1);
+    if (!run || run.width !== width || run.height !== height) {
+      const {cols, rows} = stackGrid(width/MM_TO_PT, height/MM_TO_PT, sheet, gutterMm);
+      if (!(width > 0 && height > 0 && cols >= 1 && rows >= 1)) {
+        throw new RangeError(`Trang ${pageIndex + 1} (${(width / MM_TO_PT).toFixed(2)} × ${(height / MM_TO_PT).toFixed(2)} mm) vượt vùng in ${sheet.width - 16} × ${sheet.height - 16} mm. Chọn khổ giấy lớn hơn.`);
+      }
+      run = { start: i, count: 0, width, height, cols, rows };
+      runs.push(run);
+    }
+    run.count++;
+  }
+
+  let printed = 0;
+  for (const { start, count, width, height, cols, rows } of runs) {
+    const perSheet = cols * rows;
+    const numSheets = computeMultiPartCutStackSheetCount(count, perSheet, repeatParts);
+    const left = (sheetWpt - cols * width - (cols - 1) * gap) / 2;
+    const bottom = (sheetHpt - rows * height - (rows - 1) * gap) / 2;
+    const length = count * repeatParts;
+    for (let s = 0; s < numSheets; s++) {
+      if (sheetsPerBook > 0 && s % sheetsPerBook === 0) {
+        const sheetEnd = Math.min(numSheets, s + sheetsPerBook);
+        const lastStack = Math.floor((length - 1 - s) / numSheets);
+        const lastIndex = Math.min(length - 1, lastStack * numSheets + sheetEnd - 1);
+        drawBookSlipSheetOnPdfDoc(outDoc, font, {
+          pageWpt: sheetWpt, pageHpt: sheetHpt,
+          bookIndex: Math.floor(s / sheetsPerBook) + 1,
+          totalBooks: Math.ceil(numSheets / sheetsPerBook),
+          sheetStart: s + 1, sheetEnd, totalSheets: numSheets,
+          rangeStartText: describe(entries[start + s]),
+          rangeEndText: describe(entries[start + lastIndex]),
+          repeatParts, perSheet, orderCode,
+        });
+      }
+      const page = outDoc.addPage([sheetWpt, sheetHpt]);
+      for (let slot = 0; slot < perSheet; slot++) {
+        const offset = slot * numSheets + s;
+        if (offset >= length) break;
+        const entry = entries[start + offset];
+        const { embedded } = await getTemplate(entry.item);
+        const x = left + (slot % cols) * (width + gap);
+        const y = bottom + (rows - 1 - Math.floor(slot / cols)) * (height + gap);
+        page.drawPage(embedded, { x, y });
+        drawOverlay(page, entry, width, height, x, y);
+        printed++;
+        if (printed % 100 === 0) {
+          onProgress?.(`Đang bình Cut & Stack… ${printed}/${entries.length} bản`);
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+      }
+    }
+  }
+  if (printed !== entries.length) throw new Error(`Chỉ bình được ${printed}/${entries.length} bản.`);
+}
+
 // @pure-vdp-ncr-helpers-end
 
 export default function PrepressToolsStudio({
@@ -348,12 +445,23 @@ export default function PrepressToolsStudio({
   const [vdpSheetKey, setVdpSheetKey] = useState('D330x480');
   const [vdpGutterMm, setVdpGutterMm] = useState(2);
   const [vdpRepeatParts, setVdpRepeatParts] = useState(1);
-  const [vdpFields, setVdpFields] = useState([
+  const [ranges, setRanges] = useState(null);
+  const [useList, setUseList] = useState(false);
+  const [rangeFields, setRangeFields] = useState([]);
+  const [normalFields, setNormalFields] = useState([
     { id: 'f1', type: 'text', col: 'HoTen', template: '', xMm: 14, yMm: 18, fontSizePt: 13, align: 'left', maxWidthMm: 0, color: '#17212F', qrSizeMm: 18 },
     { id: 'f2', type: 'text', col: 'MaThe', template: '', xMm: 14, yMm: 28, fontSizePt: 10, align: 'left', maxWidthMm: 0, color: '#087F5B', qrSizeMm: 18 },
     { id: 'f3', type: 'qr', col: 'LinkQR', template: '', xMm: 78, yMm: 14, fontSizePt: 11, align: 'left', maxWidthMm: 0, color: '#17212F', qrSizeMm: 18 },
   ]);
   const [activeVdpFieldId, setActiveVdpFieldId] = useState('f1');
+  const initialVdpFields = useRef(normalFields);
+  const [vdpFields, setVdpFields] = ranges ? [rangeFields, setRangeFields] : [normalFields, setNormalFields];
+  const [reference, setReference] = useState(null);
+  useEffect(() => {
+    setRanges(null);
+    setReference(null);
+    setVdpPreviewRow(0);
+  }, [pdfBytes]);
 
   // 3. Preflight report state
   const [preflightReport, setPreflightReport] = useState(null);
@@ -443,6 +551,7 @@ export default function PrepressToolsStudio({
       const meta = await registerCustomPdfFont({ name: file.name, bytes: new Uint8Array(buf) });
       setCustomFontsVersion((v) => v + 1);
       if (target === 'vdp') {
+        setReference(null);
         setVdpFontKey(meta.key);
       } else {
         setNumFontKey(meta.key);
@@ -453,11 +562,43 @@ export default function PrepressToolsStudio({
     }
   };
 
-  const parsedVdp = useMemo(
+  const sourceTable = useMemo(
     () => (vdpImportedData ? { headers: vdpImportedData.headers, rows: vdpImportedData.rows } : parseTabularData(vdpRawText)),
     [vdpImportedData, vdpRawText]
   );
 
+  const pairs = useMemo(() => activeTool === 'vdp' ? detectBlankPairs(pageInfo?.pages.slice(0,24) || []) : [], [pageInfo, activeTool]);
+  const rangePlan = useMemo(() => ranges && planRanges(ranges, pageInfo?.numPages, useList ? sourceTable : null),
+    [ranges, pageInfo, useList, sourceTable]);
+  const parsedVdp = ranges ? {headers: ['STT'], rows: rangePlan.rows} : sourceTable;
+  const startRanges = () => {
+    const pages = pairs.length ? pairs.map(([p]) => p).sort((a,b) => a-b) : [0];
+    const key = sourceTable.headers.find(h => /^stt$/i.test(h)) ?? sourceTable.headers[0];
+    const list = sourceTable.rows.map(row => String(row[key]).trim());
+    const numeric = list.length > 0 && list.every(n => /^\d+$/.test(n));
+    setUseList(numeric);
+    if (numeric) list.sort((a,b) => Number(a)-Number(b));
+    setRanges(pages.map(page => ({page, from: numeric ? list[0] : '001', to: numeric ? list.at(-1) : '100'})));
+    setRangeFields([{...normalFields.find(f => f.type === 'text') || initialVdpFields.current[0],
+      id:'serial', type:'text', col:'STT', template:'', color:'#000000'}]);
+    setActiveVdpFieldId('serial');
+    setVdpPreviewRow(0);
+    setReference(null);
+    setVdpCutAndStack(true);
+  };
+  const applyReference = async file => {
+    setLoading(true);
+    setError(null);
+    try {
+      const { reference: nextReference, ...style } = await readNumberReference(file, pdfjsLib, pageInfo.pages[ranges[0].page] || pageInfo);
+      setRangeFields(fields => fields.map(f => f.id === 'serial' ? {...f,...style,align:'left',maxWidthMm:0} : f));
+      setReference(nextReference);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
   const vdpUniquePageValues = useMemo(() => {
     if (!vdpPageColumn || !parsedVdp.rows.length) return [];
     const seen = new Set();
@@ -478,10 +619,10 @@ export default function PrepressToolsStudio({
       if (b.mode === 'static') {
         total += Math.max(0, parseInt(b.staticCount, 10) || 0);
       } else {
-        const s = parseInt(b.start, 10) || 1;
-        const e = Math.max(s, parseInt(b.end, 10) || s);
+        const s = Number(b.start);
+        const e = Number(b.end);
         const st = Math.max(1, parseInt(b.step, 10) || 1);
-        total += Math.floor((e - s) / st) + 1;
+        total += Math.max(0, Math.floor((e - s) / st) + 1);
       }
     }
     return total;
@@ -492,7 +633,8 @@ export default function PrepressToolsStudio({
     if (tpl) {
       return renderVdpTemplate(tpl, row, rowIndex, { start: 1, step: 1, pad: 0 });
     }
-    return field.col ? renderVdpTemplate(`{{${field.col}}}`, row, rowIndex, { start: 1, step: 1, pad: 0 }) : '';
+    if (field.col && row && Object.hasOwn(row, field.col)) return String(row[field.col] ?? '');
+    return field.col ? renderVdpTemplate(`{{${field.col}}}`, row, rowIndex) : '';
   };
 
   const handleVdpDataFileUpload = async (file) => {
@@ -502,25 +644,22 @@ export default function PrepressToolsStudio({
       const isExcel =
         /\.xlsx$/i.test(file.name) ||
         file.type === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-      if (isExcel) {
-        const parsed = await parseExcelFile(file);
-        if (parsed.headers.length === 0) {
-          setError('File Excel không có dữ liệu hợp lệ ở sheet đầu tiên.');
-          return;
-        }
-        setVdpImportedData({ fileName: file.name, ...parsed });
-        setVdpPreviewRow(0);
-        setVdpFields((prev) =>
-          prev.map((f, idx) =>
-            parsed.headers.includes(f.col)
-              ? f
-              : { ...f, col: parsed.headers[Math.min(idx, parsed.headers.length - 1)] || '' }
-          )
-        );
-      } else {
-        setVdpImportedData(null);
-        setVdpRawText(await file.text());
-        setVdpPreviewRow(0);
+      const rawText = isExcel ? '' : decodeTabularText(new Uint8Array(await file.arrayBuffer()));
+      const parsed = isExcel ? await parseExcelFile(file) : parseTabularData(rawText);
+      if (!parsed.headers.length || !parsed.rows.length) {
+        setError('Tệp cần có tiêu đề cột và ít nhất một dòng dữ liệu.');
+        return;
+      }
+      setVdpImportedData(isExcel ? { fileName: file.name, ...parsed } : null);
+      if (!isExcel) setVdpRawText(rawText);
+      setVdpPreviewRow(0);
+      if (vdpFields === initialVdpFields.current && parsed.headers.length === 1) {
+        setVdpFields([{ ...vdpFields[0], col: parsed.headers[0] }]);
+        setActiveVdpFieldId(vdpFields[0].id);
+      } else if (isExcel) {
+        setVdpFields(prev => prev.map((field, i) => parsed.headers.includes(field.col)
+          ? field
+          : { ...field, col: parsed.headers[Math.min(i, parsed.headers.length - 1)] }));
       }
     } catch (e) {
       console.error(e);
@@ -554,6 +693,8 @@ export default function PrepressToolsStudio({
     return {
       widthMm: wMm,
       heightMm: hMm,
+      ink: pageNum <= 24 ? sampleInk(c) : null,
+      exactWidth: vp1.width / MM_TO_PT, exactHeight: vp1.height / MM_TO_PT,
       dataUrl: c.toDataURL('image/jpeg', 0.9),
     };
   };
@@ -759,8 +900,9 @@ export default function PrepressToolsStudio({
 
   const formatBatchPreviewText = (batch, sampleMode = 'first') => {
     if (!batch || batch.mode === 'static') return '';
-    const start = parseInt(batch.start, 10) || 1;
-    const end = Math.max(start, parseInt(batch.end, 10) || start);
+    const start = Number(batch.start);
+    const step = Math.max(1, Number(batch.step) || 1);
+    const end = start + Math.floor(Math.max(0, batch.end - start) / step) * step;
     const pad = Math.max(1, parseInt(batch.pad, 10) || 1);
     const prefix = batch.prefix || '';
     const suffix = batch.suffix || '';
@@ -875,6 +1017,7 @@ export default function PrepressToolsStudio({
     const sendToImpose = exportMode === 'impose';
     const splitByBatch = exportMode === 'split-batch';
 
+    setError(null);
     setLoading(true);
     setProgressText('Đang tạo các trang đánh số nhảy...');
     try {
@@ -883,17 +1026,6 @@ export default function PrepressToolsStudio({
       const repeatParts = Math.min(5, Math.max(1, parseInt(numRepeatParts, 10) || 1));
       const sheetsPerBook = !sendToImpose && !splitByBatch ? Math.max(0, parseInt(numSheetsPerBook, 10) || 0) : 0;
       const base = (sourceFile?.name || 'Numbering').replace(/\.pdf$/i, '');
-
-      const getEmbeddedForPage = async (doc, cacheMap, rawIdx) => {
-        const safeIdx = Math.min(srcPages.length - 1, Math.max(0, parseInt(rawIdx, 10) || 0));
-        if (cacheMap.has(safeIdx)) return cacheMap.get(safeIdx);
-        const srcPage = srcPages[safeIdx];
-        const { width, height } = srcPage.getSize();
-        const embedded = await doc.embedPage(srcPage);
-        const entry = { embedded, width, height, pageIndex: safeIdx };
-        cacheMap.set(safeIdx, entry);
-        return entry;
-      };
 
       const drawBatchRecordOverlay = (targetPage, font, rec, itemWpt, itemHpt, originX, originY) => {
         if (numPerfEnabled) {
@@ -958,84 +1090,31 @@ export default function PrepressToolsStudio({
       const buildPdfForBatches = async (batchesList, allowCutAndStack) => {
         const outDoc = await PDFDocument.create();
         const font = await embedVietnameseFont(outDoc, numFontKey);
-        const embeddedCache = new Map();
+        const getEmbeddedForPage = createTemplateLoader(outDoc, srcPages);
         const { items: baseRecords } = expandNumberingBatches(batchesList, {
-          maxTotal: 10000,
           totalPages: srcPages.length,
         });
         if (baseRecords.length === 0) return outDoc;
         const expandedRecords = expandRecordsForMultiPart(baseRecords, repeatParts);
 
         if (allowCutAndStack && numCutAndStack && !sendToImpose) {
-          const firstMeta = await getEmbeddedForPage(outDoc, embeddedCache, baseRecords[0].pageIndex);
-          const sw = firstMeta.width;
-          const sh = firstMeta.height;
-          const sheetInfo = PAPER_SIZES[numSheetKey] || PAPER_SIZES.D330x480;
-          const sheetWpt = sheetInfo.width * MM_TO_PT;
-          const sheetHpt = sheetInfo.height * MM_TO_PT;
-          const marginPt = 8 * MM_TO_PT;
-          const gapPt = Math.max(0, Number(numGutterMm) || 0) * MM_TO_PT;
-          const cols = Math.max(1, Math.floor((sheetWpt - 2 * marginPt + gapPt) / (sw + gapPt)));
-          const rows = Math.max(1, Math.floor((sheetHpt - 2 * marginPt + gapPt) / (sh + gapPt)));
-          const perSheet = cols * rows;
-          const numSheets = computeMultiPartCutStackSheetCount(baseRecords.length, perSheet, repeatParts);
-          const totalBooks = sheetsPerBook > 0 ? Math.ceil(numSheets / sheetsPerBook) : 0;
-
-          const blockW = cols * sw + (cols - 1) * gapPt;
-          const blockH = rows * sh + (rows - 1) * gapPt;
-          const ox = (sheetWpt - blockW) / 2;
-          const oyTop = (sheetHpt + blockH) / 2;
-
-          for (let s = 0; s < numSheets; s++) {
-            if (sheetsPerBook > 0 && s % sheetsPerBook === 0) {
-              const bookIndex = Math.floor(s / sheetsPerBook) + 1;
-              const sheetStart = s + 1;
-              const sheetEnd = Math.min(numSheets, s + sheetsPerBook);
-              const firstEntry = expandedRecords[Math.min(expandedRecords.length - 1, s)];
-              const lastEntry = expandedRecords[Math.min(expandedRecords.length - 1, sheetEnd - 1)];
-              drawBookSlipSheetOnPdfDoc(outDoc, font, {
-                pageWpt: sheetWpt,
-                pageHpt: sheetHpt,
-                bookIndex,
-                totalBooks,
-                sheetStart,
-                sheetEnd,
-                totalSheets: numSheets,
-                rangeStartText: firstEntry?.item?.formattedText || firstEntry?.item?.batchLabel || '',
-                rangeEndText: lastEntry?.item?.formattedText || lastEntry?.item?.batchLabel || '',
-                repeatParts,
-                perSheet,
-                orderCode: numOrderCode,
-              });
-            }
-
-            const sheetPage = outDoc.addPage([sheetWpt, sheetHpt]);
-            for (let r = 0; r < rows; r++) {
-              for (let c = 0; c < cols; c++) {
-                const slotIdx = r * cols + c;
-                const itemIdx = slotIdx * numSheets + s;
-                if (itemIdx >= expandedRecords.length) continue;
-                const rec = expandedRecords[itemIdx].item;
-                const meta = await getEmbeddedForPage(outDoc, embeddedCache, rec.pageIndex);
-                const px = ox + c * (sw + gapPt);
-                const py = oyTop - (r + 1) * sh - r * gapPt;
-                sheetPage.drawPage(meta.embedded, { x: px, y: py, width: sw, height: sh });
-                drawBatchRecordOverlay(sheetPage, font, rec, sw, sh, px, py);
-              }
-            }
-
-            if ((s + 1) % 40 === 0 && s + 1 < numSheets) {
-              setProgressText(`Đang dàn trang Cut & Stack... (${s + 1}/${numSheets} tờ)`);
-              await new Promise((resolve) => setTimeout(resolve, 0));
-            }
-          }
+          await drawCutAndStack({
+            outDoc, font, entries: expandedRecords, repeatParts,
+            sheet: PAPER_SIZES[numSheetKey] || PAPER_SIZES.D330x480,
+            gutterMm: numGutterMm, sheetsPerBook, orderCode: numOrderCode,
+            getTemplate: (record) => getEmbeddedForPage(record.pageIndex),
+            drawOverlay: (page, entry, width, height, x, y) =>
+              drawBatchRecordOverlay(page, font, entry.item, width, height, x, y),
+            describe: (entry) => entry.item.formattedText || entry.item.batchLabel,
+            onProgress: setProgressText,
+          });
         } else {
           const totalTickets = expandedRecords.length;
           const totalBooks = sheetsPerBook > 0 ? Math.ceil(totalTickets / sheetsPerBook) : 0;
 
           for (let i = 0; i < totalTickets; i++) {
             const rec = expandedRecords[i].item;
-            const meta = await getEmbeddedForPage(outDoc, embeddedCache, rec.pageIndex);
+            const meta = await getEmbeddedForPage(rec.pageIndex);
             if (sheetsPerBook > 0 && i % sheetsPerBook === 0) {
               const bookIndex = Math.floor(i / sheetsPerBook) + 1;
               const sheetStart = i + 1;
@@ -1057,7 +1136,7 @@ export default function PrepressToolsStudio({
             }
 
             const pg = outDoc.addPage([meta.width, meta.height]);
-            pg.drawPage(meta.embedded, { x: 0, y: 0, width: meta.width, height: meta.height });
+            pg.drawPage(meta.embedded);
             drawBatchRecordOverlay(pg, font, rec, meta.width, meta.height, 0, 0);
 
             if ((i + 1) % 80 === 0 && i + 1 < totalTickets) {
@@ -1110,7 +1189,7 @@ export default function PrepressToolsStudio({
       }
     } catch (e) {
       console.error(e);
-      setError('Lỗi khi xuất file chạy số nhảy.');
+      setError(e instanceof RangeError ? e.message : 'Lỗi khi xuất file chạy số nhảy.');
     } finally {
       setLoading(false);
       setProgressText('');
@@ -1152,37 +1231,30 @@ export default function PrepressToolsStudio({
   // Export VDP PDF (Multi-template page switching per Excel row + Auto-fit + Align + Pure Black 100% K + Cut & Stack)
   const handleExportVdp = async (sendToImpose = false) => {
     if (!pdfBytes || parsedVdp.rows.length === 0) return;
-    const rowsToProcess = parsedVdp.rows.slice(0, 5000);
+    setError(null);
     const repeatParts = Math.min(5, Math.max(1, parseInt(vdpRepeatParts, 10) || 1));
-    const expandedRows = expandRecordsForMultiPart(rowsToProcess, repeatParts);
-    const totalExpanded = expandedRows.length;
+    const totalExpanded = parsedVdp.rows.length * repeatParts;
     const sheetsPerBook = !sendToImpose ? Math.max(0, parseInt(numSheetsPerBook, 10) || 0) : 0;
     const CHUNK_SIZE = 25;
 
     setLoading(true);
     setProgressText(`Đang trộn 0/${totalExpanded} bản ghi dữ liệu...`);
     try {
+      const expandedRows = expandRecordsForMultiPart(parsedVdp.rows, repeatParts);
       const srcDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
       const srcPages = srcDoc.getPages();
       const outDoc = await PDFDocument.create();
       const font = await embedVietnameseFont(outDoc, vdpFontKey);
-      const embeddedCache = new Map();
+      const digitFont = ranges && reference ? await embedReference(outDoc, reference.data) : font;
+      const getEmbeddedVdpPage = createTemplateLoader(outDoc, srcPages);
       const firstHeader = parsedVdp.headers[0] || '';
 
-      const getEmbeddedVdpPage = async (rawIdx) => {
-        const safeIdx = Math.min(srcPages.length - 1, Math.max(0, parseInt(rawIdx, 10) || 0));
-        if (embeddedCache.has(safeIdx)) return embeddedCache.get(safeIdx);
-        const srcPage = srcPages[safeIdx];
-        const { width, height } = srcPage.getSize();
-        const embedded = await outDoc.embedPage(srcPage);
-        const entry = { embedded, width, height, pageIndex: safeIdx };
-        embeddedCache.set(safeIdx, entry);
-        return entry;
-      };
-
-      const defaultMeta = await getEmbeddedVdpPage(vdpDefaultPageIndex);
-      const sw0 = defaultMeta.width;
-      const sh0 = defaultMeta.height;
+      const getRowTemplate = (row) => getEmbeddedVdpPage(row[templatePage] ?? resolveVdpTemplatePageIndex(row, {
+        pageColumn: vdpPageColumn,
+        pageMap: vdpPageMap,
+        defaultPageIndex: vdpDefaultPageIndex,
+        totalPages: srcPages.length,
+      }));
 
       const describeVdpEntry = (entry) => {
         if (!entry) return '';
@@ -1213,7 +1285,7 @@ export default function PrepressToolsStudio({
               font
             );
           } else {
-            drawAlignedTextTopAnchored(pg, font, val, {
+            drawAlignedTextTopAnchored(pg, f.id === 'serial' ? digitFont : font, val, {
               originY,
               itemHpt,
               xPt,
@@ -1229,85 +1301,21 @@ export default function PrepressToolsStudio({
       };
 
       if (vdpCutAndStack && !sendToImpose) {
-        const sheetInfo = PAPER_SIZES[vdpSheetKey] || PAPER_SIZES.D330x480;
-        const sheetWpt = sheetInfo.width * MM_TO_PT;
-        const sheetHpt = sheetInfo.height * MM_TO_PT;
-        const marginPt = 8 * MM_TO_PT;
-        const gapPt = Math.max(0, Number(vdpGutterMm) || 0) * MM_TO_PT;
-        const cols = Math.max(1, Math.floor((sheetWpt - 2 * marginPt + gapPt) / (sw0 + gapPt)));
-        const rows = Math.max(1, Math.floor((sheetHpt - 2 * marginPt + gapPt) / (sh0 + gapPt)));
-        const perSheet = cols * rows;
-        const numSheets = computeMultiPartCutStackSheetCount(rowsToProcess.length, perSheet, repeatParts);
-        const totalBooks = sheetsPerBook > 0 ? Math.ceil(numSheets / sheetsPerBook) : 0;
-
-        const blockW = cols * sw0 + (cols - 1) * gapPt;
-        const blockH = rows * sh0 + (rows - 1) * gapPt;
-        const ox = (sheetWpt - blockW) / 2;
-        const oyTop = (sheetHpt + blockH) / 2;
-
-        let processedCount = 0;
-        for (let s = 0; s < numSheets; s++) {
-          if (sheetsPerBook > 0 && s % sheetsPerBook === 0) {
-            const bookIndex = Math.floor(s / sheetsPerBook) + 1;
-            const sheetStart = s + 1;
-            const sheetEnd = Math.min(numSheets, s + sheetsPerBook);
-            const firstEntry = expandedRows[Math.min(expandedRows.length - 1, s)];
-            const lastEntry = expandedRows[Math.min(expandedRows.length - 1, sheetEnd - 1)];
-            drawBookSlipSheetOnPdfDoc(outDoc, font, {
-              pageWpt: sheetWpt,
-              pageHpt: sheetHpt,
-              bookIndex,
-              totalBooks,
-              sheetStart,
-              sheetEnd,
-              totalSheets: numSheets,
-              rangeStartText: describeVdpEntry(firstEntry),
-              rangeEndText: describeVdpEntry(lastEntry),
-              repeatParts,
-              perSheet,
-              orderCode: numOrderCode,
-            });
-          }
-
-          const sheetPage = outDoc.addPage([sheetWpt, sheetHpt]);
-          for (let r = 0; r < rows; r++) {
-            for (let c = 0; c < cols; c++) {
-              const slotIdx = r * cols + c;
-              const itemIdx = slotIdx * numSheets + s;
-              if (itemIdx >= totalExpanded) continue;
-
-              const entry = expandedRows[itemIdx];
-              const pageIdx = resolveVdpTemplatePageIndex(entry.item, {
-                pageColumn: vdpPageColumn,
-                pageMap: vdpPageMap,
-                defaultPageIndex: vdpDefaultPageIndex,
-                totalPages: srcPages.length,
-              });
-              const meta = await getEmbeddedVdpPage(pageIdx);
-              const px = ox + c * (sw0 + gapPt);
-              const py = oyTop - (r + 1) * sh0 - r * gapPt;
-              sheetPage.drawPage(meta.embedded, { x: px, y: py, width: sw0, height: sh0 });
-              drawVdpRowFields(sheetPage, entry.item, entry.logicalIndex, px, py, sh0);
-
-              processedCount++;
-              if (processedCount % CHUNK_SIZE === 0) {
-                setProgressText(`Đang trộn Cut & Stack... (${processedCount}/${totalExpanded} bản)`);
-                await new Promise((resolve) => setTimeout(resolve, 0));
-              }
-            }
-          }
-        }
+        await drawCutAndStack({
+          outDoc, font, entries: expandedRows, repeatParts,
+          sheet: PAPER_SIZES[vdpSheetKey] || PAPER_SIZES.D330x480,
+          gutterMm: vdpGutterMm, sheetsPerBook, orderCode: numOrderCode,
+          getTemplate: getRowTemplate,
+          drawOverlay: (page, entry, width, height, x, y) =>
+            drawVdpRowFields(page, entry.item, entry.logicalIndex, x, y, height),
+          describe: describeVdpEntry,
+          onProgress: setProgressText,
+        });
       } else {
         const totalBooks = sheetsPerBook > 0 ? Math.ceil(totalExpanded / sheetsPerBook) : 0;
         for (let i = 0; i < totalExpanded; i++) {
           const entry = expandedRows[i];
-          const pageIdx = resolveVdpTemplatePageIndex(entry.item, {
-            pageColumn: vdpPageColumn,
-            pageMap: vdpPageMap,
-            defaultPageIndex: vdpDefaultPageIndex,
-            totalPages: srcPages.length,
-          });
-          const meta = await getEmbeddedVdpPage(pageIdx);
+          const meta = await getRowTemplate(entry.item);
 
           if (sheetsPerBook > 0 && i % sheetsPerBook === 0) {
             const bookIndex = Math.floor(i / sheetsPerBook) + 1;
@@ -1330,7 +1338,7 @@ export default function PrepressToolsStudio({
           }
 
           const pg = outDoc.addPage([meta.width, meta.height]);
-          pg.drawPage(meta.embedded, { x: 0, y: 0, width: meta.width, height: meta.height });
+          pg.drawPage(meta.embedded);
           drawVdpRowFields(pg, entry.item, entry.logicalIndex, 0, 0, meta.height);
 
           if ((i + 1) % CHUNK_SIZE === 0 && i + 1 < totalExpanded) {
@@ -1358,7 +1366,7 @@ export default function PrepressToolsStudio({
       }
     } catch (e) {
       console.error(e);
-      setError('Lỗi khi xuất file trộn dữ liệu VDP.');
+      setError(e instanceof RangeError ? e.message : 'Lỗi khi xuất file trộn dữ liệu VDP.');
     } finally {
       setLoading(false);
       setProgressText('');
@@ -1387,7 +1395,7 @@ export default function PrepressToolsStudio({
       return Math.min(total - 1, Math.max(0, parseInt(activeNumBatch?.pageIndex, 10) || 0));
     }
     if (activeTool === 'vdp') {
-      return resolveVdpTemplatePageIndex(currentVdpPreviewRow, {
+      return currentVdpPreviewRow[templatePage] ?? resolveVdpTemplatePageIndex(currentVdpPreviewRow, {
         pageColumn: vdpPageColumn,
         pageMap: vdpPageMap,
         defaultPageIndex: vdpDefaultPageIndex,
@@ -2067,7 +2075,9 @@ export default function PrepressToolsStudio({
                               transform: `translateX(${fTranslateX})`,
                             }}
                           >
-                            {val}
+                            {reference && f.id === 'serial' && /^\d+$/.test(val)
+                              ? <DigitPreview face={reference.face} value={val} size={f.fontSizePt * scale / MM_TO_PT} max={f.maxWidthMm * scale}/>
+                              : val}
                           </div>
                         </React.Fragment>
                       );
@@ -2136,7 +2146,7 @@ export default function PrepressToolsStudio({
                   const count =
                     b.mode === 'static'
                       ? Math.max(0, parseInt(b.staticCount, 10) || 0)
-                      : Math.floor((Math.max(parseInt(b.start, 10) || 1, parseInt(b.end, 10) || 1) - (parseInt(b.start, 10) || 1)) / Math.max(1, parseInt(b.step, 10) || 1)) + 1;
+                      : Math.max(0, Math.floor((b.end - b.start) / Math.max(1, b.step)) + 1);
                   const summary =
                     b.mode === 'static'
                       ? `Không số ×${count}`
@@ -2253,7 +2263,6 @@ export default function PrepressToolsStudio({
                 <input
                   type="number"
                   min="1"
-                  max="5000"
                   value={activeNumBatch.staticCount}
                   onChange={(e) => updateActiveNumBatch({ staticCount: Math.max(1, parseInt(e.target.value, 10) || 1) })}
                   className="w-full bg-white border border-[#E2E8F0] rounded-md px-2 py-1.5 font-mono text-xs"
@@ -2271,11 +2280,11 @@ export default function PrepressToolsStudio({
                 </div>
                 <div>
                   <label className="text-[10px] text-[#64748B]">Từ số</label>
-                  <input type="number" value={activeNumBatch.start} onChange={(e) => updateActiveNumBatch({ start: parseInt(e.target.value, 10) || 1 })} className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 font-mono text-xs" />
+                  <input type="number" value={activeNumBatch.start} onChange={(e) => updateActiveNumBatch({ start: parseInt(e.target.value, 10) || 0 })} className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 font-mono text-xs" />
                 </div>
                 <div>
                   <label className="text-[10px] text-[#64748B]">Đến số</label>
-                  <input type="number" value={activeNumBatch.end} onChange={(e) => updateActiveNumBatch({ end: parseInt(e.target.value, 10) || 1 })} className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 font-mono text-xs" />
+                  <input type="number" value={activeNumBatch.end} onChange={(e) => updateActiveNumBatch({ end: parseInt(e.target.value, 10) || 0 })} className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 font-mono text-xs" />
                 </div>
                 <div>
                   <label className="text-[10px] text-[#64748B]">Số chữ số (đệm 0)</label>
@@ -2430,6 +2439,7 @@ export default function PrepressToolsStudio({
 
             {numCutAndStack && (
               <div className="grid grid-cols-2 gap-2 text-xs">
+                <p className="col-span-2 text-slate-600">Giữ kích thước gốc. Mỗi lần đổi khổ mẫu sẽ bắt đầu tờ mới.</p>
                 <select value={numSheetKey} onChange={(e) => setNumSheetKey(e.target.value)} className="border border-[#E2E8F0] rounded-md px-2 py-1.5 text-xs">
                   <option value="D330x480">330 × 480 mm</option>
                   <option value="SRA3">SRA3 (320 × 450)</option>
@@ -2653,7 +2663,12 @@ export default function PrepressToolsStudio({
 
         {activeTool === 'vdp' && (
           <>
-            <div className="flex flex-col gap-1">
+            <VdpRangePanel info={pageInfo} pairs={pairs} ranges={ranges} start={startRanges}
+              update={next => { setRanges(next); setVdpPreviewRow(0); }}
+              plan={rangePlan} useList={useList} setUseList={setUseList} preview={setVdpPreviewRow}
+              index={safeVdpPreviewIdx} applyReference={applyReference} referenceName={reference?.name}
+              stack={vdpCutAndStack} sheet={PAPER_SIZES[vdpSheetKey]} gap={vdpGutterMm} parts={vdpRepeatParts}/>
+            {!ranges && <div className="flex flex-col gap-1">
               <div className="flex items-center justify-between">
                 <label className="text-[11px] font-bold text-[#17212F]">Dữ liệu Excel / CSV ({parsedVdp.rows.length} dòng)</label>
                 <label className="text-[11px] font-semibold text-[#087F5B] hover:underline cursor-pointer">
@@ -2694,21 +2709,21 @@ export default function PrepressToolsStudio({
                   className="w-full border border-[#E2E8F0] rounded-md p-2 text-[11px] font-mono bg-[#F8FAFC]"
                 />
               )}
-            </div>
+            </div>}
 
-            {parsedVdp.rows.length > 0 && (
+            {!ranges && parsedVdp.rows.length > 0 && (
               <div className="flex items-center justify-between bg-[#F3F5F7] px-2.5 py-1.5 rounded-md text-xs">
                 <span className="text-[#64748B]">Xem trước dòng:</span>
                 <div className="flex items-center gap-1.5 font-mono">
                   <button onClick={() => setVdpPreviewRow((r) => Math.max(0, r - 1))} className="px-2 py-0.5 bg-white border border-[#E2E8F0] rounded cursor-pointer">‹</button>
-                  <span className="font-bold text-[#087F5B]">{vdpPreviewRow + 1}/{parsedVdp.rows.length}</span>
+                  <span className="font-bold text-[#087F5B]">{safeVdpPreviewIdx + 1}/{parsedVdp.rows.length}</span>
                   <button onClick={() => setVdpPreviewRow((r) => Math.min(parsedVdp.rows.length - 1, r + 1))} className="px-2 py-0.5 bg-white border border-[#E2E8F0] rounded cursor-pointer">›</button>
                 </div>
               </div>
             )}
 
             {/* Multi-template PDF page switching by Excel column (BIB chạy bộ / Đa mẫu) */}
-            {pageInfo && pageInfo.numPages > 1 && (
+            {!ranges && pageInfo && pageInfo.numPages > 1 && (
               <div className="flex flex-col gap-1.5 p-2.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-xs">
                 <div className="flex items-center justify-between gap-1">
                   <span className="font-bold text-[#17212F]">Đổi phôi nền theo cột Excel (BIB / Đa mẫu)</span>
@@ -2745,7 +2760,11 @@ export default function PrepressToolsStudio({
                             if (seen.length >= 16) break;
                           }
                           seen.forEach((val, idx) => {
-                            nextMap[val] = idx % pageInfo.numPages;
+                            nextMap[val] = resolveVdpTemplatePageIndex({ [col]: val }, {
+                              pageColumn: col,
+                              totalPages: pageInfo.numPages,
+                              defaultPageIndex: idx % pageInfo.numPages,
+                            });
                           });
                           setVdpPageMap(nextMap);
                         }
@@ -2769,7 +2788,12 @@ export default function PrepressToolsStudio({
                           {val}
                         </span>
                         <select
-                          value={vdpPageMap[val] ?? vdpDefaultPageIndex}
+                          value={resolveVdpTemplatePageIndex({ [vdpPageColumn]: val }, {
+                            pageColumn: vdpPageColumn,
+                            pageMap: vdpPageMap,
+                            defaultPageIndex: vdpDefaultPageIndex,
+                            totalPages: pageInfo.numPages,
+                          })}
                           onChange={(e) =>
                             setVdpPageMap((prev) => ({ ...prev, [val]: Number(e.target.value) || 0 }))
                           }
@@ -2806,10 +2830,11 @@ export default function PrepressToolsStudio({
                 </label>
               </div>
               <select
-                value={vdpFontKey}
-                onChange={(e) => setVdpFontKey(e.target.value)}
+                value={ranges && reference ? 'reference' : vdpFontKey}
+                onChange={(e) => {setReference(null);setVdpFontKey(e.target.value);}}
                 className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 text-xs bg-white"
               >
+                {ranges && reference && <option value="reference">{reference.name} · Số theo PDF</option>}
                 {availableFonts.map((item) => (
                   <option key={item.key} value={item.key}>
                     {item.label}
@@ -2897,7 +2922,7 @@ export default function PrepressToolsStudio({
                           <option key={h} value={h}>{h}</option>
                         ))}
                       </select>
-                      <button
+                      <button hidden={f.id === 'serial'}
                         onClick={(e) => {
                           e.stopPropagation();
                           setVdpFields((p) => p.filter((x) => x.id !== f.id));
@@ -2988,7 +3013,7 @@ export default function PrepressToolsStudio({
                           <label className="text-[10px] text-[#64748B]">Mẫu ghép (tuỳ chọn, để trống = cột đã chọn)</label>
                           <input
                             type="text"
-                            value={f.template || ''}
+                            disabled={f.id === 'serial'} value={f.template || ''}
                             onChange={(e) => setVdpFields((p) => p.map((x) => (x.id === f.id ? { ...x, template: e.target.value } : x)))}
                             placeholder={`VD: {{stt}} - {{${f.col || 'HoTen'}}}`}
                             className="w-full border border-[#E2E8F0] rounded px-1.5 py-1 text-[11px] font-mono bg-white"
@@ -3039,6 +3064,7 @@ export default function PrepressToolsStudio({
 
             {vdpCutAndStack && (
               <div className="grid grid-cols-2 gap-2 text-xs">
+                <p className="col-span-2 text-slate-600">Giữ kích thước gốc. Mỗi lần đổi khổ mẫu sẽ bắt đầu tờ mới.</p>
                 <select value={vdpSheetKey} onChange={(e) => setVdpSheetKey(e.target.value)} className="border border-[#E2E8F0] rounded-md px-2 py-1.5 text-xs">
                   <option value="D330x480">330 × 480 mm</option>
                   <option value="SRA3">SRA3 (320 × 450)</option>

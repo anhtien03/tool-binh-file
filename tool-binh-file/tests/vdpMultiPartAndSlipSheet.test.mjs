@@ -15,8 +15,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { PDFDocument, rgb } from 'pdf-lib';
+import { PDFDocument, degrees, rgb } from 'pdf-lib';
 import { MM_TO_PT } from '../resources/js/engine/impositionEngine.js';
+import { expandNumberingBatches } from '../resources/js/engine/vdpEngine.js';
 import {
   DEFAULT_PDF_FONT_KEY,
   embedVietnameseFont,
@@ -47,6 +48,8 @@ function decodeAllPdfStreams(pdfDoc) {
   return chunks.join('\n');
 }
 
+import {planRanges, templatePage, stackGrid} from '../resources/js/engine/vdpRanges.js';
+
 function loadStudioPureHelpers() {
   const startTag = '// @pure-vdp-ncr-helpers-start';
   const endTag = '// @pure-vdp-ncr-helpers-end';
@@ -58,19 +61,90 @@ function loadStudioPureHelpers() {
   const factory = new Function(
     'deps',
     `
-    const { PDFDocument, rgb, MM_TO_PT, normalizeVietnamesePdfText } = deps;
+    const { PDFDocument, rgb, MM_TO_PT, normalizeVietnamesePdfText, stackGrid } = deps;
     ${helperCode}
     return {
       expandRecordsForMultiPart,
       computeMultiPartCutStackSheetCount,
+      drawCutAndStack,
+      createTemplateLoader,
       drawTicketPerforationOnPdfPage,
       drawBookSlipSheetOnPdfDoc,
       splitPdfDocIntoRipChunks,
     };
     `
   );
-  return factory({ PDFDocument, rgb, MM_TO_PT, normalizeVietnamesePdfText });
+  return factory({ PDFDocument, rgb, MM_TO_PT, normalizeVietnamesePdfText, stackGrid });
 }
+
+test('Numbering keeps all batches above 10,000 and never silently truncates a limited export', () => {
+  const batches = [{ start: 1, end: 6000 }, { start: 6001, end: 12000 }, { mode: 'static', staticCount: 3 }];
+  const { items } = expandNumberingBatches(batches);
+  assert.equal(items.length, 12003);
+  assert.equal(items[11999].value, 12000);
+  assert.equal(items.at(-1).mode, 'static');
+  assert.throws(() => expandNumberingBatches(batches, { maxTotal: 10000 }), RangeError);
+  assert.throws(() => expandNumberingBatches([{ start: 5, end: 1 }]), RangeError);
+});
+
+test('Cut & Stack recovers every serial on the correct artwork after collating 50 sheets', async () => {
+  const {drawCutAndStack, expandRecordsForMultiPart, createTemplateLoader} = loadStudioPureHelpers();
+  const source = await PDFDocument.create();
+  const outDoc = await PDFDocument.create();
+  for (const id of ['A','B']) source.addPage([155*MM_TO_PT,75*MM_TO_PT]).drawText(id);
+  const {rows} = planRanges([{page:0,from:'001',to:'304'},{page:1,from:'001',to:'296'}],2);
+  const load = createTemplateLoader(outDoc,source.getPages());
+  const stacks = Array.from({length:12},()=>[]);
+  let count = 0;
+  await drawCutAndStack({
+    outDoc, repeatParts:1, sheet:{width:330,height:480}, gutterMm:2,
+    entries:expandRecordsForMultiPart(rows,1),
+    getTemplate:row=>load(row[templatePage]),
+    drawOverlay:(_,entry)=>stacks[count++ % 12].push(entry.item),
+  });
+  assert.equal(outDoc.getPageCount(),50);
+  assert.deepEqual(stacks.flat(),rows);
+  assert.equal(stacks[6][3].STT,'304');
+  assert.equal(stacks[6][4].STT,'001');
+});
+
+test('Cut & Stack preserves template sizes, row order and NCR sets across size changes', async () => {
+  const { drawCutAndStack, expandRecordsForMultiPart, createTemplateLoader } = loadStudioPureHelpers();
+  const source = await PDFDocument.create();
+  const outDoc = await PDFDocument.create();
+  for (const [w, h] of [[105, 50], [65, 90], [350, 460]]) {
+    const page = source.addPage([w * MM_TO_PT, h * MM_TO_PT]);
+    page.drawText('Test');
+  }
+  source.getPage(1).setRotation(degrees(90));
+  const getTemplate = createTemplateLoader(outDoc, source.getPages());
+  const rows = [...Array(17).fill(0), 1, 0];
+  const order = [];
+  const params = {
+    outDoc, repeatParts: 2, sheet: { width: 330, height: 480 }, gutterMm: 2,
+    entries: expandRecordsForMultiPart(rows, 2),
+    getTemplate,
+    drawOverlay(page, entry, width, height, x, y) {
+      assert.equal(width, (entry.item === 0 ? 105 : 90) * MM_TO_PT);
+      assert.equal(height, (entry.item === 0 ? 50 : 65) * MM_TO_PT);
+      assert.ok(x >= 8 * MM_TO_PT && y >= 8 * MM_TO_PT);
+      assert.ok(x + width <= page.getWidth() - 8 * MM_TO_PT);
+      assert.ok(y + height <= page.getHeight() - 8 * MM_TO_PT);
+      order.push(entry.logicalIndex);
+    },
+  };
+  await drawCutAndStack(params);
+  assert.equal(outDoc.getPageCount(), 8);
+  assert.deepEqual(order.slice(0, 9), [0, 2, 4, 6, 8, 10, 12, 14, 16]);
+  assert.deepEqual(order.slice(-4), [17, 17, 18, 18]);
+  assert.deepEqual(order.sort((a, b) => a - b), params.entries.map(entry => entry.logicalIndex));
+  const reloaded = await PDFDocument.load(await outDoc.save());
+  assert.equal(reloaded.getPageCount(), 8);
+  await assert.rejects(drawCutAndStack({
+    ...params, entries: expandRecordsForMultiPart([0, 2], 2),
+  }), /Trang 3 .*vượt vùng in/);
+  assert.equal(outDoc.getPageCount(), 8);
+});
 
 test('PrepressToolsStudio.jsx has zero legacy #146C53 tokens and uses unified #087F5B', () => {
   assert.doesNotMatch(

@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   QR_QUIET_ZONE_MODULES,
+  decodeTabularText,
   encodeQrMatrix,
   parseExcelFile,
   parseTabularData,
@@ -20,6 +21,13 @@ import {
 } from '../resources/js/engine/vdpEngine.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
+test('Excel Unicode TXT preserves STT strings separately from the stt counter', () => {
+  const bytes = Buffer.from('\uFEFFSTT\r\n001\r\n099\r\n304\r\n\r\n', 'utf16le');
+  const { headers, rows } = parseTabularData(decodeTabularText(bytes));
+  assert.deepEqual(headers, ['STT']);
+  assert.deepEqual(rows.map(row => row.STT), ['001', '099', '304']);
+  assert.equal(renderVdpTemplate('{{STT}} / {{stt}}', rows[0], 0), '001 / 1');
+});
 const STUDIO_PATH = path.join(ROOT, 'resources', 'js', 'components', 'PrepressToolsStudio.jsx');
 
 test('parseTabularData handles RFC-4180 CSV (quoted commas, escaped quotes, multiline cells, UTF-8 BOM)', () => {
