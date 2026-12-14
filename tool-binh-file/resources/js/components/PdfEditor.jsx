@@ -479,7 +479,7 @@ export default function PdfEditor() {
   const [allowRotationMode, setAllowRotationMode] = useState(ROTATION_MODES.ROT_90_180);
   const [smartClusterMode, setSmartClusterMode] = useState(CLUSTER_MODES.NONE);
   const [selectedImpositionOptionId, setSelectedImpositionOptionId] = useState(null);
-  const [v1FillSpareSlots, setV1FillSpareSlots] = useState(false);
+  const [v1FillSpareSlots, setV1FillSpareSlots] = useState(true);
   const [v1RepeatCompleteSets, setV1RepeatCompleteSets] = useState(false);
   const [orderIdByPage, setOrderIdByPage] = useState({});
   // --- Phase 1: Raster PNG/JPG Export & Preset JSON Import ---
@@ -1582,9 +1582,12 @@ export default function PdfEditor() {
     setCurrentSheetIndex(0);
     setZoom(1);
     setFocusRectMm(null);
-    if (v1StickerPayload?.samplePdf) setStickerAutoFillSheet(false);
-    else if (nextCollation === 'stepAndRepeat') setStickerAutoFillSheet(true);
-    if (nextCollation === 'stepAndRepeat') setV1RepeatCompleteSets(false);
+    if (nextCollation === 'stepAndRepeat') {
+      setStickerAutoFillSheet(true);
+      setV1RepeatCompleteSets(false);
+    } else if (v1StickerPayload?.samplePdf) {
+      setStickerAutoFillSheet(false);
+    }
     if (waitingForStickerLayout) {
       setInspectorTab('basic');
       setShowSettingsPanel(true);
@@ -4304,7 +4307,7 @@ export default function PdfEditor() {
               setV1PageRunCounts(initRuns);
               setShowStickerQtyTable(pagesList.length > 1);
               setStickerQtyInput('');
-              setStickerAutoFillSheet(!payload.samplePdf && (isSinglePageSingleSkuHandoff || collation === 'stepAndRepeat'));
+              setStickerAutoFillSheet(isSinglePageSingleSkuHandoff || collation === 'stepAndRepeat');
               setMarginIncludesMarks(true);
               const is320x330 =
                 Math.abs((payload?.sourceSizeMm?.w || 0) - 320) < 3 &&
@@ -4379,7 +4382,7 @@ export default function PdfEditor() {
               setStickerShape('pdfContour');
               setStickerLayout(wantFreeformNest ? 'nesting' : 'optimal');
               if (!isSinglePageSingleSkuHandoff) {
-                setV1FillSpareSlots(false);
+                setV1FillSpareSlots(true);
                 setV1BleedOverlapConfirmed(false);
                 setV1BleedOverlapJustification('');
               } else if (wantFreeformNest) {
@@ -7512,7 +7515,9 @@ export default function PdfEditor() {
                     {collation === 'stepAndRepeat' && v1SelectedPages.length > 1 ? (
                       <div className="rounded-lg border border-emerald-200 bg-emerald-50/80 px-2.5 py-2 text-[10.5px] text-emerald-900 leading-snug">
                         <strong>Mỗi tờ một mẫu.</strong>{' '}
-                        {stickerAutoFillSheet ? 'Mỗi mẫu được nhân đầy tờ theo khổ giấy.' : 'Số tem trên tờ tính theo số lượng đã nhập cho từng mẫu.'}
+                        {stickerAutoFillSheet
+                          ? 'Hệ thống tự động dàn đầy tờ tối ưu theo khổ giấy.'
+                          : 'Số tem trên tờ tính theo số lượng đã nhập (tự lấp đầy chỗ trống trên tờ).'}
                       </div>
                     ) : (
                       v1CanRepeatCompleteSets && (
@@ -7595,16 +7600,6 @@ export default function PdfEditor() {
                         </label>
                       )
                     )}
-                    <label className="flex items-center gap-2 rounded-lg border border-emerald-200/80 bg-emerald-50/60 px-2.5 py-1.5 text-[11px] font-semibold text-[#064E3B] cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={v1FillSpareSlots}
-                        disabled={v1RepeatCompleteSetsActive}
-                        onChange={(e) => setV1FillSpareSlots(e.target.checked)}
-                        className="accent-[#087F5B]"
-                      />
-                      <span>Lấp chỗ trống bằng nhãn dự phòng (không tốn thêm tờ)</span>
-                    </label>
 
                     {v1PlanState?.multiShapeNestMeta?.active && (() => {
                       const mn = v1PlanState.multiShapeNestMeta;
