@@ -207,8 +207,13 @@ export function buildStickerPreflightReport(plan) {
   for (const check of plan.previewPlan?.jobChecks || []) {
     if (check.level !== 'warn') continue;
     if (check.id === 'high_spare_overrun') {
-      const reqTotal = Number(plan.summary?.requestedTotal) || 0;
-      const modelCount = Math.max(1, plan.jobs?.length || 1);
+      const reqFromDetail = Number(String(check.detail || '').match(/Đặt\s+(\d+)/i)?.[1]) || 0;
+      const reqTotal =
+        Number(plan.summary?.requestedTotal) ||
+        Number(plan.wasteMetrics?.requestedTotal) ||
+        Number(plan.previewPlan?.summary?.totalNeededItems) ||
+        reqFromDetail;
+      const modelCount = Math.max(1, plan.jobs?.length || plan.previewPlan?.sheets?.length || 1);
       const isDefaultAutoFill =
         Boolean(plan.completeSetFill) ||
         plan.uiParams?.stickerAutoFillSheet === true ||
