@@ -2989,7 +2989,11 @@ export async function buildV1StickerTabPlan({
       const firstTpl = sheetTemplates[0];
       const totalPhysicalSheets = sheetTemplates.reduce((sum, t) => sum + (t.runCount || 1), 0);
       const totalProducedStickers = previewPlan.summary.totalPlacedItems;
-      const activeRot = firstTpl?.gridSpec?.rotationDeg || 0;
+      const firstPlacements = checkpoint.batchPlan.impositionPlan.sheets[0]?.placements || [];
+      const firstAngle = firstPlacements[0]?.rotationDeg;
+      const activeRot = firstAngle != null && firstPlacements.every(p => p.rotationDeg === firstAngle)
+        ? firstAngle
+        : firstTpl?.gridSpec?.rotationDeg || 0;
       const matchedOptionWhenNotSmartPath = !useSmartBlueprintPath
         ? smartPlanResult.options.find(
           (o) =>
@@ -3081,7 +3085,7 @@ export async function buildV1StickerTabPlan({
           completeSetGridCapacity,
           columns: firstTpl?.gridSpec?.columns || 0,
           rows: firstTpl?.gridSpec?.rows || 0,
-          rotationDeg: firstTpl?.gridSpec?.rotationDeg || 0,
+          rotationDeg: activeRot,
           stickersPerSheet: previewPlan.stats.pagesPerSheet,
           totalSheets: previewPlan.totalSheets,
           physicalSheets: totalPhysicalSheets,

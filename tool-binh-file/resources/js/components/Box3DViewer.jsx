@@ -1,4 +1,5 @@
 import React, { forwardRef, memo, useEffect, useImperativeHandle, useRef } from 'react';
+import { frameBox } from '../engine/boxCamera';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
@@ -363,6 +364,9 @@ const Box3DViewer = forwardRef(function Box3DViewer(
     innerArtworkDataUrl = null,
     cameraPreset = 'iso',
     autoRotate = false,
+    showGrid = true,
+    onOrbit,
+    viewRevision = 0,
     showEdges = true,
     showLabels3D = true,
     hoveredPanelId = null,
@@ -371,6 +375,8 @@ const Box3DViewer = forwardRef(function Box3DViewer(
   ref
 ) {
   const mountRef = useRef(null);
+  const orbitRef = useRef(onOrbit);
+  orbitRef.current = onOrbit;
   const stateRef = useRef({
     animNodes: [],
     panelMeshMap: new Map(),
@@ -383,11 +389,16 @@ const Box3DViewer = forwardRef(function Box3DViewer(
   });
 
   useImperativeHandle(ref, () => ({
+    fit: () => {
+      stateRef.current.follow = true;
+      frameBox(stateRef.current);
+    },
     // Apply fold progress directly to the 3D scene (no React re-render) — used by the fold animation loop
     setFold: (p) => {
       const { animNodes, rootWrapper } = stateRef.current;
       if (!rootWrapper || !dieline) return;
       applyFoldToNodes(animNodes, rootWrapper, dieline.uprightRotateX || 0, p);
+      frameBox(stateRef.current, null, stateRef.current.follow);
       stateRef.current.invalidate?.();
     },
     capturePng: (transparent = true) => {
@@ -468,11 +479,11 @@ const Box3DViewer = forwardRef(function Box3DViewer(
     controls.minDistance = 60;
     controls.maxDistance = 1400;
 
-    const ambient = new THREE.AmbientLight(0xffffff, 0.85);
+    const ambient = new THREE.HemisphereLight(0xffffff, 0xdfe6f0, 1.55);
     scene.add(ambient);
 
-    const keyLight = new THREE.DirectionalLight(0xffffff, 0.9);
-    keyLight.position.set(260, 420, 240);
+    const keyLight = new THREE.DirectionalLight(0xfff9ee, 1.75);
+    keyLight.position.set(-160, 420, 320);
     keyLight.castShadow = !isSoftwareGL;
     keyLight.shadow.mapSize.set(1024, 1024);
     // Bias values remove "shadow acne" (the striped moiré bands on panels)
@@ -491,7 +502,10 @@ const Box3DViewer = forwardRef(function Box3DViewer(
     fillLight.position.set(-220, 150, -180);
     scene.add(fillLight);
 
-    const grid = new THREE.GridHelper(600, 24, 0xcbd5e1, 0xe2e8f0);
+    const grid = new THREE.GridHelper(1000, 40, 0xb6c5c7, 0xcbd5d9);
+    grid.material.transparent = true;
+    grid.material.opacity = .52;
+    grid.material.depthWrite = false;
     grid.position.y = -95;
     scene.add(grid);
 
@@ -511,6 +525,13 @@ const Box3DViewer = forwardRef(function Box3DViewer(
     stateRef.current.controls = controls;
     stateRef.current.renderer = renderer;
     stateRef.current.grid = grid;
+    stateRef.current.ground = ground;
+    stateRef.current.follow = true;
+    const beginInteraction = () => {
+      stateRef.current.follow = false;
+      orbitRef.current?.();
+    };
+    controls.addEventListener('start', beginInteraction);
 
     // On-demand rendering: only draw a frame when something actually changed
     // (camera move, damping settle, auto-rotate, fold change, texture load, hover highlight).
@@ -540,6 +561,7 @@ const Box3DViewer = forwardRef(function Box3DViewer(
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      frameBox(stateRef.current, null, stateRef.current.follow);
       invalidate();
     };
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(handleResize) : null;
@@ -551,6 +573,7 @@ const Box3DViewer = forwardRef(function Box3DViewer(
       if (ro) ro.disconnect();
       window.removeEventListener('resize', handleResize);
       controls.removeEventListener('change', invalidate);
+      controls.removeEventListener('start', beginInteraction);
       controls.dispose();
       disposeObject3D(stateRef.current.rootWrapper);
       ground.geometry.dispose();
@@ -559,17 +582,20 @@ const Box3DViewer = forwardRef(function Box3DViewer(
       grid.material.dispose();
       renderer.dispose();
       renderer.forceContextLoss?.();
+      renderer.domElement.remove();
+      stateRef.current.rootWrapper = null;
     };
   }, []);
 
   useEffect(() => {
+    if (stateRef.current.grid) stateRef.current.grid.visible = showGrid;
     const { controls } = stateRef.current;
     if (controls) {
       controls.autoRotate = autoRotate;
       controls.autoRotateSpeed = 1.8;
     }
     stateRef.current.invalidate?.();
-  }, [autoRotate]);
+  }, [autoRotate, showGrid]);
 
   useEffect(() => {
     const { scene, rootWrapper } = stateRef.current;
@@ -622,6 +648,7 @@ const Box3DViewer = forwardRef(function Box3DViewer(
       if (!url) return;
       const loader = new THREE.TextureLoader();
       loader.load(url, (tex) => {
+        if (stateRef.current.rootWrapper !== wrapper) { tex.dispose(); return; }
         tex.colorSpace = THREE.SRGBColorSpace;
         tex.anisotropy = stateRef.current.isSoftwareGL ? 1 : 4;
         for (const entry of panelMeshMap.values()) {
@@ -644,6 +671,7 @@ const Box3DViewer = forwardRef(function Box3DViewer(
     stateRef.current.panelMeshMap = panelMeshMap;
 
     applyFoldToNodes(animNodes, wrapper, dieline.uprightRotateX || 0, foldProgress);
+    frameBox(stateRef.current, null, false);
     stateRef.current.invalidate?.();
   }, [dieline, materialKey, finishMode, artworkDataUrl, innerArtworkDataUrl, showEdges, showLabels3D]);
 
@@ -664,25 +692,20 @@ const Box3DViewer = forwardRef(function Box3DViewer(
     const { animNodes, rootWrapper } = stateRef.current;
     if (!rootWrapper || !dieline) return;
     applyFoldToNodes(animNodes, rootWrapper, dieline.uprightRotateX || 0, foldProgress);
+    frameBox(stateRef.current, null, stateRef.current.follow);
     stateRef.current.invalidate?.();
   }, [foldProgress, dieline]);
 
   useEffect(() => {
-    const { camera, controls } = stateRef.current;
-    if (!camera || !controls) return;
-    const d = Math.max(dieline?.params?.L || 80, dieline?.params?.H || 120, dieline?.params?.W || 50) * 2.4;
-    if (cameraPreset === 'front') camera.position.set(0, 15, d);
-    else if (cameraPreset === 'back') camera.position.set(0, 15, -d);
-    else if (cameraPreset === 'left') camera.position.set(-d, 15, 0);
-    else if (cameraPreset === 'right') camera.position.set(d, 15, 0);
-    else if (cameraPreset === 'top') camera.position.set(0, d * 1.15, 8);
-    else if (cameraPreset === 'bottom') camera.position.set(0, -d * 1.15, 8);
-    else camera.position.set(d * 0.78, d * 0.65, d * 0.85);
+    if (cameraPreset === 'free') return;
+    stateRef.current.follow = true;
+    frameBox(stateRef.current, cameraPreset);
+  }, [cameraPreset, viewRevision]);
 
-    controls.target.set(0, 0, 0);
-    controls.update();
-    stateRef.current.invalidate?.();
-  }, [cameraPreset]);
+  useEffect(() => {
+    stateRef.current.follow = true;
+    frameBox(stateRef.current);
+  }, [dieline]);
 
   // Hover raycast: throttled to 1 per frame, skipped while dragging (orbiting), and only
   // notifies the parent when the hovered panel actually changes (avoids re-rendering the whole studio).
@@ -723,7 +746,7 @@ const Box3DViewer = forwardRef(function Box3DViewer(
           onHoverPanel?.(null);
         }
       }}
-      className="w-full h-full min-h-[480px] cursor-grab active:cursor-grabbing"
+      className="absolute inset-0 overflow-hidden cursor-grab active:cursor-grabbing"
     />
   );
 });
