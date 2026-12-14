@@ -126,3 +126,33 @@ test('BLEED_WIDTH ignores harmless concave pocket fill (min >= target) and only 
   const thinReport = buildStickerPreflightReport(mkPlan(1.45, 2.0, 0.55));
   assert.equal(thinReport.issues.some((i) => i.code === 'BLEED_WIDTH'), true);
 });
+
+test('high_spare_overrun is hidden on auto-fill/default qty and shown as calm info when explicit order qty is entered', () => {
+  const mkJobCheckPlan = ({ requestedTotal, stickerAutoFillSheet = false }) => ({
+    supported: true,
+    uiParams: { stickerAutoFillSheet },
+    jobs: [{ jobId: 'J1' }, { jobId: 'J2' }],
+    summary: { requestedTotal },
+    checkpoint: { batchPlan: { impositionPlan: { sheets: [] } } },
+    previewPlan: {
+      jobChecks: [
+        {
+          id: 'high_spare_overrun',
+          level: 'warn',
+          title: 'Nhãn dự phòng / dư cao (+2954 tem, +14770%)',
+          detail: 'Đặt 20 → In 2974 (+2954 nhãn dự phòng). Kiểm tra lại số lượng đặt hoặc phương án ghép N-Up.',
+        },
+      ],
+    },
+  });
+
+  // Auto-fill or default 1-per-model -> hidden
+  assert.equal(buildStickerPreflightReport(mkJobCheckPlan({ requestedTotal: 2, stickerAutoFillSheet: false })).issues.length, 0);
+  assert.equal(buildStickerPreflightReport(mkJobCheckPlan({ requestedTotal: 100, stickerAutoFillSheet: true })).issues.length, 0);
+
+  // Explicit order quantity (50 > 2 models, not auto-fill) -> calm info reminder without +14770%
+  const explicitReport = buildStickerPreflightReport(mkJobCheckPlan({ requestedTotal: 50, stickerAutoFillSheet: false }));
+  assert.equal(explicitReport.issues.length, 1);
+  assert.equal(explicitReport.issues[0].severity, 'info');
+  assert.doesNotMatch(explicitReport.issues[0].title, /%/);
+});

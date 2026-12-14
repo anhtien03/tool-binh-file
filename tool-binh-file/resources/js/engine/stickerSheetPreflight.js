@@ -206,7 +206,23 @@ export function buildStickerPreflightReport(plan) {
   for (const sheet of sheets) for (const issue of sheet.issues) append(issue, sheet.sheetIndex);
   for (const check of plan.previewPlan?.jobChecks || []) {
     if (check.level !== 'warn') continue;
-    if (check.id === 'high_spare_overrun' && plan.completeSetFill) continue;
+    if (check.id === 'high_spare_overrun') {
+      const reqTotal = Number(plan.summary?.requestedTotal) || 0;
+      const modelCount = Math.max(1, plan.jobs?.length || 1);
+      const isDefaultAutoFill =
+        Boolean(plan.completeSetFill) ||
+        plan.uiParams?.stickerAutoFillSheet === true ||
+        (reqTotal > 0 && reqTotal <= modelCount);
+      if (isDefaultAutoFill) continue;
+      const spareMatch = String(check.title || '').match(/\+(\d+)\s*tem/i);
+      const cleanTitle = spareMatch ? `Dư ${spareMatch[1]} tem để lấp đầy tờ` : 'Có tem dư lấp đầy tờ';
+      const cleanDetail = String(check.detail || '').replace(
+        /Kiểm tra lại số lượng đặt hoặc phương án ghép N-Up\.?/i,
+        'Lấp đầy tờ không tốn thêm giấy; có thể ghép nhiều mẫu chung tờ nếu muốn tiết kiệm giấy hơn.'
+      );
+      append({ code: check.id, severity: 'info', title: cleanTitle, detail: cleanDetail });
+      continue;
+    }
     if (check.id === 'low_2dao_cut_gap' && (grouped.has('CUT_COLLISION') || grouped.has('CUT_GAP_VIOLATION'))) continue;
     append({ code: check.id, severity: 'warning', title: check.title, detail: check.detail });
   }
