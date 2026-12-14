@@ -4,21 +4,29 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 
-export const PAPER_MATERIALS = {
-  ivory: { name: 'Ivory Trắng (300gsm)', outer: 0xf8fafc, inner: 0xe2e8f0, edge: 0xe2e8f0, roughness: 0.55 },
-  bristol: { name: 'Bristol Mịn (350gsm)', outer: 0xffffff, inner: 0xf1f5f9, edge: 0xe2e8f0, roughness: 0.45 },
-  duplex: { name: 'Duplex Trắng/Xám', outer: 0xf8fafc, inner: 0x94a3b8, edge: 0x94a3b8, roughness: 0.65 },
-  kraft: { name: 'Kraft Nâu (320gsm)', outer: 0xc29b6e, inner: 0xa67c52, edge: 0x8b6239, roughness: 0.85 },
-  matteBlack: { name: 'Đen Nhám Cao Cấp', outer: 0x1e293b, inner: 0x0f172a, edge: 0x1e293b, roughness: 0.75 },
-};
+import { PAPER_MATERIALS, FINISH_MODES } from '../engine/boxMaterials';
+import { checkFlaps, paperPrisms } from '../engine/boxInterference';
+export { PAPER_MATERIALS, FINISH_MODES };
 
-export const FINISH_MODES = {
-  standard: { name: 'Giấy tự nhiên', roughnessMul: 1.0, metalness: 0.02 },
-  matte: { name: 'Cán mờ (Matte)', roughnessMul: 1.15, metalness: 0.01 },
-  gloss: { name: 'Cán bóng (Gloss)', roughnessMul: 0.25, metalness: 0.1 },
-  foilGold: { name: 'Ép kim Vàng (Foil)', roughnessMul: 0.22, metalness: 0.72, tint: 0xfbbf24 },
-  foilSilver: { name: 'Ép kim Bạc (Foil)', roughnessMul: 0.2, metalness: 0.78, tint: 0xe2e8f0 },
-};
+// Neutral studio with two large softboxes for the varnish and metallic reflections.
+function studioLighting(renderer) {
+  const canvas = document.createElement('canvas');
+  canvas.width=512;
+  canvas.height=256;
+  const ctx=canvas.getContext('2d');
+  ctx.fillStyle='#56616e';
+  ctx.fillRect(0,0,512,256);
+  ctx.fillStyle='#fff';
+  for (const x of [44,208,382]) ctx.fillRect(x,44,42,96);
+  ctx.fillRect(0,0,512,32);
+  const texture=new THREE.CanvasTexture(canvas);
+  texture.colorSpace=THREE.SRGBColorSpace;
+  const generator=new THREE.PMREMGenerator(renderer);
+  const target=generator.fromEquirectangular(texture);
+  generator.dispose();
+  texture.dispose();
+  return target;
+}
 
 function createLabelSprite(text) {
   const canvas = document.createElement('canvas');
@@ -34,14 +42,14 @@ function createLabelSprite(text) {
   ctx.stroke();
 
   ctx.fillStyle = '#17212F';
-  ctx.font = 'bold 22px Inter, Segoe UI, sans-serif';
+  ctx.font = 'bold 26px Inter, Segoe UI, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(text, 128, 33);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false });
   const sprite = new THREE.Sprite(mat);
   sprite.scale.set(28, 7, 1);
   sprite.renderOrder = 10;
@@ -137,7 +145,7 @@ function buildSolidPanelMesh(
   group.add(mesh);
 
   if (nodeId) {
-    panelMeshMap.set(nodeId, { mats: [pInner, pOuter, pEdge], label: panelLabel, dims: panelDims });
+    panelMeshMap.set(nodeId, { mesh, prisms: paperPrisms(localPoly, thicknessMm || t), mats: [pInner, pOuter, pEdge], label: panelLabel, dims: panelDims });
   }
 
   if (showLabels3D && panelLabel && panelDims && panelDims.w >= 20 && panelDims.h >= 16) {
@@ -149,7 +157,8 @@ function buildSolidPanelMesh(
     lcx /= localPoly.length;
     lcy /= localPoly.length;
     const sprite = createLabelSprite(panelLabel);
-    sprite.position.set(lcx, -t / 2 - 4, lcy);
+    sprite.position.set(lcx, 0, lcy);
+    panelMeshMap.get(nodeId).sprite = sprite;
     group.add(sprite);
   }
 
@@ -176,6 +185,34 @@ function buildSolidPanelMesh(
   }
 
   return group;
+}
+
+// Test the anchor against the actual paper, so a label is either readable in full
+// or hidden when another face covers it. Do not include labels in the raycast.
+function updatePanelLabels(state) {
+  const {camera, rootWrapper, panelMeshMap} = state;
+  if (!rootWrapper || !state.hasLabels) return;
+  rootWrapper.updateMatrixWorld(true);
+  const meshes = Array.from(panelMeshMap.values(), entry => entry.mesh);
+  const ray = new THREE.Raycaster();
+  const view = camera.getWorldDirection(new THREE.Vector3());
+  const anchor = new THREE.Vector3();
+  const placed = [];
+  for (const {mesh,sprite} of panelMeshMap.values()) {
+    if (!sprite) continue;
+    sprite.getWorldPosition(anchor);
+    ray.set(camera.position, anchor.sub(camera.position).normalize());
+    sprite.visible = ray.intersectObjects(meshes, false)[0]?.object === mesh;
+    if (!sprite.visible) continue;
+    const distance = sprite.getWorldPosition(anchor).sub(camera.position).dot(view);
+    const units = 2 * distance * Math.tan(THREE.MathUtils.degToRad(camera.fov/2)) / Math.max(1,state.renderer.domElement.clientHeight);
+    sprite.scale.set(92*units,23*units,1);
+    sprite.getWorldPosition(anchor).project(camera);
+    const x = anchor.x*state.renderer.domElement.clientWidth/2;
+    const y = anchor.y*state.renderer.domElement.clientHeight/2;
+    sprite.visible = !placed.some(p=>Math.abs(p.x-x)<92 && Math.abs(p.y-y)<24);
+    if (sprite.visible) placed.push({x,y});
+  }
 }
 
 function getFriendlyPanelLabel(node) {
@@ -260,6 +297,9 @@ function buildFoldHierarchy(
       axis,
       targetRad: sign * ((node.foldAngleDeg * Math.PI) / 180),
       window: node.foldWindow || [0, 1],
+      // Give folded inner tabs a paper layer of clearance from the lid/wall.
+      inset: /^(dust-|top-tuck$|bottom-tuck$|glue-tab$)/.test(node.id)
+        ? Math.max(.28, thicknessMm) + .15 : 0,
     });
 
     const localPoly = node.polygon.map(([px, py]) => [px - x1, py - y1]);
@@ -351,6 +391,10 @@ function buildFoldHierarchy(
     }
   }
 
+  for (const child of node.children || []) {
+    const panel=panelMeshMap.get(child.id);
+    if(panel) panel.parent=node.id;
+  }
   return pivot;
 }
 
@@ -360,6 +404,7 @@ const Box3DViewer = forwardRef(function Box3DViewer(
     foldProgress = 1,
     materialKey = 'ivory',
     finishMode = 'standard',
+    layers, cubeRef, onPick, warningIds, onTextureState,
     artworkDataUrl = null,
     innerArtworkDataUrl = null,
     cameraPreset = 'iso',
@@ -368,12 +413,14 @@ const Box3DViewer = forwardRef(function Box3DViewer(
     onOrbit,
     viewRevision = 0,
     showEdges = true,
+    xray = false,
     showLabels3D = true,
     hoveredPanelId = null,
     onHoverPanel = null,
   },
   ref
 ) {
+  const [unavailable,setUnavailable] = React.useState(false);
   const mountRef = useRef(null);
   const orbitRef = useRef(onOrbit);
   orbitRef.current = onOrbit;
@@ -389,6 +436,17 @@ const Box3DViewer = forwardRef(function Box3DViewer(
   });
 
   useImperativeHandle(ref, () => ({
+    zoom: factor => {
+      const state = stateRef.current;
+      const { camera, controls } = state;
+      if (!controls || !camera) return;
+      const direction = camera.position.clone().sub(controls.target);
+      const distance = THREE.MathUtils.clamp(direction.length() / factor, controls.minDistance, controls.maxDistance);
+      state.follow = false;
+      camera.position.copy(controls.target).add(direction.setLength(distance));
+      controls.update();
+      state.invalidate?.();
+    },
     fit: () => {
       stateRef.current.follow = true;
       frameBox(stateRef.current);
@@ -401,29 +459,86 @@ const Box3DViewer = forwardRef(function Box3DViewer(
       frameBox(stateRef.current, null, stateRef.current.follow);
       stateRef.current.invalidate?.();
     },
-    capturePng: (transparent = true) => {
-      const { renderer, scene, camera, grid } = stateRef.current;
-      if (!renderer || !scene || !camera) return null;
-      const prevBg = scene.background;
-      const prevGridVis = grid ? grid.visible : true;
-      if (transparent) {
-        scene.background = null;
-        if (grid) grid.visible = false;
+    scan: () => {
+      const {rootWrapper,animNodes,panelMeshMap}=stateRef.current;
+      if (!rootWrapper) return null;
+      const found=new Map();
+      const apply=p=>{
+        applyFoldToNodes(animNodes,rootWrapper,dieline.uprightRotateX||0,p);
+        rootWrapper.updateMatrixWorld(true);
+      };
+      try {
+        for (let step=0;step<=100;step++) {
+          apply(step/100);
+          for (const ids of checkFlaps(panelMeshMap)) {
+            const key=ids.join(':');
+            let hit=found.get(key);
+            if (!hit) {
+              hit={ids,steps:[]};
+              found.set(key,hit);
+            }
+            hit.steps.push(step);
+          }
+        }
+        return Array.from(found.values(),({ids,steps})=>({
+          ids,step:steps[Math.floor(steps.length/2)],closed:steps.at(-1)===100,
+        })).sort((a,b)=>Number(b.closed)-Number(a.closed) || a.step-b.step);
+      } finally {
+        apply(foldProgress);
+        stateRef.current.invalidate?.();
       }
-      renderer.render(scene, camera);
-      const dataUrl = renderer.domElement.toDataURL('image/png');
-      scene.background = prevBg;
-      if (grid) grid.visible = prevGridVis;
-      renderer.render(scene, camera);
-      return dataUrl;
+    },
+    capturePng: async (longEdge) => {
+      const { renderer, scene, camera, grid, ground } = stateRef.current;
+      if (!renderer || !scene || !camera) return null;
+      const {rootWrapper,panelMeshMap}=stateRef.current;
+      if (!rootWrapper || stateRef.current.pending) throw new Error('Chờ tải thiết kế.');
+      const size = renderer.getSize(new THREE.Vector2());
+      const ratio = renderer.getPixelRatio();
+      const scale = longEdge/Math.max(size.x,size.y);
+      const hidden = [];
+      const highlights = [];
+      const prevGroundVis=ground.visible,prevGridVis=grid.visible;
+      try {
+        grid.visible=ground.visible=false;
+        rootWrapper.traverse(obj=>{
+          if ((obj.isSprite || obj.isLine) && obj.visible) { hidden.push(obj);obj.visible=false; }
+        });
+        for(const {mats} of panelMeshMap.values()) for(const mat of mats) {
+          highlights.push([mat,mat.emissiveIntensity]);
+          mat.emissiveIntensity=0;
+        }
+        renderer.setDrawingBufferSize(Math.round(size.x*scale),Math.round(size.y*scale),1);
+        renderer.render(scene,camera);
+        return new Promise((resolve,reject)=>renderer.domElement.toBlob(blob=>
+          blob ? resolve(blob) : reject(new Error('PNG')), 'image/png'));
+      } finally {
+        grid.visible=prevGridVis;
+        ground.visible=prevGroundVis;
+        for (const obj of hidden) obj.visible=true;
+        for (const [mat,intensity] of highlights) mat.emissiveIntensity=intensity;
+        renderer.setDrawingBufferSize(size.x,size.y,ratio);
+        stateRef.current.drawViewport();
+      }
     },
     exportGlb: () =>
       new Promise((resolve, reject) => {
         const { rootWrapper } = stateRef.current;
         if (!rootWrapper) return reject(new Error('No 3D model loaded'));
         const exporter = new GLTFExporter();
+        // Snapshot the folded panels without editor guides or hover/collision highlights.
+        const model = rootWrapper.clone();
+        model.traverse(obj => {
+          if (obj.isLine || obj.isSprite) obj.visible = false;
+          if (!obj.isMesh || !Array.isArray(obj.material)) return;
+          obj.material = obj.material.map(source => {
+            const mat = source.clone();
+            mat.emissive?.setHex(0);
+            return mat;
+          });
+        });
         exporter.parse(
-          rootWrapper,
+          model,
           (result) => resolve(result),
           (err) => reject(err),
           { binary: true }
@@ -439,7 +554,7 @@ const Box3DViewer = forwardRef(function Box3DViewer(
     const height = container.clientHeight || 560;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0xeef2f0);
+    // Let the viewport background show through without baking it into PNG exports.
 
     const camera = new THREE.PerspectiveCamera(38, width / height, 1, 4000);
     camera.position.set(220, 190, 260);
@@ -460,12 +575,18 @@ const Box3DViewer = forwardRef(function Box3DViewer(
     })();
     stateRef.current.isSoftwareGL = isSoftwareGL;
 
-    const renderer = new THREE.WebGLRenderer({
-      antialias: !isSoftwareGL,
-      alpha: true,
-      preserveDrawingBuffer: true,
-      powerPreference: 'high-performance',
-    });
+    let renderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: !isSoftwareGL,
+        alpha: true,
+        preserveDrawingBuffer: true,
+        powerPreference: 'high-performance',
+      });
+    } catch {
+      setUnavailable(true);
+      return;
+    }
     renderer.setSize(width, height);
     renderer.setPixelRatio(isSoftwareGL ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.shadowMap.enabled = !isSoftwareGL;
@@ -479,11 +600,15 @@ const Box3DViewer = forwardRef(function Box3DViewer(
     controls.minDistance = 60;
     controls.maxDistance = 1400;
 
+    const studio = studioLighting(renderer);
+    scene.environment = studio.texture;
+    scene.environmentIntensity = .58;
     const ambient = new THREE.HemisphereLight(0xffffff, 0xdfe6f0, 1.55);
     scene.add(ambient);
 
     const keyLight = new THREE.DirectionalLight(0xfff9ee, 1.75);
-    keyLight.position.set(-160, 420, 320);
+    keyLight.position.set(-140, 520, 215);
+    keyLight.shadow.radius = 6;
     keyLight.castShadow = !isSoftwareGL;
     keyLight.shadow.mapSize.set(1024, 1024);
     // Bias values remove "shadow acne" (the striped moiré bands on panels)
@@ -512,7 +637,7 @@ const Box3DViewer = forwardRef(function Box3DViewer(
     // Dedicated ground plane receives the box's soft shadow (panels themselves don't self-shadow)
     const ground = new THREE.Mesh(
       new THREE.PlaneGeometry(1200, 1200),
-      new THREE.ShadowMaterial({ opacity: 0.16 })
+      new THREE.ShadowMaterial({ opacity: 0.105, color: 0x152639 })
     );
     ground.rotation.x = -Math.PI / 2;
     ground.position.y = -94.9;
@@ -542,6 +667,35 @@ const Box3DViewer = forwardRef(function Box3DViewer(
     stateRef.current.invalidate = invalidate;
     controls.addEventListener('change', invalidate);
 
+    // Only swap materials during a viewport draw. PNG and GLB always use the paper.
+    const translucent = (color, opacity) => new THREE.MeshBasicMaterial({
+      color, opacity, transparent:true, depthWrite:false, side:THREE.DoubleSide, toneMapped:false,
+    });
+    const films = {
+      shell:translucent(0x829bb5,.085),
+      tuck:translucent(0x009879,.66),
+      flap:translucent(0x4496e8,.33),
+      warning:translucent(0xff6226,.7),
+      hover:translucent(0x00bbab,.35),
+    };
+    stateRef.current.drawViewport = () => {
+      const state = stateRef.current;
+      if (!state.xray) return renderer.render(scene, camera);
+      const original = new Map();
+      try {
+        for (const [id, {mesh,outline}] of state.panelMeshMap) {
+          original.set(mesh,mesh.material);
+          mesh.material = outline?.visible ? films.warning
+            : id === state.hover ? films.hover
+            : id.endsWith('-tuck') ? films.tuck
+            : /^(dust-|tab-|glue-|bottom-(front|back)$)/.test(id) ? films.flap
+            : films.shell;
+        }
+        renderer.render(scene, camera);
+      } finally {
+        for (const [mesh,material] of original) mesh.material = material;
+      }
+    };
     let rafId = 0;
     const animate = () => {
       rafId = requestAnimationFrame(animate);
@@ -549,7 +703,14 @@ const Box3DViewer = forwardRef(function Box3DViewer(
       const moved = controls.update();
       if (moved || needsRender || controls.autoRotate) {
         needsRender = false;
-        renderer.render(scene, camera);
+        if (cubeRef.current) {
+          // CSS and world Y run in opposite directions.
+          const q=camera.quaternion;
+          const m=new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion(q.x,-q.y,q.z,q.w));
+          cubeRef.current.style.transform='matrix3d('+m.elements.join(',')+')';
+        }
+        updatePanelLabels(stateRef.current);
+        stateRef.current.drawViewport();
       }
     };
     animate();
@@ -580,10 +741,14 @@ const Box3DViewer = forwardRef(function Box3DViewer(
       ground.material.dispose();
       grid.geometry.dispose();
       grid.material.dispose();
+      for (const film of Object.values(films)) film.dispose();
+      studio.dispose();
       renderer.dispose();
       renderer.forceContextLoss?.();
       renderer.domElement.remove();
       stateRef.current.rootWrapper = null;
+      if (hoverRef.current.raf) cancelAnimationFrame(hoverRef.current.raf);
+      hoverRef.current.raf = 0;
     };
   }, []);
 
@@ -608,7 +773,7 @@ const Box3DViewer = forwardRef(function Box3DViewer(
     }
 
     const preset = PAPER_MATERIALS[materialKey] || PAPER_MATERIALS.ivory;
-    const finish = FINISH_MODES[finishMode] || FINISH_MODES.standard;
+    const finish = FINISH_MODES.standard;
 
     const innerMat = new THREE.MeshStandardMaterial({
       color: innerArtworkDataUrl ? 0xffffff : preset.inner,
@@ -616,7 +781,7 @@ const Box3DViewer = forwardRef(function Box3DViewer(
       metalness: finish.metalness * 0.4,
     });
 
-    const outerMat = new THREE.MeshStandardMaterial({
+    const outerMat = new THREE.MeshPhysicalMaterial({
       color: artworkDataUrl ? 0xffffff : finish.tint || preset.outer,
       roughness: Math.min(1, Math.max(0.08, preset.roughness * finish.roughnessMul)),
       metalness: finish.metalness,
@@ -644,26 +809,54 @@ const Box3DViewer = forwardRef(function Box3DViewer(
       panelMeshMap
     );
 
+    const state=stateRef.current;
+    state.pending = Number(!!artworkDataUrl)+Number(!!innerArtworkDataUrl);
+    let failed=false;
+    onTextureState(state.pending ? 'loading' : 'ready');
+    function loaded(error=false) {
+      if (state.rootWrapper!==wrapper) return;
+      failed ||= error;
+      if (--state.pending===0) onTextureState(failed?'error':'ready');
+    }
     const applyTexToAll = (url, matIndex) => {
       if (!url) return;
       const loader = new THREE.TextureLoader();
       loader.load(url, (tex) => {
         if (stateRef.current.rootWrapper !== wrapper) { tex.dispose(); return; }
+        // Composite transparent ink over the chosen paper for the mockup only.
+        const surface=document.createElement('canvas');
+        surface.width=tex.image.width;
+        surface.height=tex.image.height;
+        const ctx=surface.getContext('2d');
+        ctx.fillStyle='#'+(matIndex===1?preset.outer:preset.inner).toString(16).padStart(6,'0');
+        ctx.fillRect(0,0,surface.width,surface.height);
+        ctx.drawImage(tex.image,0,0);
+        tex.image=surface;
         tex.colorSpace = THREE.SRGBColorSpace;
         tex.anisotropy = stateRef.current.isSoftwareGL ? 1 : 4;
         for (const entry of panelMeshMap.values()) {
           entry.mats[matIndex].map = tex;
           entry.mats[matIndex].needsUpdate = true;
         }
+        loaded();
         stateRef.current.invalidate?.();
-      });
+      },undefined,()=>loaded(true));
     };
 
     applyTexToAll(innerArtworkDataUrl, 0);
     applyTexToAll(artworkDataUrl, 1);
 
     wrapper.add(boxHierarchy);
-    wrapper.rotation.x = (dieline.uprightRotateX || 0) * foldProgress;
+    // Upright cartons: the printed outside faces +Y on the flat net.
+    // Fold towards -Y so the top edge (-Z) rotates up and the front faces +Z.
+    // Trays stay open towards +Y with their inside visible.
+    if (dieline.uprightRotateX) {
+      for (const {mesh,mats} of panelMeshMap.values()) {
+        mesh.material = [mats[1],mats[0],mats[2]];
+      }
+      for (const node of animNodes) node.targetRad *= -1;
+    }
+    stateRef.current.hasLabels = showLabels3D;
     scene.add(wrapper);
 
     stateRef.current.rootWrapper = wrapper;
@@ -673,20 +866,50 @@ const Box3DViewer = forwardRef(function Box3DViewer(
     applyFoldToNodes(animNodes, wrapper, dieline.uprightRotateX || 0, foldProgress);
     frameBox(stateRef.current, null, false);
     stateRef.current.invalidate?.();
-  }, [dieline, materialKey, finishMode, artworkDataUrl, innerArtworkDataUrl, showEdges, showLabels3D]);
+  }, [dieline, materialKey, artworkDataUrl, innerArtworkDataUrl, showEdges, showLabels3D]);
+
+  useEffect(()=>{
+    const preset=PAPER_MATERIALS[materialKey] || PAPER_MATERIALS.ivory;
+    for (const [id,entry] of stateRef.current.panelMeshMap) {
+      const mode=FINISH_MODES[layers[id]?.finish] || FINISH_MODES[finishMode] || FINISH_MODES.standard;
+      const mat=entry.mats[1];
+      mat.color.setHex(mode.tint || (artworkDataUrl ? 0xffffff : preset.outer));
+      mat.metalness=mode.metalness;
+      mat.roughness=Math.max(.06,Math.min(1,preset.roughness*mode.roughnessMul));
+      mat.clearcoat=mode.coat || 0;
+      mat.clearcoatRoughness=mode.coat===1 ? .045 : .2;
+      mat.envMapIntensity=mode.tint ? 2.3 : 1;
+      mat.needsUpdate=true;
+    }
+    stateRef.current.invalidate?.();
+  },[dieline,materialKey,finishMode,layers,artworkDataUrl,innerArtworkDataUrl,showEdges,showLabels3D]);
+
+  useEffect(() => {
+    stateRef.current.xray = xray;
+    stateRef.current.hover = hoveredPanelId;
+    stateRef.current.invalidate?.();
+  }, [xray, hoveredPanelId]);
 
   // Sync 2D -> 3D hovered panel highlight
   useEffect(() => {
     const { panelMeshMap } = stateRef.current;
     for (const [id, entry] of panelMeshMap.entries()) {
+      const warning=warningIds?.includes(id);
       const isHit = hoveredPanelId && id === hoveredPanelId;
+      if(warning && !entry.outline) {
+        entry.outline=new THREE.LineSegments(new THREE.EdgesGeometry(entry.mesh.geometry),
+          new THREE.LineBasicMaterial({color:0xff5326,depthTest:false,depthWrite:false,transparent:true}));
+        entry.outline.renderOrder=12;
+        entry.mesh.add(entry.outline);
+      }
+      if(entry.outline) entry.outline.visible=!!warning;
       for (const m of entry.mats) {
-        m.emissive.setHex(isHit ? 0x087f5b : 0x000000);
-        m.emissiveIntensity = isHit ? 0.35 : 0;
+        m.emissive.setHex(warning ? 0xf43f22 : isHit ? 0x087f5b : 0x000000);
+        m.emissiveIntensity = warning ? .8 : isHit ? 0.35 : 0;
       }
     }
     stateRef.current.invalidate?.();
-  }, [hoveredPanelId]);
+  }, [hoveredPanelId, warningIds, showEdges, showLabels3D, dieline,materialKey,artworkDataUrl,innerArtworkDataUrl]);
 
   useEffect(() => {
     const { animNodes, rootWrapper } = stateRef.current;
@@ -736,11 +959,35 @@ const Box3DViewer = forwardRef(function Box3DViewer(
     });
   };
 
+  const press=useRef(null);
+  const pickFace=e=>{
+    const down=press.current;
+    press.current=null;
+    if (!down || e.pointerId!==down.pointerId || Math.hypot(e.clientX-down.x,e.clientY-down.y)>5) return;
+    const {renderer,camera,panelMeshMap}=stateRef.current;
+    if (!renderer) return;
+    const r=renderer.domElement.getBoundingClientRect();
+    const ray=new THREE.Raycaster();
+    ray.setFromCamera({x:2*(e.clientX-r.left)/r.width-1,y:1-2*(e.clientY-r.top)/r.height},camera);
+    const hit=ray.intersectObjects(Array.from(panelMeshMap.values(),p=>p.mesh),false)[0];
+    if(hit) onPick(hit.object.userData.panelId);
+  };
+
+  if (unavailable) return (
+    <div className="absolute inset-0 flex items-center justify-center p-8 text-center" role="alert">
+      Không mở được WebGL 2. Hãy bật tăng tốc đồ họa và tải lại, hoặc xem Khuôn 2D.
+    </div>
+  );
   return (
     <div
       ref={mountRef}
+      onPointerDown={e=>{press.current=e.button===0 && e.isPrimary ? {pointerId:e.pointerId,x:e.clientX,y:e.clientY} : null;}}
+      onPointerUp={pickFace}
+      onPointerCancel={()=>{press.current=null;}}
       onPointerMove={handlePointerMove3D}
       onPointerLeave={() => {
+        cancelAnimationFrame(hoverRef.current.raf);
+        hoverRef.current.raf = 0;
         if (hoverRef.current.lastId !== null) {
           hoverRef.current.lastId = null;
           onHoverPanel?.(null);
@@ -774,6 +1021,7 @@ function applyFoldToNodes(animNodes, wrapper, uprightRotateX, foldProgress) {
     const localT = Math.max(0, Math.min(1, (t - start) / Math.max(0.001, end - start)));
     const eased = localT * localT * (3 - 2 * localT);
     item.pivot.quaternion.setFromAxisAngle(item.axis, item.targetRad * eased);
+    if (item.inset) item.pivot.children[0].position.y = -item.inset * eased;
   }
-  wrapper.rotation.x = uprightRotateX * Math.min(1, t * 1.15);
+  wrapper.rotation.x = -uprightRotateX * Math.min(1, t * 1.15);
 }

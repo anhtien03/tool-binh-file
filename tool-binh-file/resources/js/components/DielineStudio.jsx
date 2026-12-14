@@ -8,22 +8,12 @@ import { PkIcon } from './PrintKitUI';
 
 const Box3DViewer = React.lazy(() => import('./Box3DViewer'));
 
-export const PAPER_MATERIALS = {
-  ivory: { name: 'Ivory Trắng (300gsm)', outer: 0xf8fafc, inner: 0xe2e8f0, edge: 0xe2e8f0, roughness: 0.55 },
-  bristol: { name: 'Bristol Mịn (350gsm)', outer: 0xffffff, inner: 0xf1f5f9, edge: 0xe2e8f0, roughness: 0.45 },
-  duplex: { name: 'Duplex Trắng/Xám', outer: 0xf8fafc, inner: 0x94a3b8, edge: 0x94a3b8, roughness: 0.65 },
-  kraft: { name: 'Kraft Nâu (320gsm)', outer: 0xc29b6e, inner: 0xa67c52, edge: 0x8b6239, roughness: 0.85 },
-  matteBlack: { name: 'Đen Nhám Cao Cấp', outer: 0x1e293b, inner: 0x0f172a, edge: 0x1e293b, roughness: 0.75 },
-};
+import { PAPER_MATERIALS, FINISH_MODES } from '../engine/boxMaterials';
+import { ViewCube, FaceEditor, CollisionReport } from './BoxTools';
+import { useBoxArtwork } from '../hooks/useBoxArtwork';
+export { PAPER_MATERIALS, FINISH_MODES };
 
-export const FINISH_MODES = {
-  standard: { name: 'Giấy tự nhiên', roughnessMul: 1.0, metalness: 0.02 },
-  matte: { name: 'Cán mờ (Matte)', roughnessMul: 1.15, metalness: 0.01 },
-  gloss: { name: 'Cán bóng (Gloss)', roughnessMul: 0.25, metalness: 0.1 },
-  foilGold: { name: 'Ép kim Vàng (Foil)', roughnessMul: 0.22, metalness: 0.72, tint: 0xfbbf24 },
-  foilSilver: { name: 'Ép kim Bạc (Foil)', roughnessMul: 0.2, metalness: 0.78, tint: 0xe2e8f0 },
-};
-
+const emptyLayers = {};
 const PANEL_VI_LABELS = {
   back: 'Mặt sau',
   front: 'Mặt trước',
@@ -121,7 +111,20 @@ export default function DielineStudio({
   // 3D Controls
   const [foldProgress, setFoldProgress] = useState(1);
   const [expanded3D, setExpanded3D] = useState(false);
+  const cubeRef = useRef(null);
+  const [selectedId,setSelectedId]=useState(null);
+  const [designs,setDesigns]=useState({});
+  const layers=designs[templateId] || emptyLayers;
+  const [report,setReport]=useState(null);
+  const [warningIds,setWarningIds]=useState(null);
+  const [pngSize,setPngSize]=useState(2048);
+  const [savingPng,setSavingPng]=useState(false);
+  const [textureState,setTextureState]=useState('loading');
+  const [technical, setTechnical] = useState(false);
   const [showGrid, setShowGrid] = useState(true);
+  const [exportError, setExportError] = useState('');
+  const [savingGlb,setSavingGlb] = useState(false);
+  const liveFold = useRef(1);
   const [viewRevision, setViewRevision] = useState(0);
   const [displayOpen, setDisplayOpen] = useState(false);
   const displayRef = useRef(null);
@@ -129,6 +132,8 @@ export default function DielineStudio({
     const escape = e => {
       if (e.key !== 'Escape') return;
       if (displayOpen) setDisplayOpen(false);
+      else if(selectedId) setSelectedId(null);
+      else if(report) {setReport(null);setWarningIds(null);}
       else setExpanded3D(false);
     };
     const dismiss = e => {
@@ -140,11 +145,12 @@ export default function DielineStudio({
       window.removeEventListener('keydown', escape);
       window.removeEventListener('pointerdown', dismiss);
     };
-  }, [displayOpen]);
+  }, [displayOpen,selectedId,report]);
   const [isAnimating, setIsAnimating] = useState(false);
   const [cameraPreset, setCameraPreset] = useState('iso');
   const [autoRotate, setAutoRotate] = useState(false);
   const [showEdges3D, setShowEdges3D] = useState(true);
+  const [xray, setXray] = useState(false);
   const [showLabels3D, setShowLabels3D] = useState(false);
   const [finishMode, setFinishMode] = useState('standard');
   const [hoveredPanelId, setHoveredPanelId] = useState(null);
@@ -169,6 +175,35 @@ export default function DielineStudio({
 
   const dieline = useMemo(() => generateDieline(templateId, params, dimensionMode), [templateId, params, dimensionMode]);
   const flatPanels = useMemo(() => flattenPanels(dieline.rootPanel), [dieline]);
+  const artwork=useBoxArtwork(artworkDataUrl,layers,flatPanels,dieline.bounds);
+  const selected=flatPanels.find(p=>p.id===selectedId);
+  const blocked=savingPng || savingGlb || textureState!=='ready' || artwork.busy || !!artwork.error;
+  const patchLayer=patch=>setDesigns(prev=>{
+    const sheet=prev[templateId] || {};
+    return {...prev,[templateId]:{...sheet,[selectedId]:{...sheet[selectedId],...patch}}};
+  });
+  const closeReport=()=>{setReport(null);setWarningIds(null);};
+  useEffect(()=>{setSelectedId(null);closeReport();},[templateId,canvasMode]);
+  useEffect(()=>{closeReport();},[dieline]);
+  const pickPanel=id=>{
+    closeReport();
+    setAutoRotate(false);
+    if(isAnimating) foldTo(liveFold.current);
+    setSelectedId(id);
+  };
+  const jumpHit=hit=>{
+    foldTo(hit.step/100);
+    setWarningIds(hit.ids);
+    chooseView('iso');
+  };
+  const scan=()=>{
+    setSelectedId(null);
+    foldTo(foldProgress);
+    const result=box3DRef.current?.scan();
+    if(!result) return;
+    setReport(result);
+    if(result.length) jumpHit(result[0]);
+  };
   const hoveredPanel = useMemo(
     () => flatPanels.find((p) => p.id === hoveredPanelId) || null,
     [flatPanels, hoveredPanelId]
@@ -265,6 +300,7 @@ export default function DielineStudio({
         dir = 1;
       }
       // Drive the 3D scene directly every frame; sync React state (slider) only ~8x/sec
+      liveFold.current = cur;
       box3DRef.current?.setFold?.(cur);
       if (now - lastStateSync > 120) {
         lastStateSync = now;
@@ -286,12 +322,14 @@ export default function DielineStudio({
   }, [isAnimating]);
 
   const foldTo = (value) => {
+    setWarningIds(null);
     animActiveRef.current = false;
     if (animRafRef.current) {
       cancelAnimationFrame(animRafRef.current);
       animRafRef.current = 0;
     }
     setIsAnimating(false);
+    liveFold.current = value;
     box3DRef.current?.setFold(value);
     setFoldProgress(value);
   };
@@ -340,21 +378,39 @@ export default function DielineStudio({
     }
   };
 
-  const handleCapturePng3D = () => {
-    const dataUrl = box3DRef.current?.capturePng?.(true);
-    if (!dataUrl) return;
-    const a = document.createElement('a');
-    a.href = dataUrl;
-    a.download = `Mockup3D_${tpl.code}_${params.L}x${params.W}x${params.H}mm.png`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+  const uploadFace=async file=>{
+    if(!file) return;
+    try {
+      setExportError('');
+      const url=await renderUploadToDataUrl(file);
+      patchLayer({url,name:file.name,scale:100,x:0,y:0,turn:0,fit:'contain'});
+    } catch {
+      setExportError('Không đọc được thiết kế cho mặt này.');
+    }
+  };
+  const handleCapturePng3D = async () => {
+    setSavingPng(true);
+    setExportError('');
+    try {
+      const blob=await box3DRef.current?.capturePng(pngSize);
+      if (!blob) throw new Error('PNG');
+      const url=URL.createObjectURL(blob);
+      const a=document.createElement('a');
+      a.href=url;
+      a.download='Mockup3D_'+tpl.code+'_'+pngSize+'px.png';
+      a.click();
+      setTimeout(()=>URL.revokeObjectURL(url),3000);
+    } catch {
+      setExportError('Không xuất được PNG. Kiểm tra ảnh hoặc thử độ phân giải thấp hơn.');
+    } finally {setSavingPng(false);}
   };
 
   const handleExportGlb = async () => {
+    setExportError('');
+    setSavingGlb(true);
     try {
       const buffer = await box3DRef.current?.exportGlb?.();
-      if (!buffer) return;
+      if (!buffer) return setExportError('Mô hình chưa sẵn sàng để xuất GLB.');
       const blob = new Blob([buffer], { type: 'model/gltf-binary' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -366,6 +422,9 @@ export default function DielineStudio({
       URL.revokeObjectURL(url);
     } catch (err) {
       console.error('Export GLB error:', err);
+      setExportError('Không thể xuất mô hình GLB. Hãy kiểm tra lại mẫu hộp.');
+    } finally {
+      setSavingGlb(false);
     }
   };
 
@@ -375,7 +434,7 @@ export default function DielineStudio({
       const bytes =
         canvasMode === 'impose'
           ? await exportImposedDielinePdf(dieline, dielineSheetPlan.sheetDim, dielineSheetPlan.placements)
-          : await exportDielinePdf(dieline, artworkDataUrl);
+          : await exportDielinePdf(dieline, artwork.url);
       const blob = new Blob([bytes], { type: 'application/pdf' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -554,6 +613,7 @@ export default function DielineStudio({
                         fill={isHover ? '#fde8ea' : '#f7f5ef'}
                         stroke="none"
                         className="cursor-pointer transition-colors duration-100"
+                        onClick={()=>{if(canvasMode==='split') pickPanel(fp.id);}}
                         onMouseEnter={() => setHoveredPanelId(fp.id)}
                         onMouseLeave={() => setHoveredPanelId((cur) => (cur === fp.id ? null : cur))}
                       />
@@ -561,9 +621,9 @@ export default function DielineStudio({
                   })}
 
                   {/* 3. Artwork overlay clipped to dieline bounds */}
-                  {artworkDataUrl && (
+                  {artwork.url && (
                     <image
-                      href={artworkDataUrl}
+                      href={artwork.url}
                       x="0"
                       y="0"
                       width={dieline.bounds.width}
@@ -719,9 +779,16 @@ export default function DielineStudio({
 
           {(canvasMode === '3d' || canvasMode === 'split') && (
             <section aria-label="Mô phỏng hộp" className={`@container flex min-w-0 min-h-0 flex-col bg-[#eef2f0] text-xs text-slate-700 ${expanded3D ? 'fixed inset-0 z-[200]' : 'relative'}`}>
-              <div className="flex flex-wrap items-center gap-1.5 bg-white px-2.5 py-2 border-b border-slate-200 z-20">
+              <div className="flex flex-wrap items-center gap-1 @[560px]:gap-2 bg-white px-2 py-2 border-b border-slate-200 z-20">
+                <div role="group" aria-label="Chế độ xem hộp" className="inline-flex gap-0.5 bg-slate-100 p-0.5 rounded-lg">
+                  {[[false,'Thành phẩm','cube'],[true,'Kỹ thuật','layers']].map(([value,label,icon])=>
+                    <button key={label} title={label} aria-label={label} aria-pressed={technical===value}
+                      className="flex gap-1.5 items-center cursor-pointer font-semibold text-slate-500 px-2 h-7 rounded-md aria-pressed:bg-white aria-pressed:shadow-sm aria-pressed:text-emerald-800"
+                      onClick={()=>{setTechnical(value);setDisplayOpen(false);}}>
+                      <PkIcon name={icon} className="size-4"/><span className="hidden @[660px]:inline">{label}</span>
+                    </button>)}
+                </div>
                 <div className="flex items-center gap-1 rounded-lg border border-slate-200 pl-2 text-slate-800">
-                  <PkIcon name="cube" className="size-4 text-emerald-700"/>
                   <select aria-label="Góc nhìn" className="bg-white rounded-lg py-1.5 pr-1 font-semibold cursor-pointer"
                     value={cameraPreset} onChange={e=>chooseView(e.target.value)}>
                     <option value="free" disabled>Tự do</option>
@@ -729,19 +796,19 @@ export default function DielineStudio({
                       <option key={k} value={k}>{label}</option>)}
                   </select>
                 </div>
-                <button className="flex items-center gap-1.5 px-2 py-2 hover:bg-slate-100 rounded-lg cursor-pointer" title="Vừa khung" aria-label="Vừa khung" onClick={()=>box3DRef.current?.fit()}>
-                  <PkIcon name="focus"/><span className="hidden @[610px]:inline">Vừa khung</span>
-                </button>
                 <button aria-pressed={autoRotate} title="Tự xoay" aria-label="Tự xoay"
                   className="flex items-center gap-1.5 px-2 py-2 hover:bg-slate-100 aria-pressed:bg-emerald-50 aria-pressed:text-emerald-800 rounded-lg cursor-pointer"
                   onClick={()=>{setAutoRotate(v=>!v);setCameraPreset('free');}}>
                   <svg width="17" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M9 17c-4-.5-7-2.5-7-5 0-3 4.5-5 10-5s10 2 10 5c0 2.5-3 4.5-7 5m2-3-3 3 3 3M12 2v10"/></svg>
                   <span className="hidden @[610px]:inline">Tự xoay</span>
                 </button>
-                <div ref={displayRef} className="relative">
+                {technical && <button type="button" aria-pressed={xray} title="Nhìn xuyên hộp để kiểm tra tai gài và tai gấp"
+                  onClick={()=>setXray(v=>!v)}
+                  className="cursor-pointer whitespace-nowrap rounded-lg border border-slate-200 px-2 py-1.5 hover:bg-slate-100 aria-pressed:border-emerald-700 aria-pressed:bg-emerald-700 aria-pressed:text-white">X-Ray</button>}
+                {technical && <div ref={displayRef} className="relative">
                   <button aria-expanded={displayOpen} aria-label="Hiển thị" title="Hiển thị" onClick={()=>setDisplayOpen(v=>!v)}
                     className="flex items-center gap-1.5 px-2 py-2 rounded-lg hover:bg-slate-100 aria-expanded:bg-slate-100 cursor-pointer">
-                    <PkIcon name="layers"/><span className="hidden @[610px]:inline">Hiển thị</span><PkIcon name="chevronDown" className="size-3"/>
+                    <PkIcon name="sliders"/><span className="hidden @[760px]:inline">Hiển thị</span><PkIcon name="chevronDown" className="size-3"/>
                   </button>
                   {displayOpen && <div className="absolute top-full mt-1 right-0 w-44 bg-white rounded-xl border border-slate-200 p-1.5 shadow-xl">
                     {[['Nét bế và nếp gấp',showEdges3D,setShowEdges3D],['Tên mặt hộp',showLabels3D,setShowLabels3D],['Lưới nền',showGrid,setShowGrid]].map(([label,value,set])=>
@@ -749,19 +816,35 @@ export default function DielineStudio({
                         <input type="checkbox" className="accent-emerald-700" checked={value} onChange={e=>set(e.target.checked)}/>{label}
                       </label>)}
                   </div>}
-                </div>
+                </div>}
+                <button title="Kiểm tra va chạm tai gấp" aria-label="Kiểm tra va chạm" onClick={scan}
+                  className="flex gap-1 items-center rounded-lg p-2 hover:bg-amber-50 cursor-pointer text-slate-700">
+                  <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.7" fill="none"><path d="M12 3 2 21h20Z" strokeLinejoin="round"/><path d="M12 9v5m0 2v2"/></svg>
+                  <span className="hidden @[840px]:inline">Va chạm</span>
+                </button>
                 <div className="ml-auto flex items-center gap-1">
-                  <button onClick={handleCapturePng3D} title="Tải ảnh PNG nền trong suốt" className="flex items-center gap-1.5 rounded-lg text-emerald-800 bg-emerald-50 font-semibold px-2 py-2 hover:bg-emerald-100 cursor-pointer">
+                  <select title="Độ dài cạnh lớn của ảnh" aria-label="Độ phân giải PNG" value={pngSize} onChange={e=>setPngSize(+e.target.value)}
+                    className="rounded-lg border border-slate-200 bg-white py-1.5 pl-1 text-xs">
+                    <option value="2048">2K</option><option value="4096">4K</option>
+                  </select>
+                  <button disabled={blocked} onClick={handleCapturePng3D} title="Tải ảnh PNG nền trong suốt" className="flex items-center gap-1.5 rounded-lg text-emerald-800 bg-emerald-50 font-semibold px-2 py-2 hover:bg-emerald-100 cursor-pointer">
                     <PkIcon name="download" className="hidden @[510px]:inline size-4"/>PNG
                   </button>
-                  <button onClick={handleExportGlb} title="Tải mô hình GLB" className="px-2 py-2 bg-slate-100 rounded-lg font-semibold hover:bg-slate-200 cursor-pointer">GLB</button>
+                  <button disabled={blocked} onClick={handleExportGlb} title="Tải mô hình GLB" className="px-2 py-2 bg-slate-100 rounded-lg font-semibold hover:bg-slate-200 cursor-pointer">{savingGlb?'…':'GLB'}</button>
                   <button aria-label={expanded3D?'Thu nhỏ':'Mở rộng 3D'} title={expanded3D?'Thu nhỏ (Esc)':'Mở rộng 3D'} onClick={()=>setExpanded3D(v=>!v)} className="rounded-lg p-2 hover:bg-slate-100 cursor-pointer">
                     <PkIcon name={expanded3D?'close':'maximize'}/>
                   </button>
                 </div>
               </div>
-              <div className="relative flex-1 min-h-0 overflow-hidden">
-                <div className="absolute z-10 top-3 left-3 right-3 pointer-events-none flex flex-wrap items-start justify-between gap-1 text-[11px]">
+              <div className="relative flex-1 min-h-0 overflow-hidden" style={{background:technical?'#f0f4f6':'radial-gradient(ellipse at 45% 36%, #ffffff 0%, #eef2f6 55%, #d8e0e8 100%)'}}>
+                <ViewCube cubeRef={cubeRef} choose={chooseView}/>
+                {selected && <FaceEditor panel={selected} panels={flatPanels} value={layers[selected.id] || {}}
+                  patch={patchLayer} upload={uploadFace} select={pickPanel} close={()=>setSelectedId(null)}/>}
+                {report && <CollisionReport report={report} panels={flatPanels} jump={jumpHit} close={closeReport}/>}
+                {(artwork.busy || textureState==='loading' || savingPng) && <span className="absolute z-10 bottom-10 left-3 bg-white rounded-lg p-2">{savingPng?'Đang xuất PNG…':'Đang cập nhật thiết kế…'}</span>}
+                {(artwork.error || textureState==='error') && <span role="alert" className="absolute bottom-10 left-2 bg-rose-50 text-rose-800 p-2 z-20">{artwork.error || 'Ảnh không tải được. Hãy thay ảnh.'}</span>}
+                {exportError && <button role="alert" className="absolute bottom-12 left-3 z-30 rounded-lg bg-rose-50 text-rose-800 border px-3 py-2" onClick={()=>setExportError('')}>{exportError} ×</button>}
+                <div className="absolute z-10 top-3 left-3 right-28 pointer-events-none flex flex-wrap items-start justify-between gap-1 text-[11px]">
                   <div className="bg-white/90 px-3 py-1.5 rounded-lg shadow-xs border border-slate-200 tabular-nums">
                     {hoveredPanel ? <strong className="text-emerald-800">{hoveredPanel.label} · {hoveredPanel.w} × {hoveredPanel.h} mm</strong> :
                       <>Phủ bì <strong>{dieline.params.outer.L} × {dieline.params.outer.W} × {dieline.params.outer.H} mm</strong></>}
@@ -777,32 +860,51 @@ export default function DielineStudio({
                   foldProgress={foldProgress}
                   materialKey={materialKey}
                   finishMode={finishMode}
-                  artworkDataUrl={artworkDataUrl}
+                  artworkDataUrl={artwork.url}
+                  layers={layers} cubeRef={cubeRef} onPick={pickPanel}
+                  warningIds={warningIds} onTextureState={setTextureState}
                   innerArtworkDataUrl={innerArtworkDataUrl}
                   cameraPreset={cameraPreset}
                   viewRevision={viewRevision}
-                  showGrid={showGrid}
+                  showGrid={technical && showGrid}
                   onOrbit={()=>{setAutoRotate(false);setCameraPreset('free');}}
                   autoRotate={autoRotate}
-                  showEdges={showEdges3D}
-                  showLabels3D={showLabels3D}
-                  hoveredPanelId={hoveredPanelId}
+                  xray={technical && xray}
+                  showEdges={technical && showEdges3D}
+                  showLabels3D={technical && showLabels3D}
+                  hoveredPanelId={technical || canvasMode==='split' ? hoveredPanelId : null}
                   onHoverPanel={setHoveredPanelId}
                 />
               </React.Suspense>
 
-                <span className="pointer-events-none absolute bottom-2.5 left-0 right-0 text-center text-[11px] text-slate-500">
-                  Kéo để xoay · Cuộn để thu phóng · Chuột phải để di chuyển
+                <div role="group" aria-label="Thu phóng 3D" className="absolute right-2 top-1/2 -translate-y-1/2 flex flex-col bg-white/95 rounded-xl shadow-sm border border-slate-200 p-0.5">
+                  {[['Phóng to 3D','zoomIn',1.2],['Vừa khung','focus',0],['Thu nhỏ 3D','zoomOut',1/1.2]].map(([label,icon,factor])=>
+                    <button key={label} title={label} aria-label={label}
+                      className="grid place-items-center size-8 rounded-lg hover:bg-emerald-50 hover:text-emerald-800 cursor-pointer"
+                      onClick={()=>factor ? box3DRef.current?.zoom(factor) : box3DRef.current?.fit()}>
+                      <PkIcon name={icon}/>
+                    </button>)}
+                </div>
+                {technical && xray && <div className="absolute left-3 bottom-3 pointer-events-none flex gap-3 text-[11px] bg-white/95 border border-slate-200 rounded-lg px-2.5 py-1.5">
+                  {['ste','rte'].includes(tpl.id) && <span className="flex items-center gap-1"><i className="size-2.5 rounded-sm bg-[#009879]"/>Tai gài</span>}
+                  <span className="flex items-center gap-1"><i className="size-2.5 rounded-sm bg-[#4496e8]"/>Tai gấp / mép dán</span>
+                </div>}
+                {technical && !xray && showEdges3D && <div className="absolute left-3 bottom-3 pointer-events-none flex gap-3 text-[11px] bg-white/90 border border-slate-200 rounded-lg px-2.5 py-1.5">
+                  <span className="flex items-center gap-1"><i className="w-3 border-t-2 border-blue-600"/>Viền mặt</span>
+                  <span className="flex items-center gap-1"><i className="w-3 border-t-2 border-red-600"/>Nếp gấp</span>
+                </div>}
+                <span className={`pointer-events-none absolute bottom-3 right-3 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-600 ${technical && (showEdges3D || xray) ? 'hidden @[600px]:block' : ''}`}>
+                  Bấm mặt để chỉnh ảnh · Kéo xoay · Cuộn thu phóng
                 </span>
               </div>
-              <div className="flex items-center justify-center gap-2 px-3 py-2.5 bg-white border-t border-slate-200 font-semibold">
-                <button onClick={()=>{if (!isAnimating) box3DRef.current?.fit();setIsAnimating(v=>!v);}}
+              <div className="flex items-center justify-center gap-1 @[420px]:gap-2 px-2 @[420px]:px-3 py-2.5 bg-white border-t border-slate-200 font-semibold whitespace-nowrap">
+                <button aria-label={isAnimating?"Dừng":"Chạy"} title={isAnimating?"Dừng":"Chạy"} onClick={()=>{if (isAnimating) foldTo(liveFold.current); else {closeReport();box3DRef.current?.fit();setIsAnimating(true);}}}
                   className="bg-[#087F5B] text-white rounded-lg px-3 py-2 flex items-center gap-2 cursor-pointer hover:bg-[#06694b]">
                   <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor"><path d={isAnimating?'M3 2h4v12H3zM9 2h4v12H9z':'M3 1v14l11-7z'}/></svg>
-                  {isAnimating?'Dừng':'Chạy'}
+                  <span className="hidden @[460px]:inline">{isAnimating?'Dừng':'Chạy'}</span>
                 </button>
                 <button className="cursor-pointer px-1.5 py-1.5 text-slate-500 hover:text-emerald-800 aria-pressed:text-emerald-800" onClick={()=>{chooseView('top');foldTo(0);}} aria-pressed={foldProgress===0}>Trải phẳng</button>
-                <input aria-label="Độ gập" type="range" min="0" max="1" step="0.01" value={foldProgress}
+                <input aria-label="Độ gập" aria-valuetext={Math.round(foldProgress*100)+'%'} type="range" min="0" max="1" step="0.01" value={foldProgress}
                   onChange={e=>foldTo(Number(e.target.value))} className="min-w-8 flex-1 max-w-80 accent-[#087F5B] cursor-pointer"/>
                 <button className="cursor-pointer px-1.5 py-1.5 text-slate-500 hover:text-emerald-800 aria-pressed:text-emerald-800" aria-pressed={foldProgress===1} onClick={()=>{chooseView('iso');foldTo(1);}}>Gập kín</button>
                 <output className="tabular-nums text-emerald-800 rounded-md bg-emerald-50 py-1.5 w-12 text-center">{Math.round(foldProgress*100)}%</output>
@@ -1068,7 +1170,7 @@ export default function DielineStudio({
               ))}
             </select>
             <select
-              value={finishMode}
+              aria-label="Gia công toàn hộp" value={finishMode}
               onChange={(e) => setFinishMode(e.target.value)}
               className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-800"
               title="Hiệu ứng gia công bề mặt 3D (Cán mờ / Cán bóng / Ép kim)"
@@ -1165,6 +1267,10 @@ export default function DielineStudio({
             </div>
           </div>
 
+          {(canvasMode==='3d' || canvasMode==='split') && <button onClick={()=>pickPanel(hoveredPanelId || flatPanels[0].id)}
+            className="border border-emerald-200 bg-emerald-50 text-emerald-800 rounded-lg py-2 font-semibold cursor-pointer text-xs">
+            Chỉnh thiết kế từng mặt
+          </button>}
           {/* Live Summary */}
           <div className="divide-y divide-slate-100 text-xs pt-2 border-t border-slate-100">
             <div className="py-1.5 flex justify-between gap-2">
@@ -1187,7 +1293,7 @@ export default function DielineStudio({
         <div className="shrink-0 bg-white flex flex-col gap-2 px-3.5 py-2.5 border-t border-slate-200 shadow-[0_-4px_12px_rgba(15,23,42,0.05)]">
           <button
             onClick={handleExportPdf}
-            disabled={exporting}
+            disabled={exporting || artwork.busy || !!artwork.error}
             className="w-full py-2.5 rounded-xl bg-[#087F5B] hover:bg-[#0f5440] text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
           >
             {exporting
