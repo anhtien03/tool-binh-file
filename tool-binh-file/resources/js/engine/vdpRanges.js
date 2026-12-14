@@ -74,3 +74,29 @@ export function stackGrid(width, height, sheet, gap) {
   const across = (span,item) => Math.floor((span - 16 + g + 1e-7) / (item + g));
   return {cols: across(sheet.width,width), rows: across(sheet.height,height)};
 }
+
+// Count inserts per consecutive size run, just as drawCutAndStack does.
+export function summarizeRanges(plan, info, sheet, gap, parts, book) {
+  const groups = [];
+  let sheets = 0, inserts = 0;
+  for (const [i,row] of plan.rows.entries()) {
+    const size = info?.pages[row[templatePage]];
+    if (sheet && !size) return {groups:[], error:'Xem trang '+(row[templatePage]+1)+' để tải kích thước.'};
+    const w = sheet ? size.exactWidth : 0, h = sheet ? size.exactHeight : 0;
+    let run = groups.at(-1);
+    if (!run || run.w!==w || run.h!==h) {
+      const grid = sheet ? stackGrid(w,h,sheet,gap) : {cols:1,rows:1};
+      const capacity = grid.cols * grid.rows;
+      if (!capacity) return {groups:[],error:'Phôi vượt vùng in. Hãy đổi khổ giấy.'};
+      run = {w,h,capacity,start:i,length:0};
+      groups.push(run);
+    }
+    run.length++;
+  }
+  for (const run of groups) {
+    run.depth = Math.ceil(run.length/run.capacity);
+    sheets += run.depth*parts;
+    if (book>0) inserts += Math.ceil(run.depth*parts/book);
+  }
+  return {groups,sheets,inserts,total:sheets+inserts};
+}

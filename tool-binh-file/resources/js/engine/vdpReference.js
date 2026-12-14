@@ -37,8 +37,9 @@ export async function readNumberReference(file, pdfjs, size) {
     if (![...'0123456789'].every(c => chars.has(c.charCodeAt(0))) ||
         Math.abs(embedded.widthOfTextAtSize(numbers[0].str.trim(),fontSizePt)-numbers[0].width) > .5)
       throw unsupported;
-    return { reference: {data, name, face: fontkit.create(data)}, fontSizePt, xMm: (x-page.view[0])*mm,
-      yMm: (page.view[3]-y-embedded.heightAtSize(fontSizePt,{descender:false}))*mm };
+    const face = fontkit.create(data);
+    return { reference: {data, name, face}, fontSizePt, xMm: (x-page.view[0])*mm,
+      yMm: (page.view[3]-y-fontSizePt * face.ascent / face.unitsPerEm)*mm };
   } finally {
     await task.destroy();
   }
