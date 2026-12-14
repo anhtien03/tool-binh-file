@@ -19,6 +19,7 @@ export const LAYER_SCHEMES = Object.freeze({
   DEFAULT: 'default',
   GRAPHTEC_VN: 'graphtec_vn',
   AVITECH_VN: 'avitech_vn',
+  KTS_VN: 'kts_vn',
 });
 
 function encodePdfText(value) {
@@ -511,6 +512,77 @@ function resolveLayerSchemeConfig({
     };
   }
 
+  if (layerScheme === LAYER_SCHEMES.KTS_VN) {
+    const regMarkName = 'bon';
+    const cutLineName = 'khuonbe';
+    const designName = 'noidung';
+
+    if (exportMode === 'cut_only') {
+      return {
+        saInfoName: null,
+        regMarkName,
+        cutLineName,
+        creaseName: null,
+        bleedName: null,
+        designName: null,
+        vungInName: null,
+        includeSaInfo: false,
+        includeCutLine: true,
+        includeCrease: false,
+        includeBleed: false,
+        includeDesign: false,
+        hasVungIn: false,
+        layerNames: [cutLineName, regMarkName],
+        offLayerNames: [],
+        lockedLayerNames: [],
+      };
+    }
+
+    if (exportMode === 'print_only') {
+      return {
+        saInfoName: null,
+        regMarkName,
+        cutLineName: null,
+        creaseName: null,
+        bleedName: null,
+        designName,
+        vungInName: null,
+        includeSaInfo: false,
+        includeCutLine: false,
+        includeCrease: false,
+        includeBleed: false,
+        includeDesign: true,
+        hasVungIn: false,
+        layerNames: [regMarkName, designName],
+        offLayerNames: [],
+        lockedLayerNames: [],
+      };
+    }
+
+    // 'full' or 'print_layered_pdf'
+    const layerNames = [cutLineName, regMarkName, designName];
+    const offLayerNames = exportMode === 'print_layered_pdf' ? [cutLineName] : [];
+
+    return {
+      saInfoName: null,
+      regMarkName,
+      cutLineName,
+      creaseName: null,
+      bleedName: null,
+      designName,
+      vungInName: null,
+      includeSaInfo: false,
+      includeCutLine: true,
+      includeCrease: false,
+      includeBleed: false,
+      includeDesign: true,
+      hasVungIn: false,
+      layerNames,
+      offLayerNames,
+      lockedLayerNames: [],
+    };
+  }
+
   // 'default' scheme (100% backward compatible)
   const isFullLike = exportMode === 'full' || exportMode === 'print_layered_pdf';
   const includeDesign = isFullLike || exportMode === 'print_only';
@@ -587,7 +659,9 @@ export async function exportLayeredAiFiles({
   }
 
   const resolvedLayerScheme =
-    layerScheme === LAYER_SCHEMES.GRAPHTEC_VN || layerScheme === LAYER_SCHEMES.AVITECH_VN
+    layerScheme === LAYER_SCHEMES.GRAPHTEC_VN ||
+    layerScheme === LAYER_SCHEMES.AVITECH_VN ||
+    layerScheme === LAYER_SCHEMES.KTS_VN
       ? layerScheme
       : LAYER_SCHEMES.DEFAULT;
 
@@ -911,7 +985,9 @@ export async function exportLayeredAiFiles({
  */
 export async function exportSopPrintAndCutPair(opts = {}) {
   const layerScheme =
-    opts.layerScheme === LAYER_SCHEMES.GRAPHTEC_VN || opts.layerScheme === LAYER_SCHEMES.AVITECH_VN
+    opts.layerScheme === LAYER_SCHEMES.GRAPHTEC_VN ||
+    opts.layerScheme === LAYER_SCHEMES.AVITECH_VN ||
+    opts.layerScheme === LAYER_SCHEMES.KTS_VN
       ? opts.layerScheme
       : LAYER_SCHEMES.DEFAULT;
 

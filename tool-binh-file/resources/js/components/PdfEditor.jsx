@@ -2389,7 +2389,7 @@ export default function PdfEditor() {
     setSuccess(false);
     try {
       const base = (v1StickerPayload?.sourceFileName || 'tem').replace(/\.[^.]+$/, '');
-      const resolvedLayerScheme = sopMachineId === 'avitech_sop' ? 'avitech_vn' : 'graphtec_vn';
+      const resolvedLayerScheme = sopMachineId === 'graphtec_sop' ? 'graphtec_vn' : 'kts_vn';
       const resolvedStrokeMm =
         sopMachineId === 'avitech_sop' ? 0.40 : activeMachineProfile?.strokeMm ?? 1.0;
       const resolvedOrientationDots =
@@ -2803,7 +2803,7 @@ export default function PdfEditor() {
     setSuccess(false);
     try {
       const base = (v1StickerPayload?.sourceFileName || 'tem').replace(/\.[^.]+$/, '');
-      const resolvedLayerScheme = sopMachineId === 'avitech_sop' ? 'avitech_vn' : 'graphtec_vn';
+      const resolvedLayerScheme = sopMachineId === 'graphtec_sop' ? 'graphtec_vn' : 'kts_vn';
       const resolvedStrokeMm =
         sopMachineId === 'avitech_sop' ? 0.40 : activeMachineProfile?.strokeMm ?? 1.0;
       const resolvedOrientationDots =
@@ -2984,6 +2984,7 @@ export default function PdfEditor() {
             orientationDotsCount: 3,
             ...(sopMachineId === 'avitech_sop' ? { orientationDotsCount: 2, orientationDotStyle: 'dash' } : {}),
             exportMode: isCutOnlyAi ? 'cut_only' : 'full',
+            layerScheme: sopMachineId === 'graphtec_sop' ? 'graphtec_vn' : 'kts_vn',
             includeBleedOutline: false,
             safePolygonMm: parametricMarkLayout?.safePolygonMm || null,
             straightGridCutlines: effectiveStraightGrid1Dao ? straightGridSummary : null,
