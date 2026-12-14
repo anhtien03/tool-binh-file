@@ -14,6 +14,8 @@
  */
 
 import { validateContoursGeometry } from '../bleedContourEngine.js';
+import { hasInteriorLoop } from './offsetAndBleedGenerator.js';
+import { tessellateAndVerifyContourMm } from '../productionBleedSafetyH22.js';
 import {
   flattenContourToPointsMm,
   clipper2ContoursOverlapMm,
@@ -172,7 +174,26 @@ export function validateDetectedAndOffsetContours(
   const effW = Number(pageWmm) > 0 ? Number(pageWmm) : 100;
   const effH = Number(pageHmm) > 0 ? Number(pageHmm) : 100;
 
-  const base = validateContoursGeometry(safeCuts, safeBleeds, effW, effH, opts);
+  let base = validateContoursGeometry(safeCuts, safeBleeds, effW, effH, opts);
+  // Recheck suspect raster cuts at tight turns where coarse chords may cross.
+  // Only the validation copy is tessellated. Keep the original curves for export.
+  if (base.selfIntersections) {
+    const refined = safeCuts.slice();
+    for (const { sticker, reason } of base.cutIssues) {
+      if (!reason.startsWith('CUT tự giao')) continue;
+      const cut = safeCuts[sticker - 1];
+      const cmds = cut?.beziersMm;
+      if (cut?.provenance !== 'PNG_ALPHA_CLIPPER2' || !cmds?.length || !isLoopExplicitlyClosed(cut)) continue;
+      if (cmds.some((cmd, i) => i > 0 && cmd.type === 'C' && hasInteriorLoop(cmds[i - 1].to, cmd))) continue;
+      const checked = tessellateAndVerifyContourMm(cut, { flatnessMm: 0.001, closeTolMm: 0.0001 });
+      if (checked.valid) refined[sticker - 1] = checked.poly;
+    }
+    if (refined.some((cut, i) => cut !== safeCuts[i])) {
+      const recheck = validateContoursGeometry(refined, safeBleeds, effW, effH, opts);
+      recheck.totalBezierSegments = base.totalBezierSegments;
+      base = recheck;
+    }
+  }
   const hierarchyIssues = [];
   let holeCount = 0;
 

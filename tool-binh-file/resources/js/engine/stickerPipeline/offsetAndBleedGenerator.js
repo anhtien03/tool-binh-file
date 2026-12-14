@@ -29,6 +29,7 @@ import {
   clipper2ClampBleedsAgainstNeighborCutsMm,
   clipper2ResolveNeighborCutOverlapsMm,
   clipper2ContoursOverlapMm,
+  flattenContourToPointsMm,
   fitSchneiderBeziersMm,
 } from '../clipper2GeometryEngine.js';
 import { tessellateAndVerifyContourMm } from '../productionBleedSafetyH22.js';
@@ -60,6 +61,52 @@ function isShortCutBacktrack(point, index, ring) {
   const before = Math.hypot(ux, uy), after = Math.hypot(vx, vy);
   return Math.min(before, after) <= 0.12 && ux * vx + uy * vy < -0.8 * before * after &&
     distanceToCutSegmentMm(point, previous, next) <= 0.1;
+}
+
+// For a cubic A*t³+B*t²+C*t+D, a loop requires two distinct parameters
+// t,u inside (0,1) with A*(t²+tu+u²)+B*(t+u)+C = 0.
+export function hasInteriorLoop(start, { c1, c2, to }) {
+  const cx = 3 * (c1[0] - start[0]), cy = 3 * (c1[1] - start[1]);
+  const bx = 3 * (c2[0] - c1[0]) - cx, by = 3 * (c2[1] - c1[1]) - cy;
+  const ax = to[0] - start[0] - bx - cx, ay = to[1] - start[1] - by - cy;
+  const det = ax * by - ay * bx;
+  if (Math.abs(det) < 1e-12) return false;
+  const sum = (ay * cx - ax * cy) / det;
+  const discriminant = 4 * (bx * cy - by * cx) / det - 3 * sum * sum;
+  if (discriminant <= 0) return false;
+  const span = Math.sqrt(discriminant);
+  return sum > span && sum + span < 2;
+}
+
+export function repairRasterCubicLoops(cut) {
+  const commands = cut?.beziersMm;
+  if (!commands?.length) return cut;
+  let repaired;
+  for (let i = 1; i < commands.length; i++) {
+    const cmd = commands[i];
+    const start = commands[i - 1].to;
+    if (cmd.type !== 'C' || !hasInteriorLoop(start, cmd)) continue;
+    const chord = Math.hypot(cmd.to[0] - start[0], cmd.to[1] - start[1]);
+    if (chord < 1e-5) return cut;
+    // Limit both handles to one third of the chord, preserving tangent directions.
+    const shorten = (anchor, handle) => {
+      const dx = handle[0] - anchor[0], dy = handle[1] - anchor[1];
+      const scale = Math.min(1, chord / (3 * Math.hypot(dx, dy)));
+      return [anchor[0] + scale * dx, anchor[1] + scale * dy];
+    };
+    const candidate = { ...cmd, c1: shorten(start, cmd.c1), c2: shorten(cmd.to, cmd.c2) };
+    // Both spans must stay in a narrow strip around the same chord.
+    const original = flattenContourToPointsMm({ beziersMm: [{ type: 'M', to: start }, cmd] }, 0.001);
+    if ([...original, candidate.c1, candidate.c2].some(p => distanceToCutSegmentMm(p, start, cmd.to) > 0.04)) return cut;
+    repaired ??= commands.slice();
+    repaired[i] = candidate;
+  }
+  if (!repaired) return cut;
+  const checked = tessellateAndVerifyContourMm({ beziersMm: repaired }, { flatnessMm: 0.002 });
+  if (!checked.valid) return cut;
+  const out = Object.assign(cut.slice(), cut, { beziersMm: repaired });
+  out.splice(0, out.length, ...checked.poly);
+  return out;
 }
 
 function regularizeRasterCutBacktracks(cut, cornerAngleDeg) {
@@ -648,7 +695,7 @@ export function generateOffsetAndBleedFromModels(detectedModels, pageWmm, pageHm
 
   for (let i = 0; i < resolvedCutContours.length; i++) {
     const cut = resolvedCutContours[i];
-    const rounded = regularizeRasterCutBacktracks(cut, cornerAngleDeg);
+    const rounded = repairRasterCubicLoops(regularizeRasterCutBacktracks(cut, cornerAngleDeg));
     if (rounded === cut) continue;
     const crossesCut = resolvedCutContours.some((neighbor, index) => neighbor && index !== i &&
       clipper2ContoursOverlapMm(rounded, neighbor).overlaps && !clipper2ContoursOverlapMm(cut, neighbor).overlaps);

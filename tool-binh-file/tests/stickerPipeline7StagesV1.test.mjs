@@ -27,12 +27,54 @@ import {
   renderStickerPipelineDebugRgba,
 } from '../resources/js/engine/pngAlphaContourEngine.js';
 import { runPrepressQaInspection } from '../resources/js/engine/pngPrepressPrintCutPipeline.js';
+import { repairRasterCubicLoops } from '../resources/js/engine/stickerPipeline/offsetAndBleedGenerator.js';
+import { validateDetectedAndOffsetContours } from '../resources/js/engine/stickerPipeline/contourValidator.js';
+import { validateContoursGeometry } from '../resources/js/engine/bleedContourEngine.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, '..');
 const ENGINE_DIR = path.join(ROOT, 'resources', 'js', 'engine');
 const PIPELINE_DIR = path.join(ENGINE_DIR, 'stickerPipeline');
+
+function tracedCut(commands) {
+  return Object.assign(commands.slice(1).map(cmd => cmd.to), {
+    beziersMm: commands, closed: true, provenance: 'PNG_ALPHA_CLIPPER2',
+  });
+}
+
+test('Star #19: remove a small cubic loop while preserving anchors and neighboring commands', () => {
+  const start = [96.3247, 67.5318];
+  const cut = tracedCut([
+    { type: 'M', to: start },
+    { type: 'C', c1: [97.4393, 69.1316], c2: [96.0385, 67.0123], to: [97.1046, 68.6652] },
+    { type: 'L', to: [94, 69] },
+    { type: 'L', to: start },
+  ]);
+  assert.equal(validateDetectedAndOffsetContours([cut]).selfIntersections, 1);
+  const fixed = repairRasterCubicLoops(cut);
+  assert.equal(validateDetectedAndOffsetContours([fixed]).selfIntersections, 0);
+  assert.deepEqual(fixed.beziersMm.map(cmd => cmd.to), cut.beziersMm.map(cmd => cmd.to));
+  assert.deepEqual(fixed.beziersMm.slice(2), cut.beziersMm.slice(2));
+  assert.equal(repairRasterCubicLoops(fixed), fixed);
+});
+
+test('A narrow raster turn is rechecked without hiding genuine crossings', () => {
+  const cut = tracedCut([
+    { type: 'M', to: [7.4639, 9.2022] },
+    { type: 'C', c1: [8.5465, 9.519], c2: [9.9155, 9.701], to: [10.0708, 8.1218] },
+    { type: 'L', to: [10.0657, 8.1632] },
+    { type: 'C', c1: [10.111, 7.1439], c2: [10.21, 6.1362], to: [10.4549, 5.1443] },
+    { type: 'L', to: [14, 5] },
+    { type: 'L', to: [14, 12] },
+    { type: 'L', to: [7.4639, 9.2022] },
+  ]);
+  assert.equal(validateContoursGeometry([cut]).selfIntersections, 1);
+  assert.equal(validateDetectedAndOffsetContours([cut]).selfIntersections, 0);
+  const crossed = tracedCut([[1, 1], [9, 9], [1, 9], [8, 1], [1, 1]].map((to, i) => ({ type: i ? 'L' : 'M', to })));
+  assert.equal(repairRasterCubicLoops(crossed), crossed);
+  assert.equal(validateDetectedAndOffsetContours([crossed]).selfIntersections, 1);
+});
 
 const LOCKED_17 = {
   'pdfProductionValidator.js': 'a12f8b14e6b19ac5b7717973773f3ca50eaae08a67730fd513a65f2be4b5fdb4',
