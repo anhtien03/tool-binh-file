@@ -8,16 +8,26 @@ import {
   PDF_FONT_CATALOG,
   buildPdfFontFaceCss,
   embedVietnameseFont,
+  getAllPdfFonts,
   getPdfFontMeta,
+  hexToPdfColor,
   normalizeVietnamesePdfText,
+  registerCustomPdfFont,
 } from '../engine/pdfFontRegistry';
 import {
   QR_QUIET_ZONE_MODULES,
+  buildWidestNumberSample,
+  computeAlignedTextX,
+  computePdfBaselineYFromTop,
   encodeBarcode1D,
   encodeQrMatrix,
+  expandNumberingBatches,
+  fitTextSizeToMaxWidth,
+  formatSequentialNumber,
   parseExcelFile,
   parseTabularData,
   renderVdpTemplate,
+  resolveVdpTemplatePageIndex,
 } from '../engine/vdpEngine';
 import { useDragPan } from '../hooks/useDragPan';
 import { PkIcon, PkUploadDropzone } from './PrintKitUI';
@@ -270,25 +280,40 @@ export default function PrepressToolsStudio({
 }) {
   const [sourceFile, setSourceFile] = useState(null);
   const [pdfBytes, setPdfBytes] = useState(null);
-  const [pageInfo, setPageInfo] = useState(null); // { widthMm, heightMm, dataUrl, numPages, pagesMeta }
+  const [pageInfo, setPageInfo] = useState(null); // { widthMm, heightMm, dataUrl, numPages, pages: [{ widthMm, heightMm, dataUrl }] }
   const [loading, setLoading] = useState(false);
   const [progressText, setProgressText] = useState('');
   const [error, setError] = useState(null);
   const [zoom, setZoom] = useState(1.0);
+  const [customFontsVersion, setCustomFontsVersion] = useState(0);
+  const [pureBlackCmyk, setPureBlackCmyk] = useState(true);
 
-  // 1. Numbering state
-  const [numPrefix, setNumPrefix] = useState('No. ');
-  const [numStart, setNumStart] = useState(1);
-  const [numEnd, setNumEnd] = useState(100);
-  const [numPad, setNumPad] = useState(5);
-  const [numSuffix, setNumSuffix] = useState('');
-  const [numStep, setNumStep] = useState(1);
-  const [numFontPt, setNumFontPt] = useState(14);
+  // 1. Multi-batch Numbering state (supports multiple template pages + static unnumbered batches)
+  const [numBatches, setNumBatches] = useState([
+    {
+      id: 'batch-1',
+      label: 'Lô 1',
+      mode: 'numbering', // 'numbering' | 'static'
+      pageIndex: 0,
+      prefix: 'No. ',
+      suffix: '',
+      start: 1,
+      end: 100,
+      pad: 5,
+      step: 1,
+      staticCount: 6,
+      xMm: 15,
+      yMm: 12,
+      fontPt: 14,
+      align: 'left', // 'left' | 'center' | 'right'
+      maxWidthMm: 0, // 0 = không giới hạn (auto-fit khi > 0)
+      color: '#dc2626',
+      rotate: 0,
+    },
+  ]);
+  const [activeNumBatchId, setActiveNumBatchId] = useState('batch-1');
+  const [numPreviewSampleMode, setNumPreviewSampleMode] = useState('first'); // 'first' | 'widest' | 'last'
   const [numFontKey, setNumFontKey] = useState(DEFAULT_PDF_FONT_KEY);
-  const [numColor, setNumColor] = useState('#dc2626');
-  const [numRotate, setNumRotate] = useState(0);
-  const [numXmm, setNumXmm] = useState(15);
-  const [numYmm, setNumYmm] = useState(12);
   const [numCutAndStack, setNumCutAndStack] = useState(false);
   const [numSheetKey, setNumSheetKey] = useState('D330x480');
   const [numGutterMm, setNumGutterMm] = useState(2);
@@ -311,19 +336,22 @@ export default function PrepressToolsStudio({
   const [numOrderCode, setNumOrderCode] = useState('');
   const [exportChunkSizePages, setExportChunkSizePages] = useState(0); // 0 | 200 | 500
 
-  // 2. VDP state
+  // 2. VDP state (multi-template page mapping for Race BIB / Multi-design)
   const [vdpRawText, setVdpRawText] = useState(SAMPLE_CSV);
   const [vdpImportedData, setVdpImportedData] = useState(null); // { fileName, headers, rows } | null
   const [vdpPreviewRow, setVdpPreviewRow] = useState(0);
   const [vdpFontKey, setVdpFontKey] = useState(DEFAULT_PDF_FONT_KEY);
+  const [vdpDefaultPageIndex, setVdpDefaultPageIndex] = useState(0);
+  const [vdpPageColumn, setVdpPageColumn] = useState('');
+  const [vdpPageMap, setVdpPageMap] = useState({});
   const [vdpCutAndStack, setVdpCutAndStack] = useState(false);
   const [vdpSheetKey, setVdpSheetKey] = useState('D330x480');
   const [vdpGutterMm, setVdpGutterMm] = useState(2);
   const [vdpRepeatParts, setVdpRepeatParts] = useState(1);
   const [vdpFields, setVdpFields] = useState([
-    { id: 'f1', type: 'text', col: 'HoTen', template: '', xMm: 14, yMm: 18, fontSizePt: 13, color: '#17212F', qrSizeMm: 18 },
-    { id: 'f2', type: 'text', col: 'MaThe', template: '', xMm: 14, yMm: 28, fontSizePt: 10, color: '#087F5B', qrSizeMm: 18 },
-    { id: 'f3', type: 'qr', col: 'LinkQR', template: '', xMm: 78, yMm: 14, fontSizePt: 11, color: '#17212F', qrSizeMm: 18 },
+    { id: 'f1', type: 'text', col: 'HoTen', template: '', xMm: 14, yMm: 18, fontSizePt: 13, align: 'left', maxWidthMm: 0, color: '#17212F', qrSizeMm: 18 },
+    { id: 'f2', type: 'text', col: 'MaThe', template: '', xMm: 14, yMm: 28, fontSizePt: 10, align: 'left', maxWidthMm: 0, color: '#087F5B', qrSizeMm: 18 },
+    { id: 'f3', type: 'qr', col: 'LinkQR', template: '', xMm: 78, yMm: 14, fontSizePt: 11, align: 'left', maxWidthMm: 0, color: '#17212F', qrSizeMm: 18 },
   ]);
   const [activeVdpFieldId, setActiveVdpFieldId] = useState('f1');
 
@@ -344,13 +372,120 @@ export default function PrepressToolsStudio({
   const [copiedQuote, setCopiedQuote] = useState(false);
 
   const canvasPreviewRef = useRef(null);
+  const pdfjsDocRef = useRef(null);
+  const dragSuppressClickRef = useRef(false);
+
+  const availableFonts = useMemo(() => getAllPdfFonts(), [customFontsVersion]);
+  const numFontMeta = useMemo(() => getPdfFontMeta(numFontKey), [numFontKey, customFontsVersion]);
+  const vdpFontMeta = useMemo(() => getPdfFontMeta(vdpFontKey), [vdpFontKey, customFontsVersion]);
+
+  const activeNumBatch = useMemo(
+    () => numBatches.find((b) => b.id === activeNumBatchId) || numBatches[0],
+    [numBatches, activeNumBatchId]
+  );
+
+  const updateActiveNumBatch = (patch) => {
+    const targetId = activeNumBatch?.id;
+    if (!targetId) return;
+    setNumBatches((prev) => prev.map((b) => (b.id === targetId ? { ...b, ...patch } : b)));
+  };
+
+  const syncPositionToAllNumberingBatches = () => {
+    if (!activeNumBatch) return;
+    const { xMm, yMm, fontPt, align, maxWidthMm, color, rotate } = activeNumBatch;
+    setNumBatches((prev) =>
+      prev.map((b) =>
+        b.mode === 'numbering'
+          ? { ...b, xMm, yMm, fontPt, align, maxWidthMm, color, rotate }
+          : b
+      )
+    );
+  };
+
+  const handleAddNumBatch = (mode = 'numbering') => {
+    const nextIdx = numBatches.length + 1;
+    const totalPages = pageInfo?.numPages || 1;
+    const base = activeNumBatch || numBatches[0];
+    const nextPageIdx =
+      mode === 'numbering' && totalPages > 1
+        ? Math.min(totalPages - 1, (base?.pageIndex ?? 0) + 1)
+        : (base?.pageIndex ?? 0);
+    const id = `batch-${Date.now()}-${nextIdx}`;
+    const newBatch = {
+      id,
+      label: mode === 'static' ? `Không số #${nextIdx}` : `Lô ${nextIdx}`,
+      mode,
+      pageIndex: nextPageIdx,
+      prefix: base?.prefix ?? '',
+      suffix: base?.suffix ?? '',
+      start: 1,
+      end: 100,
+      pad: base?.pad ?? 3,
+      step: base?.step ?? 1,
+      staticCount: 6,
+      xMm: base?.xMm ?? 15,
+      yMm: base?.yMm ?? 12,
+      fontPt: base?.fontPt ?? 14,
+      align: base?.align ?? 'left',
+      maxWidthMm: base?.maxWidthMm ?? 0,
+      color: base?.color ?? '#17212F',
+      rotate: base?.rotate ?? 0,
+    };
+    setNumBatches((prev) => [...prev, newBatch]);
+    setActiveNumBatchId(id);
+  };
+
+  const handleCustomFontUpload = async (file, target = 'numbering') => {
+    if (!file) return;
+    setError(null);
+    try {
+      const buf = await file.arrayBuffer();
+      const meta = await registerCustomPdfFont({ name: file.name, bytes: new Uint8Array(buf) });
+      setCustomFontsVersion((v) => v + 1);
+      if (target === 'vdp') {
+        setVdpFontKey(meta.key);
+      } else {
+        setNumFontKey(meta.key);
+      }
+    } catch (e) {
+      console.error(e);
+      setError(e?.message || 'Không thể nạp font .TTF / .OTF này.');
+    }
+  };
 
   const parsedVdp = useMemo(
     () => (vdpImportedData ? { headers: vdpImportedData.headers, rows: vdpImportedData.rows } : parseTabularData(vdpRawText)),
     [vdpImportedData, vdpRawText]
   );
-  const numFontMeta = useMemo(() => getPdfFontMeta(numFontKey), [numFontKey]);
-  const vdpFontMeta = useMemo(() => getPdfFontMeta(vdpFontKey), [vdpFontKey]);
+
+  const vdpUniquePageValues = useMemo(() => {
+    if (!vdpPageColumn || !parsedVdp.rows.length) return [];
+    const seen = new Set();
+    const vals = [];
+    for (const row of parsedVdp.rows) {
+      const v = String(row?.[vdpPageColumn] ?? '').trim();
+      if (!v || seen.has(v)) continue;
+      seen.add(v);
+      vals.push(v);
+      if (vals.length >= 16) break;
+    }
+    return vals;
+  }, [vdpPageColumn, parsedVdp.rows]);
+
+  const totalNumBatchCount = useMemo(() => {
+    let total = 0;
+    for (const b of numBatches) {
+      if (b.mode === 'static') {
+        total += Math.max(0, parseInt(b.staticCount, 10) || 0);
+      } else {
+        const s = parseInt(b.start, 10) || 1;
+        const e = Math.max(s, parseInt(b.end, 10) || s);
+        const st = Math.max(1, parseInt(b.step, 10) || 1);
+        total += Math.floor((e - s) / st) + 1;
+      }
+    }
+    return total;
+  }, [numBatches]);
 
   const resolveVdpFieldValue = (field, row, rowIndex) => {
     const tpl = String(field.template || '').trim();
@@ -405,6 +540,24 @@ export default function PrepressToolsStudio({
     }
   }, []);
 
+  const renderPdfPagePreview = async (pdf, pageNum, maxDimPx = 850) => {
+    const pg = await pdf.getPage(pageNum);
+    const vp1 = pg.getViewport({ scale: 1.0 });
+    const wMm = Math.round((vp1.width / MM_TO_PT) * 10) / 10;
+    const hMm = Math.round((vp1.height / MM_TO_PT) * 10) / 10;
+    const scale = Math.min(2.0, maxDimPx / Math.max(1, vp1.width, vp1.height));
+    const vp = pg.getViewport({ scale });
+    const c = document.createElement('canvas');
+    c.width = Math.round(vp.width);
+    c.height = Math.round(vp.height);
+    await pg.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+    return {
+      widthMm: wMm,
+      heightMm: hMm,
+      dataUrl: c.toDataURL('image/jpeg', 0.9),
+    };
+  };
+
   const handleUpload = async (file, notifyParent = true) => {
     if (!file) return;
     setLoading(true);
@@ -423,23 +576,20 @@ export default function PrepressToolsStudio({
           ? '/standard_fonts/'
           : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.0.227/standard_fonts/',
       }).promise;
+      pdfjsDocRef.current = pdf;
 
-      const p1 = await pdf.getPage(1);
-      const vp1 = p1.getViewport({ scale: 1.0 });
-      const wMm = Math.round((vp1.width / MM_TO_PT) * 10) / 10;
-      const hMm = Math.round((vp1.height / MM_TO_PT) * 10) / 10;
-      const scale = Math.min(2.0, 900 / Math.max(1, vp1.width, vp1.height));
-      const vp = p1.getViewport({ scale });
-      const c = document.createElement('canvas');
-      c.width = Math.round(vp.width);
-      c.height = Math.round(vp.height);
-      await p1.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
-
+      const pages = [];
+      const upfrontCount = Math.min(pdf.numPages, 24);
+      for (let p = 1; p <= upfrontCount; p++) {
+        pages.push(await renderPdfPagePreview(pdf, p, p === 1 ? 900 : 760));
+      }
+      const p1Meta = pages[0];
       const nextPageInfo = {
-        widthMm: wMm,
-        heightMm: hMm,
-        dataUrl: c.toDataURL('image/jpeg', 0.9),
+        widthMm: p1Meta.widthMm,
+        heightMm: p1Meta.heightMm,
+        dataUrl: p1Meta.dataUrl,
         numPages: pdf.numPages,
+        pages,
       };
       setPageInfo(nextPageInfo);
       if (sharedCacheRef?.current) {
@@ -450,8 +600,19 @@ export default function PrepressToolsStudio({
           pageInfo: nextPageInfo,
         };
       }
-      setNumXmm(Math.max(4, Math.round(wMm * 0.65)));
-      setNumYmm(Math.max(6, Math.round(hMm * 0.2)));
+      setNumBatches((prev) =>
+        prev.map((b, idx) =>
+          idx === 0
+            ? {
+                ...b,
+                pageIndex: Math.min(b.pageIndex || 0, Math.max(0, pdf.numPages - 1)),
+                xMm: Math.max(4, Math.round(p1Meta.widthMm * 0.65)),
+                yMm: Math.max(6, Math.round(p1Meta.heightMm * 0.2)),
+              }
+            : { ...b, pageIndex: Math.min(b.pageIndex || 0, Math.max(0, pdf.numPages - 1)) }
+        )
+      );
+      setVdpDefaultPageIndex((prev) => Math.min(prev, Math.max(0, pdf.numPages - 1)));
     } catch (e) {
       console.error(e);
       setError('Không thể đọc file PDF này.');
@@ -596,9 +757,18 @@ export default function PrepressToolsStudio({
     };
   }, [activeTool, pdfBytes]);
 
-  const formatNumberStr = (val) => {
-    const absStr = String(Math.abs(val)).padStart(Math.max(1, Number(numPad) || 1), '0');
-    return `${numPrefix}${val < 0 ? '-' : ''}${absStr}${numSuffix}`;
+  const formatBatchPreviewText = (batch, sampleMode = 'first') => {
+    if (!batch || batch.mode === 'static') return '';
+    const start = parseInt(batch.start, 10) || 1;
+    const end = Math.max(start, parseInt(batch.end, 10) || start);
+    const pad = Math.max(1, parseInt(batch.pad, 10) || 1);
+    const prefix = batch.prefix || '';
+    const suffix = batch.suffix || '';
+    if (sampleMode === 'widest') {
+      return buildWidestNumberSample({ prefix, suffix, start, end, pad });
+    }
+    const targetVal = sampleMode === 'last' ? end : start;
+    return formatSequentialNumber(targetVal, { prefix, suffix, pad });
   };
 
   // Helper to draw crisp vector 1D barcode onto a pdf-lib page (top-left anchored at xPt, yTopPt)
@@ -611,7 +781,7 @@ export default function PrepressToolsStudio({
     const qzPt = Math.min(wPt * 0.08, 2.5 * MM_TO_PT);
     const innerW = Math.max(4, wPt - qzPt * 2);
     const modW = innerW / Math.max(1, bc.totalCols);
-    const barColor = hexToPdfRgb(colorHex || '#000000');
+    const barColor = hexToPdfColor(colorHex || '#000000', { pureBlackCmyk });
 
     // White quiet-zone backing for reliable scanning
     pg.drawRectangle({
@@ -666,197 +836,277 @@ export default function PrepressToolsStudio({
     }
   };
 
-  // Export Numbering PDF (Sequential pages OR Cut & Stack imposed sheets, with dual number, perforation, NCR multi-part, slip sheet, and RIP chunking)
-  const handleExportNumbering = async (sendToImpose = false) => {
+  const drawAlignedTextTopAnchored = (
+    pg,
+    font,
+    rawText,
+    { originY = 0, itemHpt = 0, xPt, yFromTopPt, fontSizePt, maxWidthMm = 0, align = 'left', colorHex = '#000000', rotateDeg = 0 }
+  ) => {
+    const txt = normalizeVietnamesePdfText(rawText);
+    if (!txt) return;
+    const maxWpt = Number(maxWidthMm) > 0 ? Number(maxWidthMm) * MM_TO_PT : 0;
+    const fittedSize = fitTextSizeToMaxWidth(
+      txt,
+      (s, sz) => font.widthOfTextAtSize(s, sz),
+      Math.max(4, Number(fontSizePt) || 12),
+      maxWpt
+    );
+    const textW = font.widthOfTextAtSize(txt, fittedSize);
+    const capH = typeof font.heightAtSize === 'function'
+      ? font.heightAtSize(fittedSize, { descender: false })
+      : fittedSize * 0.72;
+    const drawX = computeAlignedTextX(xPt, textW, align);
+    const drawY = computePdfBaselineYFromTop(originY, itemHpt, yFromTopPt, capH);
+    pg.drawText(txt, {
+      x: drawX,
+      y: drawY,
+      size: fittedSize,
+      font,
+      color: hexToPdfColor(colorHex, { pureBlackCmyk }),
+      rotate: degrees(Number(rotateDeg) || 0),
+    });
+  };
+
+  // Export Numbering PDF (Multi-batch + Multi-template page + Static copies + Cut & Stack + Split-batch + Send-to-Impose)
+  const handleExportNumbering = async (exportModeArg = 'merged') => {
     if (!pdfBytes || !pageInfo) return;
+    const exportMode =
+      exportModeArg === true ? 'impose' : exportModeArg === false ? 'merged' : String(exportModeArg || 'merged');
+    const sendToImpose = exportMode === 'impose';
+    const splitByBatch = exportMode === 'split-batch';
+
     setLoading(true);
     setProgressText('Đang tạo các trang đánh số nhảy...');
     try {
       const srcDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
-      const outDoc = await PDFDocument.create();
-      const font = await embedVietnameseFont(outDoc, numFontKey);
-      const step = Math.max(1, parseInt(numStep, 10) || 1);
-      const start = parseInt(numStart, 10) || 1;
-      const end = Math.max(start, parseInt(numEnd, 10) || start);
-      const baseNumbers = [];
-      for (let n = start; n <= end && baseNumbers.length < 5000; n += step) {
-        baseNumbers.push(n);
-      }
+      const srcPages = srcDoc.getPages();
       const repeatParts = Math.min(5, Math.max(1, parseInt(numRepeatParts, 10) || 1));
-      const expandedNumbers = expandRecordsForMultiPart(baseNumbers, repeatParts);
-      const sheetsPerBook = !sendToImpose ? Math.max(0, parseInt(numSheetsPerBook, 10) || 0) : 0;
+      const sheetsPerBook = !sendToImpose && !splitByBatch ? Math.max(0, parseInt(numSheetsPerBook, 10) || 0) : 0;
+      const base = (sourceFile?.name || 'Numbering').replace(/\.pdf$/i, '');
 
-      const [srcPage0] = srcDoc.getPages();
-      const { width: sw, height: sh } = srcPage0.getSize();
-      const fontSize = Math.max(6, Number(numFontPt) || 12);
-      const secondFontSize = Math.max(5, Number(numSecondFontPt) || 12);
-      const textColor = hexToPdfRgb(numColor);
-      const rotateDeg = degrees(Number(numRotate) || 0);
+      const getEmbeddedForPage = async (doc, cacheMap, rawIdx) => {
+        const safeIdx = Math.min(srcPages.length - 1, Math.max(0, parseInt(rawIdx, 10) || 0));
+        if (cacheMap.has(safeIdx)) return cacheMap.get(safeIdx);
+        const srcPage = srcPages[safeIdx];
+        const { width, height } = srcPage.getSize();
+        const embedded = await doc.embedPage(srcPage);
+        const entry = { embedded, width, height, pageIndex: safeIdx };
+        cacheMap.set(safeIdx, entry);
+        return entry;
+      };
 
-      const drawTicketOverlays = (targetPage, numberVal, originX, originY) => {
+      const drawBatchRecordOverlay = (targetPage, font, rec, itemWpt, itemHpt, originX, originY) => {
         if (numPerfEnabled) {
           drawTicketPerforationOnPdfPage(targetPage, {
             originX,
             originY,
-            itemWpt: sw,
-            itemHpt: sh,
+            itemWpt,
+            itemHpt,
             axis: numPerfAxis,
             posMm: numPerfPosMm,
           });
         }
+        if (rec.mode === 'static' || !rec.formattedText) return;
 
-        const txt = normalizeVietnamesePdfText(formatNumberStr(numberVal));
+        const b = rec.batch;
+        const xPt = originX + (Number(b.xMm) || 0) * MM_TO_PT;
+        const yFromTopPt = (Number(b.yMm) || 0) * MM_TO_PT;
+        const yTopPt = originY + itemHpt - yFromTopPt;
+
         if (numBarcodeSymbology !== 'none') {
           drawBarcodeOnPdfPage(
             targetPage,
-            txt,
+            rec.formattedText,
             numBarcodeSymbology,
-            originX + numXmm * MM_TO_PT,
-            originY + sh - numYmm * MM_TO_PT,
+            xPt,
+            yTopPt,
             numBarWidthMm,
             numBarHeightMm,
-            numColor,
+            b.color,
             numBarShowText,
             font
           );
         } else {
-          targetPage.drawText(txt, {
-            x: originX + numXmm * MM_TO_PT,
-            y: originY + sh - numYmm * MM_TO_PT,
-            size: fontSize,
-            font,
-            color: textColor,
-            rotate: rotateDeg,
+          drawAlignedTextTopAnchored(targetPage, font, rec.formattedText, {
+            originY,
+            itemHpt,
+            xPt,
+            yFromTopPt,
+            fontSizePt: b.fontPt,
+            maxWidthMm: b.maxWidthMm,
+            align: b.align || 'left',
+            colorHex: b.color || '#000000',
+            rotateDeg: b.rotate || 0,
           });
         }
 
         if (numSecondEnabled) {
-          targetPage.drawText(txt, {
-            x: originX + (Number(numSecondXmm) || 0) * MM_TO_PT,
-            y: originY + sh - (Number(numSecondYmm) || 0) * MM_TO_PT,
-            size: secondFontSize,
-            font,
-            color: textColor,
-            rotate: rotateDeg,
+          drawAlignedTextTopAnchored(targetPage, font, rec.formattedText, {
+            originY,
+            itemHpt,
+            xPt: originX + (Number(numSecondXmm) || 0) * MM_TO_PT,
+            yFromTopPt: (Number(numSecondYmm) || 0) * MM_TO_PT,
+            fontSizePt: Math.max(5, Number(numSecondFontPt) || 12),
+            maxWidthMm: 0,
+            align: b.align || 'left',
+            colorHex: b.color || '#000000',
+            rotateDeg: b.rotate || 0,
           });
         }
       };
 
-      if (numCutAndStack && !sendToImpose) {
-        // Cut & Stack imposition onto selected press sheet
-        const sheetInfo = PAPER_SIZES[numSheetKey] || PAPER_SIZES.D330x480;
-        const sheetWpt = sheetInfo.width * MM_TO_PT;
-        const sheetHpt = sheetInfo.height * MM_TO_PT;
-        const marginPt = 8 * MM_TO_PT;
-        const gapPt = Math.max(0, Number(numGutterMm) || 0) * MM_TO_PT;
-        const cols = Math.max(1, Math.floor((sheetWpt - 2 * marginPt + gapPt) / (sw + gapPt)));
-        const rows = Math.max(1, Math.floor((sheetHpt - 2 * marginPt + gapPt) / (sh + gapPt)));
-        const perSheet = cols * rows;
-        const numSheets = computeMultiPartCutStackSheetCount(baseNumbers.length, perSheet, repeatParts);
-        const totalBooks = sheetsPerBook > 0 ? Math.ceil(numSheets / sheetsPerBook) : 0;
-        const embedded0 = await outDoc.embedPage(srcPage0);
+      const buildPdfForBatches = async (batchesList, allowCutAndStack) => {
+        const outDoc = await PDFDocument.create();
+        const font = await embedVietnameseFont(outDoc, numFontKey);
+        const embeddedCache = new Map();
+        const { items: baseRecords } = expandNumberingBatches(batchesList, {
+          maxTotal: 10000,
+          totalPages: srcPages.length,
+        });
+        if (baseRecords.length === 0) return outDoc;
+        const expandedRecords = expandRecordsForMultiPart(baseRecords, repeatParts);
 
-        const blockW = cols * sw + (cols - 1) * gapPt;
-        const blockH = rows * sh + (rows - 1) * gapPt;
-        const ox = (sheetWpt - blockW) / 2;
-        const oyTop = (sheetHpt + blockH) / 2;
+        if (allowCutAndStack && numCutAndStack && !sendToImpose) {
+          const firstMeta = await getEmbeddedForPage(outDoc, embeddedCache, baseRecords[0].pageIndex);
+          const sw = firstMeta.width;
+          const sh = firstMeta.height;
+          const sheetInfo = PAPER_SIZES[numSheetKey] || PAPER_SIZES.D330x480;
+          const sheetWpt = sheetInfo.width * MM_TO_PT;
+          const sheetHpt = sheetInfo.height * MM_TO_PT;
+          const marginPt = 8 * MM_TO_PT;
+          const gapPt = Math.max(0, Number(numGutterMm) || 0) * MM_TO_PT;
+          const cols = Math.max(1, Math.floor((sheetWpt - 2 * marginPt + gapPt) / (sw + gapPt)));
+          const rows = Math.max(1, Math.floor((sheetHpt - 2 * marginPt + gapPt) / (sh + gapPt)));
+          const perSheet = cols * rows;
+          const numSheets = computeMultiPartCutStackSheetCount(baseRecords.length, perSheet, repeatParts);
+          const totalBooks = sheetsPerBook > 0 ? Math.ceil(numSheets / sheetsPerBook) : 0;
 
-        for (let s = 0; s < numSheets; s++) {
-          if (sheetsPerBook > 0 && s % sheetsPerBook === 0) {
-            const bookIndex = Math.floor(s / sheetsPerBook) + 1;
-            const sheetStart = s + 1;
-            const sheetEnd = Math.min(numSheets, s + sheetsPerBook);
-            const firstEntry = expandedNumbers[Math.min(expandedNumbers.length - 1, s)];
-            const lastEntry = expandedNumbers[Math.min(expandedNumbers.length - 1, sheetEnd - 1)];
-            drawBookSlipSheetOnPdfDoc(outDoc, font, {
-              pageWpt: sheetWpt,
-              pageHpt: sheetHpt,
-              bookIndex,
-              totalBooks,
-              sheetStart,
-              sheetEnd,
-              totalSheets: numSheets,
-              rangeStartText: firstEntry ? formatNumberStr(firstEntry.item) : '',
-              rangeEndText: lastEntry ? formatNumberStr(lastEntry.item) : '',
-              repeatParts,
-              perSheet,
-              orderCode: numOrderCode,
-            });
-          }
+          const blockW = cols * sw + (cols - 1) * gapPt;
+          const blockH = rows * sh + (rows - 1) * gapPt;
+          const ox = (sheetWpt - blockW) / 2;
+          const oyTop = (sheetHpt + blockH) / 2;
 
-          const sheetPage = outDoc.addPage([sheetWpt, sheetHpt]);
-          for (let r = 0; r < rows; r++) {
-            for (let c = 0; c < cols; c++) {
-              const slotIdx = r * cols + c;
-              // Cut & Stack index: slot k on sheet s gets index (slotIdx * numSheets + s)
-              const itemIdx = slotIdx * numSheets + s;
-              if (itemIdx >= expandedNumbers.length) continue;
+          for (let s = 0; s < numSheets; s++) {
+            if (sheetsPerBook > 0 && s % sheetsPerBook === 0) {
+              const bookIndex = Math.floor(s / sheetsPerBook) + 1;
+              const sheetStart = s + 1;
+              const sheetEnd = Math.min(numSheets, s + sheetsPerBook);
+              const firstEntry = expandedRecords[Math.min(expandedRecords.length - 1, s)];
+              const lastEntry = expandedRecords[Math.min(expandedRecords.length - 1, sheetEnd - 1)];
+              drawBookSlipSheetOnPdfDoc(outDoc, font, {
+                pageWpt: sheetWpt,
+                pageHpt: sheetHpt,
+                bookIndex,
+                totalBooks,
+                sheetStart,
+                sheetEnd,
+                totalSheets: numSheets,
+                rangeStartText: firstEntry?.item?.formattedText || firstEntry?.item?.batchLabel || '',
+                rangeEndText: lastEntry?.item?.formattedText || lastEntry?.item?.batchLabel || '',
+                repeatParts,
+                perSheet,
+                orderCode: numOrderCode,
+              });
+            }
 
-              const px = ox + c * (sw + gapPt);
-              const py = oyTop - (r + 1) * sh - r * gapPt;
-              sheetPage.drawPage(embedded0, { x: px, y: py, width: sw, height: sh });
-              drawTicketOverlays(sheetPage, expandedNumbers[itemIdx].item, px, py);
+            const sheetPage = outDoc.addPage([sheetWpt, sheetHpt]);
+            for (let r = 0; r < rows; r++) {
+              for (let c = 0; c < cols; c++) {
+                const slotIdx = r * cols + c;
+                const itemIdx = slotIdx * numSheets + s;
+                if (itemIdx >= expandedRecords.length) continue;
+                const rec = expandedRecords[itemIdx].item;
+                const meta = await getEmbeddedForPage(outDoc, embeddedCache, rec.pageIndex);
+                const px = ox + c * (sw + gapPt);
+                const py = oyTop - (r + 1) * sh - r * gapPt;
+                sheetPage.drawPage(meta.embedded, { x: px, y: py, width: sw, height: sh });
+                drawBatchRecordOverlay(sheetPage, font, rec, sw, sh, px, py);
+              }
+            }
+
+            if ((s + 1) % 40 === 0 && s + 1 < numSheets) {
+              setProgressText(`Đang dàn trang Cut & Stack... (${s + 1}/${numSheets} tờ)`);
+              await new Promise((resolve) => setTimeout(resolve, 0));
             }
           }
+        } else {
+          const totalTickets = expandedRecords.length;
+          const totalBooks = sheetsPerBook > 0 ? Math.ceil(totalTickets / sheetsPerBook) : 0;
 
-          if ((s + 1) % 40 === 0 && s + 1 < numSheets) {
-            setProgressText(`Đang dàn trang Cut & Stack... (${s + 1}/${numSheets} tờ)`);
-            await new Promise((resolve) => setTimeout(resolve, 0));
+          for (let i = 0; i < totalTickets; i++) {
+            const rec = expandedRecords[i].item;
+            const meta = await getEmbeddedForPage(outDoc, embeddedCache, rec.pageIndex);
+            if (sheetsPerBook > 0 && i % sheetsPerBook === 0) {
+              const bookIndex = Math.floor(i / sheetsPerBook) + 1;
+              const sheetStart = i + 1;
+              const sheetEnd = Math.min(totalTickets, i + sheetsPerBook);
+              drawBookSlipSheetOnPdfDoc(outDoc, font, {
+                pageWpt: meta.width,
+                pageHpt: meta.height,
+                bookIndex,
+                totalBooks,
+                sheetStart,
+                sheetEnd,
+                totalSheets: totalTickets,
+                rangeStartText: expandedRecords[i]?.item?.formattedText || expandedRecords[i]?.item?.batchLabel || '',
+                rangeEndText: expandedRecords[sheetEnd - 1]?.item?.formattedText || expandedRecords[sheetEnd - 1]?.item?.batchLabel || '',
+                repeatParts,
+                perSheet: 1,
+                orderCode: numOrderCode,
+              });
+            }
+
+            const pg = outDoc.addPage([meta.width, meta.height]);
+            pg.drawPage(meta.embedded, { x: 0, y: 0, width: meta.width, height: meta.height });
+            drawBatchRecordOverlay(pg, font, rec, meta.width, meta.height, 0, 0);
+
+            if ((i + 1) % 80 === 0 && i + 1 < totalTickets) {
+              setProgressText(`Đang tạo trang số nhảy... (${i + 1}/${totalTickets} tờ)`);
+              await new Promise((resolve) => setTimeout(resolve, 0));
+            }
           }
         }
-      } else {
-        // One PDF page per ticket (expanded for multi-part NCR)
-        const embedded0 = await outDoc.embedPage(srcPage0);
-        const totalTickets = expandedNumbers.length;
-        const totalBooks = sheetsPerBook > 0 ? Math.ceil(totalTickets / sheetsPerBook) : 0;
+        return outDoc;
+      };
 
-        for (let i = 0; i < totalTickets; i++) {
-          if (sheetsPerBook > 0 && i % sheetsPerBook === 0) {
-            const bookIndex = Math.floor(i / sheetsPerBook) + 1;
-            const sheetStart = i + 1;
-            const sheetEnd = Math.min(totalTickets, i + sheetsPerBook);
-            drawBookSlipSheetOnPdfDoc(outDoc, font, {
-              pageWpt: sw,
-              pageHpt: sh,
-              bookIndex,
-              totalBooks,
-              sheetStart,
-              sheetEnd,
-              totalSheets: totalTickets,
-              rangeStartText: formatNumberStr(expandedNumbers[i].item),
-              rangeEndText: formatNumberStr(expandedNumbers[sheetEnd - 1].item),
-              repeatParts,
-              perSheet: 1,
-              orderCode: numOrderCode,
-            });
-          }
-
-          const pg = outDoc.addPage([sw, sh]);
-          pg.drawPage(embedded0, { x: 0, y: 0, width: sw, height: sh });
-          drawTicketOverlays(pg, expandedNumbers[i].item, 0, 0);
-
-          if ((i + 1) % 80 === 0 && i + 1 < totalTickets) {
-            setProgressText(`Đang tạo trang số nhảy... (${i + 1}/${totalTickets} tờ)`);
-            await new Promise((resolve) => setTimeout(resolve, 0));
-          }
+      if (splitByBatch) {
+        const batchDownloads = [];
+        for (let bi = 0; bi < numBatches.length; bi++) {
+          const b = numBatches[bi];
+          setProgressText(`Đang xuất Lô ${bi + 1}/${numBatches.length} (${b.label})...`);
+          const doc = await buildPdfForBatches([b], true);
+          if (doc.getPageCount() === 0) continue;
+          const safeLabel = String(b.label || `Lo_${bi + 1}`).replace(/[^\w\-]+/g, '_');
+          const rangeTag =
+            b.mode === 'static'
+              ? `KhongSo_${b.staticCount}ban`
+              : `${formatSequentialNumber(b.start, b)}-${formatSequentialNumber(b.end, b)}`.replace(/[^\w\-]+/g, '');
+          const bytes = await doc.save();
+          batchDownloads.push({
+            partIndex: bi + 1,
+            totalParts: numBatches.length,
+            fileName: `${base}_${safeLabel}_${rangeTag}.pdf`,
+            bytes,
+          });
         }
-      }
-
-      const base = (sourceFile?.name || 'Numbering').replace(/\.pdf$/i, '');
-      const outName = `${numCutAndStack && !sendToImpose ? 'CutStack_' : 'SoNhay_'}${base}.pdf`;
-
-      if (sendToImpose && onSendToImpose) {
-        const outBytes = await outDoc.save();
-        onSendToImpose(new File([outBytes], outName, { type: 'application/pdf' }));
+        await triggerSequentialChunkDownloads(batchDownloads);
       } else {
-        const chunks = await splitPdfDocIntoRipChunks(outDoc, {
-          chunkSizePages: exportChunkSizePages,
-          baseFileName: outName,
-          onProgress: ({ partIndex, totalParts, fileName }) => {
-            setProgressText(`Đang tách file RIP phần ${partIndex}/${totalParts} (${fileName})...`);
-          },
-        });
-        await triggerSequentialChunkDownloads(chunks);
+        const outDoc = await buildPdfForBatches(numBatches, true);
+        const outName = `${numCutAndStack && !sendToImpose ? 'CutStack_' : 'SoNhay_'}${base}.pdf`;
+
+        if (sendToImpose && onSendToImpose) {
+          const outBytes = await outDoc.save();
+          onSendToImpose(new File([outBytes], outName, { type: 'application/pdf' }));
+        } else {
+          const chunks = await splitPdfDocIntoRipChunks(outDoc, {
+            chunkSizePages: exportChunkSizePages,
+            baseFileName: outName,
+            onProgress: ({ partIndex, totalParts, fileName }) => {
+              setProgressText(`Đang tách file RIP phần ${partIndex}/${totalParts} (${fileName})...`);
+            },
+          });
+          await triggerSequentialChunkDownloads(chunks);
+        }
       }
     } catch (e) {
       console.error(e);
@@ -883,7 +1133,7 @@ export default function PrepressToolsStudio({
       height: qrPt,
       color: rgb(1, 1, 1),
     });
-    const qrColor = hexToPdfRgb(colorHex || '#17212F');
+    const qrColor = hexToPdfColor(colorHex || '#17212F', { pureBlackCmyk });
     for (let r = 0; r < n; r++) {
       for (let c = 0; c < n; c++) {
         if (mat[r][c] === 1) {
@@ -899,10 +1149,10 @@ export default function PrepressToolsStudio({
     }
   };
 
-  // Export VDP PDF (Sequential pages OR Cut & Stack imposed sheets, supporting multi-part NCR repeat, slip sheets, and RIP chunking)
+  // Export VDP PDF (Multi-template page switching per Excel row + Auto-fit + Align + Pure Black 100% K + Cut & Stack)
   const handleExportVdp = async (sendToImpose = false) => {
     if (!pdfBytes || parsedVdp.rows.length === 0) return;
-    const rowsToProcess = parsedVdp.rows.slice(0, 2000);
+    const rowsToProcess = parsedVdp.rows.slice(0, 5000);
     const repeatParts = Math.min(5, Math.max(1, parseInt(vdpRepeatParts, 10) || 1));
     const expandedRows = expandRecordsForMultiPart(rowsToProcess, repeatParts);
     const totalExpanded = expandedRows.length;
@@ -913,12 +1163,26 @@ export default function PrepressToolsStudio({
     setProgressText(`Đang trộn 0/${totalExpanded} bản ghi dữ liệu...`);
     try {
       const srcDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+      const srcPages = srcDoc.getPages();
       const outDoc = await PDFDocument.create();
       const font = await embedVietnameseFont(outDoc, vdpFontKey);
-      const [srcPage0] = srcDoc.getPages();
-      const { width: sw, height: sh } = srcPage0.getSize();
-      const embedded0 = await outDoc.embedPage(srcPage0);
+      const embeddedCache = new Map();
       const firstHeader = parsedVdp.headers[0] || '';
+
+      const getEmbeddedVdpPage = async (rawIdx) => {
+        const safeIdx = Math.min(srcPages.length - 1, Math.max(0, parseInt(rawIdx, 10) || 0));
+        if (embeddedCache.has(safeIdx)) return embeddedCache.get(safeIdx);
+        const srcPage = srcPages[safeIdx];
+        const { width, height } = srcPage.getSize();
+        const embedded = await outDoc.embedPage(srcPage);
+        const entry = { embedded, width, height, pageIndex: safeIdx };
+        embeddedCache.set(safeIdx, entry);
+        return entry;
+      };
+
+      const defaultMeta = await getEmbeddedVdpPage(vdpDefaultPageIndex);
+      const sw0 = defaultMeta.width;
+      const sh0 = defaultMeta.height;
 
       const describeVdpEntry = (entry) => {
         if (!entry) return '';
@@ -926,12 +1190,12 @@ export default function PrepressToolsStudio({
         return keyVal ? `#${entry.logicalIndex + 1} (${keyVal})` : `Dòng #${entry.logicalIndex + 1}`;
       };
 
-      const drawVdpRowFields = (pg, row, rowIndex, originX, originY) => {
+      const drawVdpRowFields = (pg, row, rowIndex, originX, originY, itemHpt) => {
         for (const f of vdpFields) {
           const val = resolveVdpFieldValue(f, row, rowIndex);
           if (!val) continue;
           const xPt = originX + f.xMm * MM_TO_PT;
-          const yTopPt = originY + sh - f.yMm * MM_TO_PT;
+          const yTopPt = originY + itemHpt - f.yMm * MM_TO_PT;
 
           if (f.type === 'qr') {
             drawQrOnPdfPage(pg, val, xPt, yTopPt, f.qrSizeMm, f.color);
@@ -949,32 +1213,35 @@ export default function PrepressToolsStudio({
               font
             );
           } else {
-            pg.drawText(normalizeVietnamesePdfText(val), {
-              x: xPt,
-              y: yTopPt,
-              size: Math.max(5, Number(f.fontSizePt) || 11),
-              font,
-              color: hexToPdfRgb(f.color || '#17212F'),
+            drawAlignedTextTopAnchored(pg, font, val, {
+              originY,
+              itemHpt,
+              xPt,
+              yFromTopPt: f.yMm * MM_TO_PT,
+              fontSizePt: Math.max(5, Number(f.fontSizePt) || 11),
+              maxWidthMm: f.maxWidthMm || 0,
+              align: f.align || 'left',
+              colorHex: f.color || '#17212F',
+              rotateDeg: 0,
             });
           }
         }
       };
 
       if (vdpCutAndStack && !sendToImpose) {
-        // Cut & Stack imposition onto selected press sheet
         const sheetInfo = PAPER_SIZES[vdpSheetKey] || PAPER_SIZES.D330x480;
         const sheetWpt = sheetInfo.width * MM_TO_PT;
         const sheetHpt = sheetInfo.height * MM_TO_PT;
         const marginPt = 8 * MM_TO_PT;
         const gapPt = Math.max(0, Number(vdpGutterMm) || 0) * MM_TO_PT;
-        const cols = Math.max(1, Math.floor((sheetWpt - 2 * marginPt + gapPt) / (sw + gapPt)));
-        const rows = Math.max(1, Math.floor((sheetHpt - 2 * marginPt + gapPt) / (sh + gapPt)));
+        const cols = Math.max(1, Math.floor((sheetWpt - 2 * marginPt + gapPt) / (sw0 + gapPt)));
+        const rows = Math.max(1, Math.floor((sheetHpt - 2 * marginPt + gapPt) / (sh0 + gapPt)));
         const perSheet = cols * rows;
         const numSheets = computeMultiPartCutStackSheetCount(rowsToProcess.length, perSheet, repeatParts);
         const totalBooks = sheetsPerBook > 0 ? Math.ceil(numSheets / sheetsPerBook) : 0;
 
-        const blockW = cols * sw + (cols - 1) * gapPt;
-        const blockH = rows * sh + (rows - 1) * gapPt;
+        const blockW = cols * sw0 + (cols - 1) * gapPt;
+        const blockH = rows * sh0 + (rows - 1) * gapPt;
         const ox = (sheetWpt - blockW) / 2;
         const oyTop = (sheetHpt + blockH) / 2;
 
@@ -1006,15 +1273,21 @@ export default function PrepressToolsStudio({
           for (let r = 0; r < rows; r++) {
             for (let c = 0; c < cols; c++) {
               const slotIdx = r * cols + c;
-              // Cut & Stack index: slot k on sheet s gets index (slotIdx * numSheets + s)
               const itemIdx = slotIdx * numSheets + s;
               if (itemIdx >= totalExpanded) continue;
 
               const entry = expandedRows[itemIdx];
-              const px = ox + c * (sw + gapPt);
-              const py = oyTop - (r + 1) * sh - r * gapPt;
-              sheetPage.drawPage(embedded0, { x: px, y: py, width: sw, height: sh });
-              drawVdpRowFields(sheetPage, entry.item, entry.logicalIndex, px, py);
+              const pageIdx = resolveVdpTemplatePageIndex(entry.item, {
+                pageColumn: vdpPageColumn,
+                pageMap: vdpPageMap,
+                defaultPageIndex: vdpDefaultPageIndex,
+                totalPages: srcPages.length,
+              });
+              const meta = await getEmbeddedVdpPage(pageIdx);
+              const px = ox + c * (sw0 + gapPt);
+              const py = oyTop - (r + 1) * sh0 - r * gapPt;
+              sheetPage.drawPage(meta.embedded, { x: px, y: py, width: sw0, height: sh0 });
+              drawVdpRowFields(sheetPage, entry.item, entry.logicalIndex, px, py, sh0);
 
               processedCount++;
               if (processedCount % CHUNK_SIZE === 0) {
@@ -1027,13 +1300,22 @@ export default function PrepressToolsStudio({
       } else {
         const totalBooks = sheetsPerBook > 0 ? Math.ceil(totalExpanded / sheetsPerBook) : 0;
         for (let i = 0; i < totalExpanded; i++) {
+          const entry = expandedRows[i];
+          const pageIdx = resolveVdpTemplatePageIndex(entry.item, {
+            pageColumn: vdpPageColumn,
+            pageMap: vdpPageMap,
+            defaultPageIndex: vdpDefaultPageIndex,
+            totalPages: srcPages.length,
+          });
+          const meta = await getEmbeddedVdpPage(pageIdx);
+
           if (sheetsPerBook > 0 && i % sheetsPerBook === 0) {
             const bookIndex = Math.floor(i / sheetsPerBook) + 1;
             const sheetStart = i + 1;
             const sheetEnd = Math.min(totalExpanded, i + sheetsPerBook);
             drawBookSlipSheetOnPdfDoc(outDoc, font, {
-              pageWpt: sw,
-              pageHpt: sh,
+              pageWpt: meta.width,
+              pageHpt: meta.height,
               bookIndex,
               totalBooks,
               sheetStart,
@@ -1047,10 +1329,9 @@ export default function PrepressToolsStudio({
             });
           }
 
-          const entry = expandedRows[i];
-          const pg = outDoc.addPage([sw, sh]);
-          pg.drawPage(embedded0, { x: 0, y: 0, width: sw, height: sh });
-          drawVdpRowFields(pg, entry.item, entry.logicalIndex, 0, 0);
+          const pg = outDoc.addPage([meta.width, meta.height]);
+          pg.drawPage(meta.embedded, { x: 0, y: 0, width: meta.width, height: meta.height });
+          drawVdpRowFields(pg, entry.item, entry.logicalIndex, 0, 0, meta.height);
 
           if ((i + 1) % CHUNK_SIZE === 0 && i + 1 < totalExpanded) {
             setProgressText(`Đang trộn VDP... (${i + 1}/${totalExpanded} bản)`);
@@ -1097,18 +1378,122 @@ export default function PrepressToolsStudio({
 
   const formatVnd = (n) => `${Math.round(n).toLocaleString('vi-VN')} đ`;
 
-  const handleCanvasClickPlace = (e) => {
-    if (!pageInfo) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const clickXmm = Math.round((((e.clientX - rect.left) / Math.max(1, rect.width)) * pageInfo.widthMm) * 10) / 10;
-    const clickYmm = Math.round((((e.clientY - rect.top) / Math.max(1, rect.height)) * pageInfo.heightMm) * 10) / 10;
+  const safeVdpPreviewIdx = Math.min(vdpPreviewRow, Math.max(0, parsedVdp.rows.length - 1));
+  const currentVdpPreviewRow = parsedVdp.rows[safeVdpPreviewIdx] || {};
+
+  const activePreviewPageIndex = useMemo(() => {
+    const total = pageInfo?.numPages || 1;
     if (activeTool === 'numbering') {
+      return Math.min(total - 1, Math.max(0, parseInt(activeNumBatch?.pageIndex, 10) || 0));
+    }
+    if (activeTool === 'vdp') {
+      return resolveVdpTemplatePageIndex(currentVdpPreviewRow, {
+        pageColumn: vdpPageColumn,
+        pageMap: vdpPageMap,
+        defaultPageIndex: vdpDefaultPageIndex,
+        totalPages: total,
+      });
+    }
+    return 0;
+  }, [activeTool, pageInfo, activeNumBatch, currentVdpPreviewRow, vdpPageColumn, vdpPageMap, vdpDefaultPageIndex]);
+
+  // Lazy-render PDF pages beyond the initial 24 upfront cache if user picks a higher page
+  useEffect(() => {
+    let cancelled = false;
+    if (!pageInfo || !pdfjsDocRef.current) return;
+    if (pageInfo.pages && pageInfo.pages[activePreviewPageIndex]) return;
+    if (activePreviewPageIndex < 0 || activePreviewPageIndex >= pageInfo.numPages) return;
+    (async () => {
+      try {
+        const rendered = await renderPdfPagePreview(pdfjsDocRef.current, activePreviewPageIndex + 1, 760);
+        if (cancelled) return;
+        setPageInfo((prev) => {
+          if (!prev) return prev;
+          const nextPages = [...(prev.pages || [])];
+          nextPages[activePreviewPageIndex] = rendered;
+          return { ...prev, pages: nextPages };
+        });
+      } catch (e) {
+        console.warn('Lazy PDF page preview failed:', e);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activePreviewPageIndex, pageInfo]);
+
+  const activePageMeta = useMemo(() => {
+    if (!pageInfo) return null;
+    return pageInfo.pages?.[activePreviewPageIndex] || pageInfo;
+  }, [pageInfo, activePreviewPageIndex]);
+
+  const computePreviewFittedFontPx = (text, fontPt, maxWidthMm, scale, fontMeta) => {
+    const basePx = Math.max(6, (Math.max(4, Number(fontPt) || 12) / MM_TO_PT) * scale);
+    const maxWpx = Number(maxWidthMm) > 0 ? Number(maxWidthMm) * scale : 0;
+    if (!maxWpx || !text || typeof document === 'undefined') return basePx;
+    try {
+      const c = document.createElement('canvas');
+      const ctx = c.getContext('2d');
+      if (!ctx) return basePx;
+      ctx.font = `${fontMeta?.weight || 400} ${basePx}px ${fontMeta?.cssFamily || 'sans-serif'}`;
+      const measured = ctx.measureText(text).width;
+      if (measured <= maxWpx || measured <= 0) return basePx;
+      return Math.max(6, basePx * (maxWpx / measured));
+    } catch {
+      return basePx;
+    }
+  };
+
+  const startDragOverlay = (e, onMoveMm) => {
+    if (!activePageMeta || !canvasPreviewRef.current) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const rect = canvasPreviewRef.current.getBoundingClientRect();
+    const startClientX = e.clientX;
+    const startClientY = e.clientY;
+    let moved = false;
+
+    const handleMove = (ev) => {
+      const dxPx = ev.clientX - startClientX;
+      const dyPx = ev.clientY - startClientY;
+      if (!moved && Math.hypot(dxPx, dyPx) < 2) return;
+      moved = true;
+      const nextXmm = Math.round((((ev.clientX - rect.left) / Math.max(1, rect.width)) * activePageMeta.widthMm) * 10) / 10;
+      const nextYmm = Math.round((((ev.clientY - rect.top) / Math.max(1, rect.height)) * activePageMeta.heightMm) * 10) / 10;
+      onMoveMm(
+        Math.max(0, Math.min(activePageMeta.widthMm, nextXmm)),
+        Math.max(0, Math.min(activePageMeta.heightMm, nextYmm))
+      );
+    };
+
+    const handleUp = () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+      if (moved) {
+        dragSuppressClickRef.current = true;
+        setTimeout(() => {
+          dragSuppressClickRef.current = false;
+        }, 60);
+      }
+    };
+
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+  };
+
+  const handleCanvasClickPlace = (e) => {
+    if (dragSuppressClickRef.current) return;
+    if (!activePageMeta) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const clickXmm = Math.round((((e.clientX - rect.left) / Math.max(1, rect.width)) * activePageMeta.widthMm) * 10) / 10;
+    const clickYmm = Math.round((((e.clientY - rect.top) / Math.max(1, rect.height)) * activePageMeta.heightMm) * 10) / 10;
+    if (activeTool === 'numbering') {
+      if (activeNumBatch?.mode === 'static') return;
       if (numSecondEnabled && numPlaceTarget === 'second') {
         setNumSecondXmm(clickXmm);
         setNumSecondYmm(clickYmm);
       } else {
-        setNumXmm(clickXmm);
-        setNumYmm(clickYmm);
+        updateActiveNumBatch({ xMm: clickXmm, yMm: clickYmm });
       }
     } else if (activeTool === 'vdp') {
       setVdpFields((prev) =>
@@ -1132,10 +1517,48 @@ export default function PrepressToolsStudio({
                 ? 'PREFLIGHT KIỂM TRA LỖI FILE IN'
                 : 'BÁO GIÁ & GIÁ THÀNH IN'}
             </span>
-            {pageInfo && (
+            {pageInfo && activePageMeta && (
               <span className="px-2 py-0.5 rounded bg-white border border-[#E2E8F0] text-[#17212F] font-mono font-semibold">
-                {pageInfo.widthMm} × {pageInfo.heightMm} mm · {pageInfo.numPages} trang
+                {activePageMeta.widthMm} × {activePageMeta.heightMm} mm · Trang {activePreviewPageIndex + 1}/{pageInfo.numPages}
               </span>
+            )}
+            {activeTool === 'numbering' && pageInfo && pageInfo.numPages > 1 && activeNumBatch && (
+              <div className="flex items-center gap-1 text-[11px]">
+                <span className="text-[#64748B] font-semibold">Phôi:</span>
+                <select
+                  value={activeNumBatch.pageIndex}
+                  onChange={(e) => updateActiveNumBatch({ pageIndex: Number(e.target.value) || 0 })}
+                  className="bg-white border border-[#E2E8F0] rounded px-1.5 py-0.5 text-[11px] font-semibold text-[#17212F]"
+                >
+                  {Array.from({ length: pageInfo.numPages }, (_, idx) => (
+                    <option key={idx} value={idx}>
+                      Trang {idx + 1}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            {activeTool === 'numbering' && pageInfo && activeNumBatch?.mode !== 'static' && (
+              <div className="hidden lg:flex items-center rounded border border-[#E2E8F0] bg-white overflow-hidden text-[10.5px] font-semibold">
+                {[
+                  { id: 'first', label: 'Số đầu' },
+                  { id: 'widest', label: 'Rộng nhất (888)' },
+                  { id: 'last', label: 'Số cuối' },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setNumPreviewSampleMode(opt.id)}
+                    className={`px-2 py-0.5 cursor-pointer transition-colors ${
+                      numPreviewSampleMode === opt.id
+                        ? 'bg-[#087F5B] text-white'
+                        : 'text-[#475569] hover:bg-[#F3F5F7]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             )}
           </div>
 
@@ -1143,7 +1566,7 @@ export default function PrepressToolsStudio({
             {(activeTool === 'numbering' || activeTool === 'vdp') && pageInfo && (
               <div className="flex items-center gap-1.5 text-xs font-mono">
                 <span className="text-[11px] font-sans text-[#64748B] hidden md:inline">
-                  Bấm lên bản vẽ để đặt vị trí
+                  Kéo thả trực tiếp hoặc bấm để đặt
                 </span>
                 <button
                   onClick={() => setZoom((z) => Math.max(0.5, Math.round((z - 0.2) * 100) / 100))}
@@ -1346,11 +1769,16 @@ export default function PrepressToolsStudio({
           ) : (
             /* INTERACTIVE PAGE PREVIEW FOR NUMBERING & VDP */
             (() => {
-              const scale = (440 / Math.max(pageInfo.widthMm, pageInfo.heightMm)) * zoom;
-              const wPx = Math.round(pageInfo.widthMm * scale);
-              const hPx = Math.round(pageInfo.heightMm * scale);
-              const safePreviewIdx = Math.min(vdpPreviewRow, Math.max(0, parsedVdp.rows.length - 1));
-              const previewRow = parsedVdp.rows[safePreviewIdx] || {};
+              const curPage = activePageMeta || pageInfo;
+              const scale = (440 / Math.max(curPage.widthMm, curPage.heightMm)) * zoom;
+              const wPx = Math.round(curPage.widthMm * scale);
+              const hPx = Math.round(curPage.heightMm * scale);
+              const previewRow = currentVdpPreviewRow;
+              const curBatch = activeNumBatch || numBatches[0];
+              const numSampleText = formatBatchPreviewText(curBatch, numPreviewSampleMode);
+              const numAlign = curBatch?.align || 'left';
+              const numAlignTranslateX = numAlign === 'center' ? '-50%' : numAlign === 'right' ? '-100%' : '0';
+              const numTransformOrigin = numAlign === 'center' ? 'center top' : numAlign === 'right' ? 'right top' : 'left top';
 
               return (
                 <div
@@ -1359,7 +1787,13 @@ export default function PrepressToolsStudio({
                   className="m-auto relative bg-white cursor-crosshair select-none shrink-0"
                   style={{ width: wPx, height: hPx, boxShadow: '0 14px 36px rgba(0,0,0,0.4)' }}
                 >
-                  <img src={pageInfo.dataUrl} alt="Mẫu PDF" className="w-full h-full block pointer-events-none" />
+                  <img src={curPage.dataUrl} alt={`Trang phôi ${activePreviewPageIndex + 1}`} className="w-full h-full block pointer-events-none" />
+
+                  {activeTool === 'numbering' && curBatch?.mode === 'static' && (
+                    <div className="absolute top-2 left-2 px-2 py-1 rounded bg-slate-900/80 text-white text-[10.5px] font-semibold pointer-events-none">
+                      Lô in tĩnh không số · Giữ nguyên phôi Trang {activePreviewPageIndex + 1} ({curBatch.staticCount} bản)
+                    </div>
+                  )}
 
                   {activeTool === 'numbering' && numPerfEnabled && (
                     numPerfAxis === 'horizontal' ? (
@@ -1367,7 +1801,7 @@ export default function PrepressToolsStudio({
                         data-testid="numbering-perforation-preview"
                         className="absolute left-0 right-0 pointer-events-none"
                         style={{
-                          top: `${Math.min(pageInfo.heightMm, Math.max(0, Number(numPerfPosMm) || 0)) * scale}px`,
+                          top: `${Math.min(curPage.heightMm, Math.max(0, Number(numPerfPosMm) || 0)) * scale}px`,
                           borderTop: '1.5px dashed #334155',
                         }}
                       >
@@ -1380,7 +1814,7 @@ export default function PrepressToolsStudio({
                         data-testid="numbering-perforation-preview"
                         className="absolute top-0 bottom-0 pointer-events-none"
                         style={{
-                          left: `${Math.min(pageInfo.widthMm, Math.max(0, Number(numPerfPosMm) || 0)) * scale}px`,
+                          left: `${Math.min(curPage.widthMm, Math.max(0, Number(numPerfPosMm) || 0)) * scale}px`,
                           borderLeft: '1.5px dashed #334155',
                         }}
                       >
@@ -1392,21 +1826,27 @@ export default function PrepressToolsStudio({
                   )}
 
                   {activeTool === 'numbering' &&
+                    curBatch &&
+                    curBatch.mode !== 'static' &&
                     (numBarcodeSymbology !== 'none' ? (
                       (() => {
-                        const bc = encodeBarcode1D(formatNumberStr(numStart), numBarcodeSymbology);
+                        const bc = encodeBarcode1D(numSampleText, numBarcodeSymbology);
                         const bW = Math.max(40, (Number(numBarWidthMm) || 36) * scale);
                         const bH = Math.max(18, (Number(numBarHeightMm) || 12) * scale);
                         const txtH = numBarShowText ? Math.max(9, Math.min(13, bH * 0.28)) : 0;
                         const barsH = Math.max(8, bH - txtH - 4);
                         return (
                           <div
-                            className="absolute bg-white pointer-events-none border border-dashed border-[#087F5B] flex flex-col items-center justify-between px-1 py-0.5"
-                            style={{ left: `${numXmm * scale}px`, top: `${numYmm * scale}px`, width: bW, height: bH }}
+                            onPointerDown={(e) =>
+                              startDragOverlay(e, (nx, ny) => updateActiveNumBatch({ xMm: nx, yMm: ny }))
+                            }
+                            onClick={(e) => e.stopPropagation()}
+                            className="absolute bg-white border border-dashed border-[#087F5B] flex flex-col items-center justify-between px-1 py-0.5 cursor-move"
+                            style={{ left: `${curBatch.xMm * scale}px`, top: `${curBatch.yMm * scale}px`, width: bW, height: bH }}
                           >
                             <svg width="100%" height={barsH} viewBox={`0 0 ${bc.totalCols} 10`} preserveAspectRatio="none">
                               {bc.runs.map(([sx, sw], idx) => (
-                                <rect key={idx} x={sx} y={0} width={sw} height={10} fill={numColor || '#000000'} />
+                                <rect key={idx} x={sx} y={0} width={sw} height={10} fill={curBatch.color || '#000000'} />
                               ))}
                             </svg>
                             {numBarShowText && (
@@ -1414,7 +1854,7 @@ export default function PrepressToolsStudio({
                                 className="leading-none truncate max-w-full"
                                 style={{
                                   fontSize: `${txtH}px`,
-                                  color: numColor || '#000000',
+                                  color: curBatch.color || '#000000',
                                   fontFamily: numFontMeta.cssFamily,
                                   fontWeight: numFontMeta.weight,
                                 }}
@@ -1426,47 +1866,93 @@ export default function PrepressToolsStudio({
                         );
                       })()
                     ) : (
-                      <div
-                        className="absolute whitespace-nowrap pointer-events-none border border-dashed border-[#087F5B] bg-white/75 px-1"
-                        style={{
-                          left: `${numXmm * scale}px`,
-                          top: `${numYmm * scale}px`,
-                          fontSize: `${Math.max(8, (numFontPt / MM_TO_PT) * scale)}px`,
-                          color: numColor,
-                          fontFamily: numFontMeta.cssFamily,
-                          fontWeight: numFontMeta.weight,
-                          transform: `translateY(-85%) rotate(${-numRotate}deg)`,
-                          transformOrigin: 'left bottom',
-                        }}
-                      >
-                        {formatNumberStr(numStart)}
-                      </div>
+                      (() => {
+                        const fittedPx = computePreviewFittedFontPx(
+                          numSampleText,
+                          curBatch.fontPt,
+                          curBatch.maxWidthMm,
+                          scale,
+                          numFontMeta
+                        );
+                        const hasMaxBox = Number(curBatch.maxWidthMm) > 0;
+                        return (
+                          <>
+                            {hasMaxBox && (
+                              <div
+                                className="absolute pointer-events-none border border-dotted border-sky-500/70 bg-sky-100/15"
+                                style={{
+                                  left: `${curBatch.xMm * scale}px`,
+                                  top: `${curBatch.yMm * scale}px`,
+                                  width: `${curBatch.maxWidthMm * scale}px`,
+                                  height: `${Math.max(12, fittedPx * 1.1)}px`,
+                                  transform: `translateX(${numAlignTranslateX})`,
+                                }}
+                              />
+                            )}
+                            <div
+                              onPointerDown={(e) =>
+                                startDragOverlay(e, (nx, ny) => updateActiveNumBatch({ xMm: nx, yMm: ny }))
+                              }
+                              onClick={(e) => e.stopPropagation()}
+                              title="Kéo thả để di chuyển vị trí số nhảy"
+                              className="absolute whitespace-nowrap border border-dashed border-[#087F5B] bg-white/60 px-0.5 cursor-move"
+                              style={{
+                                left: `${curBatch.xMm * scale}px`,
+                                top: `${curBatch.yMm * scale}px`,
+                                fontSize: `${fittedPx}px`,
+                                lineHeight: 1,
+                                color: curBatch.color,
+                                fontFamily: numFontMeta.cssFamily,
+                                fontWeight: numFontMeta.weight,
+                                transform: `translateX(${numAlignTranslateX}) rotate(${-(Number(curBatch.rotate) || 0)}deg)`,
+                                transformOrigin: numTransformOrigin,
+                              }}
+                            >
+                              {numSampleText}
+                            </div>
+                          </>
+                        );
+                      })()
                     ))}
 
-                  {activeTool === 'numbering' && numSecondEnabled && (
+                  {activeTool === 'numbering' && curBatch?.mode !== 'static' && numSecondEnabled && (
                     <div
                       data-testid="numbering-second-preview"
-                      className="absolute whitespace-nowrap pointer-events-none border border-dashed border-amber-600 bg-amber-50/80 px-1"
+                      onPointerDown={(e) =>
+                        startDragOverlay(e, (nx, ny) => {
+                          setNumSecondXmm(nx);
+                          setNumSecondYmm(ny);
+                        })
+                      }
+                      onClick={(e) => e.stopPropagation()}
+                      className="absolute whitespace-nowrap border border-dashed border-amber-600 bg-amber-50/80 px-0.5 cursor-move"
                       style={{
                         left: `${(Number(numSecondXmm) || 0) * scale}px`,
                         top: `${(Number(numSecondYmm) || 0) * scale}px`,
                         fontSize: `${Math.max(8, ((Number(numSecondFontPt) || 12) / MM_TO_PT) * scale)}px`,
-                        color: numColor,
+                        lineHeight: 1,
+                        color: curBatch.color,
                         fontFamily: numFontMeta.cssFamily,
                         fontWeight: numFontMeta.weight,
-                        transform: `translateY(-85%) rotate(${-numRotate}deg)`,
-                        transformOrigin: 'left bottom',
+                        transform: `translateX(${numAlignTranslateX}) rotate(${-(Number(curBatch.rotate) || 0)}deg)`,
+                        transformOrigin: numTransformOrigin,
                       }}
                     >
-                      {formatNumberStr(numStart)}
+                      {numSampleText}
                     </div>
                   )}
 
                   {activeTool === 'vdp' &&
                     vdpFields.map((f) => {
-                      const renderedVal = resolveVdpFieldValue(f, previewRow, safePreviewIdx);
+                      const renderedVal = resolveVdpFieldValue(f, previewRow, safeVdpPreviewIdx);
                       const val = renderedVal || (f.template ? f.template : `[${f.col}]`);
                       const isSel = f.id === activeVdpFieldId;
+                      const onDragField = (e) => {
+                        setActiveVdpFieldId(f.id);
+                        startDragOverlay(e, (nx, ny) => {
+                          setVdpFields((prev) => prev.map((x) => (x.id === f.id ? { ...x, xMm: nx, yMm: ny } : x)));
+                        });
+                      };
                       if (f.type === 'barcode') {
                         const bc = encodeBarcode1D(val, f.barcodeSymbology || 'code128');
                         const bW = Math.max(40, (Number(f.barWidthMm) || 38) * scale);
@@ -1477,11 +1963,12 @@ export default function PrepressToolsStudio({
                         return (
                           <div
                             key={f.id}
+                            onPointerDown={onDragField}
                             onClick={(e) => {
                               e.stopPropagation();
                               setActiveVdpFieldId(f.id);
                             }}
-                            className={`absolute bg-white flex flex-col items-center justify-between px-1 py-0.5 cursor-pointer ${
+                            className={`absolute bg-white flex flex-col items-center justify-between px-1 py-0.5 cursor-move ${
                               isSel ? 'ring-2 ring-[#087F5B]' : 'ring-1 ring-slate-300'
                             }`}
                             style={{ left: `${f.xMm * scale}px`, top: `${f.yMm * scale}px`, width: bW, height: bH }}
@@ -1515,11 +2002,12 @@ export default function PrepressToolsStudio({
                         return (
                           <div
                             key={f.id}
+                            onPointerDown={onDragField}
                             onClick={(e) => {
                               e.stopPropagation();
                               setActiveVdpFieldId(f.id);
                             }}
-                            className={`absolute bg-white cursor-pointer ${isSel ? 'ring-2 ring-[#087F5B]' : 'ring-1 ring-slate-300'}`}
+                            className={`absolute bg-white cursor-move ${isSel ? 'ring-2 ring-[#087F5B]' : 'ring-1 ring-slate-300'}`}
                             style={{ left: `${f.xMm * scale}px`, top: `${f.yMm * scale}px`, width: qrPx, height: qrPx }}
                           >
                             <svg width="100%" height="100%" viewBox={`0 0 ${totalMods} ${totalMods}`}>
@@ -1542,28 +2030,46 @@ export default function PrepressToolsStudio({
                           </div>
                         );
                       }
+                      const fAlign = f.align || 'left';
+                      const fTranslateX = fAlign === 'center' ? '-50%' : fAlign === 'right' ? '-100%' : '0';
+                      const fittedPx = computePreviewFittedFontPx(val, f.fontSizePt, f.maxWidthMm, scale, vdpFontMeta);
                       return (
-                        <div
-                          key={f.id}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setActiveVdpFieldId(f.id);
-                          }}
-                          className={`absolute whitespace-nowrap px-1 cursor-pointer ${
-                            isSel ? 'ring-2 ring-[#087F5B] bg-[#DDF5EC]/60' : 'border border-dashed border-slate-400 bg-white/70'
-                          }`}
-                          style={{
-                            left: `${f.xMm * scale}px`,
-                            top: `${f.yMm * scale}px`,
-                            fontSize: `${Math.max(8, (f.fontSizePt / MM_TO_PT) * scale)}px`,
-                            color: f.color || '#17212F',
-                            fontFamily: vdpFontMeta.cssFamily,
-                            fontWeight: vdpFontMeta.weight,
-                            transform: 'translateY(-85%)',
-                          }}
-                        >
-                          {val}
-                        </div>
+                        <React.Fragment key={f.id}>
+                          {Number(f.maxWidthMm) > 0 && isSel && (
+                            <div
+                              className="absolute pointer-events-none border border-dotted border-sky-500/70 bg-sky-100/15"
+                              style={{
+                                left: `${f.xMm * scale}px`,
+                                top: `${f.yMm * scale}px`,
+                                width: `${f.maxWidthMm * scale}px`,
+                                height: `${Math.max(12, fittedPx * 1.1)}px`,
+                                transform: `translateX(${fTranslateX})`,
+                              }}
+                            />
+                          )}
+                          <div
+                            onPointerDown={onDragField}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setActiveVdpFieldId(f.id);
+                            }}
+                            className={`absolute whitespace-nowrap px-0.5 cursor-move ${
+                              isSel ? 'ring-2 ring-[#087F5B] bg-[#DDF5EC]/50' : 'border border-dashed border-slate-400 bg-white/60'
+                            }`}
+                            style={{
+                              left: `${f.xMm * scale}px`,
+                              top: `${f.yMm * scale}px`,
+                              fontSize: `${fittedPx}px`,
+                              lineHeight: 1,
+                              color: f.color || '#17212F',
+                              fontFamily: vdpFontMeta.cssFamily,
+                              fontWeight: vdpFontMeta.weight,
+                              transform: `translateX(${fTranslateX})`,
+                            }}
+                          >
+                            {val}
+                          </div>
+                        </React.Fragment>
                       );
                     })}
                 </div>
@@ -1614,71 +2120,269 @@ export default function PrepressToolsStudio({
           )}
         </div>
 
-        {activeTool === 'numbering' && (
+        {activeTool === 'numbering' && activeNumBatch && (
           <>
+            {/* Multi-batch list card (supports multiple templates & static unnumbered copies in one job) */}
+            <div className="flex flex-col gap-1.5 p-2.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-xs">
+              <div className="flex items-center justify-between gap-1">
+                <span className="font-bold text-[#17212F]">Danh sách Lô ({numBatches.length})</span>
+                <span className="px-1.5 py-0.5 rounded bg-[#DDF5EC] text-[#064E3B] font-mono text-[10px] font-bold">
+                  Tổng {totalNumBatchCount} tem
+                </span>
+              </div>
+              <div className="flex flex-col gap-1 max-h-32 overflow-y-auto">
+                {numBatches.map((b, idx) => {
+                  const isActive = b.id === activeNumBatch.id;
+                  const count =
+                    b.mode === 'static'
+                      ? Math.max(0, parseInt(b.staticCount, 10) || 0)
+                      : Math.floor((Math.max(parseInt(b.start, 10) || 1, parseInt(b.end, 10) || 1) - (parseInt(b.start, 10) || 1)) / Math.max(1, parseInt(b.step, 10) || 1)) + 1;
+                  const summary =
+                    b.mode === 'static'
+                      ? `Không số ×${count}`
+                      : `${formatSequentialNumber(b.start, b)}–${formatSequentialNumber(b.end, b)} (${count})`;
+                  return (
+                    <div
+                      key={b.id}
+                      onClick={() => setActiveNumBatchId(b.id)}
+                      className={`flex items-center justify-between gap-1.5 px-2 py-1 rounded border cursor-pointer text-[11px] transition-colors ${
+                        isActive
+                          ? 'bg-[#DDF5EC]/70 border-[#087F5B] text-[#064E3B] font-semibold'
+                          : 'bg-white border-[#E2E8F0] text-[#475569] hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="min-w-0 truncate">
+                        <span className="font-bold">{b.label || `Lô ${idx + 1}`}</span>
+                        <span className="text-[10px] text-[#64748B] ml-1 font-mono">
+                          · Tr.{b.pageIndex + 1} · {summary}
+                        </span>
+                      </div>
+                      {numBatches.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setNumBatches((prev) => {
+                              const next = prev.filter((x) => x.id !== b.id);
+                              if (activeNumBatch.id === b.id && next[0]) setActiveNumBatchId(next[0].id);
+                              return next;
+                            });
+                          }}
+                          title="Xóa lô này"
+                          className="text-rose-500 hover:text-rose-700 font-bold px-1 cursor-pointer shrink-0"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="grid grid-cols-2 gap-1 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => handleAddNumBatch('numbering')}
+                  className="py-1 rounded bg-[#DDF5EC] hover:bg-[#c5ecde] text-[#064E3B] text-[10.5px] font-bold cursor-pointer"
+                >
+                  + Thêm lô số nhảy
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAddNumBatch('static')}
+                  className="py-1 rounded bg-white hover:bg-slate-100 border border-[#E2E8F0] text-[#17212F] text-[10.5px] font-bold cursor-pointer"
+                >
+                  + Bản không số
+                </button>
+              </div>
+            </div>
+
+            {/* Active Batch Mode & Template Page */}
             <div className="grid grid-cols-2 gap-2 text-xs">
               <div>
-                <label className="text-[10px] text-[#64748B]">Tiền tố</label>
-                <input type="text" value={numPrefix} onChange={(e) => setNumPrefix(e.target.value)} className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 font-mono text-xs" />
+                <label className="text-[10px] text-[#64748B]">Tên lô</label>
+                <input
+                  type="text"
+                  value={activeNumBatch.label}
+                  onChange={(e) => updateActiveNumBatch({ label: e.target.value })}
+                  className="w-full border border-[#E2E8F0] rounded-md px-2 py-1 text-xs"
+                />
               </div>
               <div>
-                <label className="text-[10px] text-[#64748B]">Hậu tố</label>
-                <input type="text" value={numSuffix} onChange={(e) => setNumSuffix(e.target.value)} className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 font-mono text-xs" />
-              </div>
-              <div>
-                <label className="text-[10px] text-[#64748B]">Từ số</label>
-                <input type="number" value={numStart} onChange={(e) => setNumStart(parseInt(e.target.value, 10) || 1)} className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 font-mono text-xs" />
-              </div>
-              <div>
-                <label className="text-[10px] text-[#64748B]">Đến số</label>
-                <input type="number" value={numEnd} onChange={(e) => setNumEnd(parseInt(e.target.value, 10) || 1)} className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 font-mono text-xs" />
-              </div>
-              <div>
-                <label className="text-[10px] text-[#64748B]">Số chữ số (đệm 0)</label>
-                <input type="number" min="1" max="10" value={numPad} onChange={(e) => setNumPad(parseInt(e.target.value, 10) || 1)} className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 font-mono text-xs" />
-              </div>
-              <div>
-                <label className="text-[10px] text-[#64748B]">Bước nhảy</label>
-                <input type="number" min="1" value={numStep} onChange={(e) => setNumStep(parseInt(e.target.value, 10) || 1)} className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 font-mono text-xs" />
-              </div>
-              <div>
-                <label className="text-[10px] text-[#64748B]">Tọa độ X (mm)</label>
-                <input type="number" step="0.5" value={numXmm} onChange={(e) => setNumXmm(parseFloat(e.target.value) || 0)} className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 font-mono text-xs" />
-              </div>
-              <div>
-                <label className="text-[10px] text-[#64748B]">Tọa độ Y (mm)</label>
-                <input type="number" step="0.5" value={numYmm} onChange={(e) => setNumYmm(parseFloat(e.target.value) || 0)} className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 font-mono text-xs" />
-              </div>
-              <div>
-                <label className="text-[10px] text-[#64748B]">Cỡ chữ (pt)</label>
-                <input type="number" min="6" max="72" value={numFontPt} onChange={(e) => setNumFontPt(parseFloat(e.target.value) || 12)} className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 font-mono text-xs" />
-              </div>
-              <div>
-                <label className="text-[10px] text-[#64748B]">Màu &amp; Xoay</label>
-                <div className="flex gap-1">
-                  <input type="color" value={numColor} onChange={(e) => setNumColor(e.target.value)} className="w-9 h-8 border border-[#E2E8F0] rounded-md cursor-pointer" />
-                  <select value={numRotate} onChange={(e) => setNumRotate(Number(e.target.value))} className="flex-1 border border-[#E2E8F0] rounded-md px-1 text-xs">
-                    <option value={0}>0°</option>
-                    <option value={90}>90°</option>
-                    <option value={180}>180°</option>
-                    <option value={270}>270°</option>
-                  </select>
-                </div>
-              </div>
-              <div className="col-span-2">
-                <label className="text-[10px] text-[#64748B]">Font chữ tiếng Việt (UTF-8)</label>
+                <label className="text-[10px] text-[#64748B]">Trang phôi PDF</label>
                 <select
-                  value={numFontKey}
-                  onChange={(e) => setNumFontKey(e.target.value)}
-                  className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 text-xs bg-white"
+                  value={activeNumBatch.pageIndex}
+                  onChange={(e) => updateActiveNumBatch({ pageIndex: Number(e.target.value) || 0 })}
+                  className="w-full border border-[#E2E8F0] rounded-md px-2 py-1 text-xs bg-white font-semibold"
                 >
-                  {PDF_FONT_CATALOG.map((item) => (
-                    <option key={item.key} value={item.key}>
-                      {item.label}
+                  {Array.from({ length: Math.max(1, pageInfo?.numPages || 1) }, (_, idx) => (
+                    <option key={idx} value={idx}>
+                      Trang {idx + 1}
                     </option>
                   ))}
                 </select>
               </div>
+              <div className="col-span-2 grid grid-cols-2 gap-1">
+                <button
+                  type="button"
+                  onClick={() => updateActiveNumBatch({ mode: 'numbering' })}
+                  className={`py-1 rounded border text-[11px] font-semibold cursor-pointer ${
+                    activeNumBatch.mode !== 'static'
+                      ? 'bg-[#087F5B] border-[#087F5B] text-white'
+                      : 'bg-white border-[#E2E8F0] text-[#475569]'
+                  }`}
+                >
+                  Chạy số nhảy
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateActiveNumBatch({ mode: 'static' })}
+                  className={`py-1 rounded border text-[11px] font-semibold cursor-pointer ${
+                    activeNumBatch.mode === 'static'
+                      ? 'bg-[#17212F] border-[#17212F] text-white'
+                      : 'bg-white border-[#E2E8F0] text-[#475569]'
+                  }`}
+                >
+                  In tĩnh (Không số)
+                </button>
+              </div>
+            </div>
+
+            {activeNumBatch.mode === 'static' ? (
+              <div className="p-2.5 rounded-lg bg-slate-50 border border-[#E2E8F0] text-xs flex flex-col gap-1.5">
+                <label className="text-[10.5px] font-semibold text-[#17212F]">Số bản in tĩnh (giữ nguyên phôi Trang {activeNumBatch.pageIndex + 1})</label>
+                <input
+                  type="number"
+                  min="1"
+                  max="5000"
+                  value={activeNumBatch.staticCount}
+                  onChange={(e) => updateActiveNumBatch({ staticCount: Math.max(1, parseInt(e.target.value, 10) || 1) })}
+                  className="w-full bg-white border border-[#E2E8F0] rounded-md px-2 py-1.5 font-mono text-xs"
+                />
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <div>
+                  <label className="text-[10px] text-[#64748B]">Tiền tố</label>
+                  <input type="text" value={activeNumBatch.prefix} onChange={(e) => updateActiveNumBatch({ prefix: e.target.value })} className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 font-mono text-xs" />
+                </div>
+                <div>
+                  <label className="text-[10px] text-[#64748B]">Hậu tố</label>
+                  <input type="text" value={activeNumBatch.suffix} onChange={(e) => updateActiveNumBatch({ suffix: e.target.value })} className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 font-mono text-xs" />
+                </div>
+                <div>
+                  <label className="text-[10px] text-[#64748B]">Từ số</label>
+                  <input type="number" value={activeNumBatch.start} onChange={(e) => updateActiveNumBatch({ start: parseInt(e.target.value, 10) || 1 })} className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 font-mono text-xs" />
+                </div>
+                <div>
+                  <label className="text-[10px] text-[#64748B]">Đến số</label>
+                  <input type="number" value={activeNumBatch.end} onChange={(e) => updateActiveNumBatch({ end: parseInt(e.target.value, 10) || 1 })} className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 font-mono text-xs" />
+                </div>
+                <div>
+                  <label className="text-[10px] text-[#64748B]">Số chữ số (đệm 0)</label>
+                  <input type="number" min="1" max="10" value={activeNumBatch.pad} onChange={(e) => updateActiveNumBatch({ pad: parseInt(e.target.value, 10) || 1 })} className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 font-mono text-xs" />
+                </div>
+                <div>
+                  <label className="text-[10px] text-[#64748B]">Bước nhảy</label>
+                  <input type="number" min="1" value={activeNumBatch.step} onChange={(e) => updateActiveNumBatch({ step: parseInt(e.target.value, 10) || 1 })} className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 font-mono text-xs" />
+                </div>
+                <div>
+                  <label className="text-[10px] text-[#64748B]">Tọa độ X (mm)</label>
+                  <input type="number" step="0.5" value={activeNumBatch.xMm} onChange={(e) => updateActiveNumBatch({ xMm: parseFloat(e.target.value) || 0 })} className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 font-mono text-xs" />
+                </div>
+                <div>
+                  <label className="text-[10px] text-[#64748B]">Tọa độ Y (mm)</label>
+                  <input type="number" step="0.5" value={activeNumBatch.yMm} onChange={(e) => updateActiveNumBatch({ yMm: parseFloat(e.target.value) || 0 })} className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 font-mono text-xs" />
+                </div>
+                <div>
+                  <label className="text-[10px] text-[#64748B]">Cỡ chữ (pt · tối đa 300)</label>
+                  <input type="number" min="6" max="300" value={activeNumBatch.fontPt} onChange={(e) => updateActiveNumBatch({ fontPt: Math.min(300, Math.max(4, parseFloat(e.target.value) || 12)) })} className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 font-mono text-xs" />
+                </div>
+                <div>
+                  <label className="text-[10px] text-[#64748B]">Khung tối đa (mm · Auto-fit)</label>
+                  <input type="number" min="0" step="1" value={activeNumBatch.maxWidthMm || 0} onChange={(e) => updateActiveNumBatch({ maxWidthMm: Math.max(0, parseFloat(e.target.value) || 0) })} title="0 = Không giới hạn; >0 = Tự thu nhỏ cỡ chữ để không tràn khung" className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 font-mono text-xs" />
+                </div>
+                <div>
+                  <label className="text-[10px] text-[#64748B]">Căn lề</label>
+                  <div className="grid grid-cols-3 gap-1">
+                    {[
+                      { id: 'left', label: 'Trái' },
+                      { id: 'center', label: 'Giữa' },
+                      { id: 'right', label: 'Phải' },
+                    ].map((al) => (
+                      <button
+                        key={al.id}
+                        type="button"
+                        onClick={() => updateActiveNumBatch({ align: al.id })}
+                        className={`py-1 rounded border text-[10.5px] font-semibold cursor-pointer ${
+                          (activeNumBatch.align || 'left') === al.id
+                            ? 'bg-[#DDF5EC] border-[#087F5B] text-[#064E3B]'
+                            : 'bg-white border-[#E2E8F0] text-[#64748B]'
+                        }`}
+                      >
+                        {al.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <label className="text-[10px] text-[#64748B]">Màu &amp; Xoay</label>
+                  <div className="flex gap-1">
+                    <input type="color" value={activeNumBatch.color} onChange={(e) => updateActiveNumBatch({ color: e.target.value })} className="w-9 h-8 border border-[#E2E8F0] rounded-md cursor-pointer" />
+                    <select value={activeNumBatch.rotate} onChange={(e) => updateActiveNumBatch({ rotate: Number(e.target.value) })} className="flex-1 border border-[#E2E8F0] rounded-md px-1 text-xs">
+                      <option value={0}>0°</option>
+                      <option value={90}>90°</option>
+                      <option value={180}>180°</option>
+                      <option value={270}>270°</option>
+                    </select>
+                  </div>
+                </div>
+                {numBatches.filter((b) => b.mode === 'numbering').length > 1 && (
+                  <div className="col-span-2">
+                    <button
+                      type="button"
+                      onClick={syncPositionToAllNumberingBatches}
+                      className="w-full py-1 rounded bg-slate-100 hover:bg-slate-200 border border-[#E2E8F0] text-[#17212F] text-[10.5px] font-semibold cursor-pointer"
+                    >
+                      Đồng bộ vị trí, cỡ chữ &amp; căn lề sang các lô số nhảy khác
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Shared Font & Pure Black 100% K */}
+            <div className="flex flex-col gap-1.5 p-2.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[10.5px] font-semibold text-[#17212F]">Font chữ (UTF-8 / Nhúng chuẩn RIP)</label>
+                <label className="text-[10.5px] font-bold text-[#087F5B] hover:underline cursor-pointer shrink-0">
+                  + Nạp .TTF/.OTF
+                  <input
+                    type="file"
+                    accept=".ttf,.otf"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (f) await handleCustomFontUpload(f, 'numbering');
+                    }}
+                  />
+                </label>
+              </div>
+              <select
+                value={numFontKey}
+                onChange={(e) => setNumFontKey(e.target.value)}
+                className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 text-xs bg-white"
+              >
+                {availableFonts.map((item) => (
+                  <option key={item.key} value={item.key}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+              <label className="flex items-center justify-between gap-2 text-[11px] text-[#475569] cursor-pointer pt-0.5">
+                <span>Xuất màu đen đơn 100% K (CMYK) chống nhòe</span>
+                <input type="checkbox" checked={pureBlackCmyk} onChange={(e) => setPureBlackCmyk(e.target.checked)} />
+              </label>
             </div>
 
             <div className="flex flex-col gap-1.5 p-2.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-xs">
@@ -1689,7 +2393,7 @@ export default function PrepressToolsStudio({
                   onChange={(e) => {
                     const v = e.target.value;
                     setNumBarcodeSymbology(v);
-                    if (v !== 'none' && numColor === '#dc2626') setNumColor('#000000');
+                    if (v !== 'none' && activeNumBatch.color === '#dc2626') updateActiveNumBatch({ color: '#000000' });
                   }}
                   className="border border-[#E2E8F0] bg-white rounded-md px-2 py-1 text-xs font-semibold"
                 >
@@ -1802,7 +2506,7 @@ export default function PrepressToolsStudio({
                       <input
                         type="number"
                         min="5"
-                        max="72"
+                        max="300"
                         value={numSecondFontPt}
                         onChange={(e) => setNumSecondFontPt(parseFloat(e.target.value) || 12)}
                         className="w-full bg-white border border-[#E2E8F0] rounded-md px-1.5 py-1 font-mono text-xs"
@@ -1931,13 +2635,18 @@ export default function PrepressToolsStudio({
               </select>
             </div>
 
-            <div className="sticky -bottom-3.5 -mx-3.5 px-3.5 py-2.5 mt-auto bg-white border-t border-[#E2E8F0] shadow-[0_-4px_12px_rgba(15,23,42,0.05)] flex flex-col gap-2 z-10">
-              <button onClick={() => handleExportNumbering(true)} disabled={loading || !pdfBytes} className="w-full py-2 rounded-lg bg-[#087F5B] hover:bg-[#064E3B] text-white text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
-                Áp dụng &amp; Đưa sang Bình Bài
+            <div className="sticky -bottom-3.5 -mx-3.5 px-3.5 py-2.5 mt-auto bg-white border-t border-[#E2E8F0] shadow-[0_-4px_12px_rgba(15,23,42,0.05)] flex flex-col gap-1.5 z-10">
+              <button onClick={() => handleExportNumbering('impose')} disabled={loading || !pdfBytes} className="w-full py-2 rounded-lg bg-[#087F5B] hover:bg-[#064E3B] text-white text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
+                Áp dụng &amp; Đưa sang Bình Bài ({totalNumBatchCount} tem)
               </button>
-              <button onClick={() => handleExportNumbering(false)} disabled={loading || !pdfBytes} className="w-full py-2 rounded-lg bg-[#17212F] hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
-                Xuất PDF Số Nhảy {numCutAndStack ? '(Cut & Stack)' : ''}
+              <button onClick={() => handleExportNumbering('merged')} disabled={loading || !pdfBytes} className="w-full py-2 rounded-lg bg-[#17212F] hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
+                Xuất PDF Số Nhảy {numCutAndStack ? '(Cut & Stack)' : `Gộp (${totalNumBatchCount})`}
               </button>
+              {numBatches.length > 1 && (
+                <button onClick={() => handleExportNumbering('split-batch')} disabled={loading || !pdfBytes} className="w-full py-1.5 rounded-lg bg-white hover:bg-slate-50 border border-[#CBD5E1] text-[#17212F] text-[11px] font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
+                  Xuất tách riêng từng Lô ({numBatches.length} file PDF)
+                </button>
+              )}
             </div>
           </>
         )}
@@ -1998,19 +2707,119 @@ export default function PrepressToolsStudio({
               </div>
             )}
 
-            <div className="flex flex-col gap-1">
-              <label className="text-[10px] text-[#64748B] font-semibold">Font chữ tiếng Việt (UTF-8)</label>
+            {/* Multi-template PDF page switching by Excel column (BIB chạy bộ / Đa mẫu) */}
+            {pageInfo && pageInfo.numPages > 1 && (
+              <div className="flex flex-col gap-1.5 p-2.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-xs">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="font-bold text-[#17212F]">Đổi phôi nền theo cột Excel (BIB / Đa mẫu)</span>
+                  <span className="text-[10px] font-mono text-[#087F5B] font-bold">{pageInfo.numPages} phôi</span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <div>
+                    <label className="text-[9.5px] text-[#64748B]">Phôi mặc định</label>
+                    <select
+                      value={vdpDefaultPageIndex}
+                      onChange={(e) => setVdpDefaultPageIndex(Number(e.target.value) || 0)}
+                      className="w-full border border-[#E2E8F0] rounded px-1.5 py-1 text-[11px] bg-white"
+                    >
+                      {Array.from({ length: pageInfo.numPages }, (_, idx) => (
+                        <option key={idx} value={idx}>
+                          Trang {idx + 1}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[9.5px] text-[#64748B]">Cột chọn phôi</label>
+                    <select
+                      value={vdpPageColumn}
+                      onChange={(e) => {
+                        const col = e.target.value;
+                        setVdpPageColumn(col);
+                        if (col) {
+                          const nextMap = {};
+                          const seen = [];
+                          for (const r of parsedVdp.rows) {
+                            const val = String(r?.[col] ?? '').trim();
+                            if (val && !seen.includes(val)) seen.push(val);
+                            if (seen.length >= 16) break;
+                          }
+                          seen.forEach((val, idx) => {
+                            nextMap[val] = idx % pageInfo.numPages;
+                          });
+                          setVdpPageMap(nextMap);
+                        }
+                      }}
+                      className="w-full border border-[#E2E8F0] rounded px-1.5 py-1 text-[11px] bg-white"
+                    >
+                      <option value="">Không dùng (1 phôi)</option>
+                      {parsedVdp.headers.map((h) => (
+                        <option key={h} value={h}>
+                          {h}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                {vdpPageColumn && vdpUniquePageValues.length > 0 && (
+                  <div className="flex flex-col gap-1 pt-1 border-t border-[#E2E8F0] max-h-28 overflow-y-auto">
+                    {vdpUniquePageValues.map((val) => (
+                      <div key={val} className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="truncate font-mono text-[#17212F] font-semibold" title={val}>
+                          {val}
+                        </span>
+                        <select
+                          value={vdpPageMap[val] ?? vdpDefaultPageIndex}
+                          onChange={(e) =>
+                            setVdpPageMap((prev) => ({ ...prev, [val]: Number(e.target.value) || 0 }))
+                          }
+                          className="border border-[#E2E8F0] rounded px-1.5 py-0.5 text-[10.5px] bg-white shrink-0"
+                        >
+                          {Array.from({ length: pageInfo.numPages }, (_, idx) => (
+                            <option key={idx} value={idx}>
+                              Trang {idx + 1}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-col gap-1.5 p-2.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[10.5px] font-semibold text-[#17212F]">Font chữ (UTF-8 / Nhúng chuẩn RIP)</label>
+                <label className="text-[10.5px] font-bold text-[#087F5B] hover:underline cursor-pointer shrink-0">
+                  + Nạp .TTF/.OTF
+                  <input
+                    type="file"
+                    accept=".ttf,.otf"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (f) await handleCustomFontUpload(f, 'vdp');
+                    }}
+                  />
+                </label>
+              </div>
               <select
                 value={vdpFontKey}
                 onChange={(e) => setVdpFontKey(e.target.value)}
                 className="w-full border border-[#E2E8F0] rounded-md px-2 py-1.5 text-xs bg-white"
               >
-                {PDF_FONT_CATALOG.map((item) => (
+                {availableFonts.map((item) => (
                   <option key={item.key} value={item.key}>
                     {item.label}
                   </option>
                 ))}
               </select>
+              <label className="flex items-center justify-between gap-2 text-[11px] text-[#475569] cursor-pointer pt-0.5">
+                <span>Xuất màu đen đơn 100% K (CMYK) chống nhòe</span>
+                <input type="checkbox" checked={pureBlackCmyk} onChange={(e) => setPureBlackCmyk(e.target.checked)} />
+              </label>
             </div>
 
             <div className="flex items-center justify-between pt-1">
@@ -2019,7 +2828,7 @@ export default function PrepressToolsStudio({
                 <button
                   onClick={() => {
                     const id = `f-${Date.now()}`;
-                    setVdpFields((p) => [...p, { id, type: 'text', col: parsedVdp.headers[0] || '', template: '', xMm: 20, yMm: 20, fontSizePt: 11, color: '#17212F', qrSizeMm: 16 }]);
+                    setVdpFields((p) => [...p, { id, type: 'text', col: parsedVdp.headers[0] || '', template: '', xMm: 20, yMm: 20, fontSizePt: 11, align: 'left', maxWidthMm: 0, color: '#17212F', qrSizeMm: 16 }]);
                     setActiveVdpFieldId(id);
                   }}
                   className="px-2 py-1 rounded bg-[#DDF5EC] text-[#064E3B] text-[10px] font-bold whitespace-nowrap shrink-0 cursor-pointer"
@@ -2029,7 +2838,7 @@ export default function PrepressToolsStudio({
                 <button
                   onClick={() => {
                     const id = `qr-${Date.now()}`;
-                    setVdpFields((p) => [...p, { id, type: 'qr', col: parsedVdp.headers[parsedVdp.headers.length - 1] || '', template: '', xMm: 50, yMm: 15, fontSizePt: 11, color: '#17212F', qrSizeMm: 16 }]);
+                    setVdpFields((p) => [...p, { id, type: 'qr', col: parsedVdp.headers[parsedVdp.headers.length - 1] || '', template: '', xMm: 50, yMm: 15, fontSizePt: 11, align: 'left', maxWidthMm: 0, color: '#17212F', qrSizeMm: 16 }]);
                     setActiveVdpFieldId(id);
                   }}
                   className="px-2 py-1 rounded bg-[#F3F5F7] border border-[#E2E8F0] text-[#17212F] text-[10px] font-bold whitespace-nowrap shrink-0 cursor-pointer"
@@ -2122,10 +2931,59 @@ export default function PrepressToolsStudio({
                           ) : (
                             <label className="flex flex-col gap-0.5">
                               <span className="text-[9px] font-sans text-[#64748B]">Cỡ chữ (pt)</span>
-                              <input type="number" min="5" step="0.5" value={f.fontSizePt} onChange={(e) => setVdpFields((p) => p.map((x) => (x.id === f.id ? { ...x, fontSizePt: parseFloat(e.target.value) || 10 } : x)))} className="w-full border border-[#E2E8F0] rounded px-1.5 py-0.5 bg-white" title="Cỡ chữ pt" />
+                              <input type="number" min="5" max="300" step="0.5" value={f.fontSizePt} onChange={(e) => setVdpFields((p) => p.map((x) => (x.id === f.id ? { ...x, fontSizePt: Math.min(300, Math.max(4, parseFloat(e.target.value) || 10)) } : x)))} className="w-full border border-[#E2E8F0] rounded px-1.5 py-0.5 bg-white" title="Cỡ chữ pt (tối đa 300pt)" />
                             </label>
                           )}
                         </div>
+                        {f.type === 'text' && (
+                          <div className="grid grid-cols-[1fr_76px_34px] gap-1.5 items-end text-[11px]">
+                            <div className="flex flex-col gap-0.5">
+                              <span className="text-[9px] text-[#64748B]">Căn lề</span>
+                              <div className="grid grid-cols-3 gap-0.5">
+                                {[
+                                  { id: 'left', label: 'T' },
+                                  { id: 'center', label: 'G' },
+                                  { id: 'right', label: 'P' },
+                                ].map((al) => (
+                                  <button
+                                    key={al.id}
+                                    type="button"
+                                    onClick={() => setVdpFields((p) => p.map((x) => (x.id === f.id ? { ...x, align: al.id } : x)))}
+                                    title={al.id === 'left' ? 'Căn trái' : al.id === 'center' ? 'Căn giữa' : 'Căn phải'}
+                                    className={`py-0.5 rounded border text-[10px] font-bold cursor-pointer ${
+                                      (f.align || 'left') === al.id
+                                        ? 'bg-[#087F5B] border-[#087F5B] text-white'
+                                        : 'bg-white border-[#E2E8F0] text-[#64748B]'
+                                    }`}
+                                  >
+                                    {al.label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                            <label className="flex flex-col gap-0.5 font-mono">
+                              <span className="text-[9px] font-sans text-[#64748B]">Khung (mm)</span>
+                              <input
+                                type="number"
+                                min="0"
+                                step="1"
+                                value={f.maxWidthMm || 0}
+                                onChange={(e) => setVdpFields((p) => p.map((x) => (x.id === f.id ? { ...x, maxWidthMm: Math.max(0, parseFloat(e.target.value) || 0) } : x)))}
+                                title="Khung tối đa mm (Auto-fit thu nhỏ chữ nếu dài)"
+                                className="w-full border border-[#E2E8F0] rounded px-1.5 py-0.5 bg-white"
+                              />
+                            </label>
+                            <label className="flex flex-col gap-0.5">
+                              <span className="text-[9px] text-[#64748B]">Màu</span>
+                              <input
+                                type="color"
+                                value={f.color || '#17212F'}
+                                onChange={(e) => setVdpFields((p) => p.map((x) => (x.id === f.id ? { ...x, color: e.target.value } : x)))}
+                                className="w-8 h-6 border border-[#E2E8F0] rounded cursor-pointer bg-white"
+                              />
+                            </label>
+                          </div>
+                        )}
                         <div className="flex flex-col gap-0.5">
                           <label className="text-[10px] text-[#64748B]">Mẫu ghép (tuỳ chọn, để trống = cột đã chọn)</label>
                           <input

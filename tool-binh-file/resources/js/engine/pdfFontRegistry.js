@@ -1,5 +1,5 @@
 import fontkit from '@pdf-lib/fontkit';
-import { StandardFonts } from 'pdf-lib';
+import { StandardFonts, cmyk, rgb } from 'pdf-lib';
 
 /**
  * Bundled Vietnamese-capable TrueType fonts served from /public/fonts/.
@@ -51,11 +51,22 @@ export const PDF_FONT_CATALOG = [
 ];
 
 const fontBytesCache = new Map();
+const customFontsRegistry = new Map();
 
 /**
- * Resolve a catalog entry by key, falling back to DEFAULT_PDF_FONT_KEY.
+ * Return all available PDF fonts (bundled catalog + user-uploaded custom TTF/OTF fonts).
+ */
+export function getAllPdfFonts() {
+  return [...PDF_FONT_CATALOG, ...customFontsRegistry.values()];
+}
+
+/**
+ * Resolve a catalog or custom font entry by key, falling back to DEFAULT_PDF_FONT_KEY.
  */
 export function getPdfFontMeta(fontKey) {
+  if (customFontsRegistry.has(fontKey)) {
+    return customFontsRegistry.get(fontKey);
+  }
   return (
     PDF_FONT_CATALOG.find((item) => item.key === fontKey) ||
     PDF_FONT_CATALOG.find((item) => item.key === DEFAULT_PDF_FONT_KEY) ||
@@ -105,6 +116,10 @@ export async function loadFontBytes(fontKey, { baseUrl = '', fsLoader, fontBytes
       throw new Error(`Invalid TTF/OTF buffer provided for ${meta.key}`);
     }
     return arr;
+  }
+
+  if (meta?.isCustom && meta.bytes instanceof Uint8Array) {
+    return meta.bytes;
   }
 
   if (typeof fsLoader === 'function') {
@@ -178,8 +193,91 @@ export function buildPdfFontFaceCss(baseUrl = '') {
 }
 
 /**
+ * Register a user-uploaded TrueType / OpenType font (`.ttf` / `.otf`) for both
+ * live browser WYSIWYG preview (`FontFace`) and subset PDF embedding (`fontkit`).
+ *
+ * @param {{ name: string, bytes: Uint8Array | ArrayBuffer }} input
+ * @returns {Promise<{ key: string, label: string, family: string, cssFamily: string, weight: number, style: string, file: string, bytes: Uint8Array, isCustom: true }>}
+ */
+export async function registerCustomPdfFont({ name, bytes }) {
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || 0);
+  if (!isValidTtfOrOtfBytes(arr)) {
+    throw new Error('File font không hợp lệ. Vui lòng chọn đúng file .TTF hoặc .OTF.');
+  }
+  const cleanFile = String(name || 'CustomFont.ttf').trim();
+  const stem = cleanFile.replace(/\.(ttf|otf)$/i, '').replace(/[_-]+/g, ' ').trim() || 'Custom Font';
+  const slug = stem
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'font';
+  const key = `custom-${slug}-${arr.byteLength}`;
+  const alias = `PrintKitCustom_${slug.replace(/-/g, '_')}_${arr.byteLength}`;
+
+  if (customFontsRegistry.has(key)) {
+    return customFontsRegistry.get(key);
+  }
+
+  const meta = {
+    key,
+    label: `${stem} (Font riêng)`,
+    family: stem,
+    cssFamily: `'${alias}', sans-serif`,
+    weight: 400,
+    style: 'normal',
+    file: cleanFile,
+    bytes: arr,
+    isCustom: true,
+  };
+
+  if (typeof FontFace !== 'undefined' && typeof document !== 'undefined' && document.fonts) {
+    try {
+      const face = new FontFace(alias, arr.slice().buffer);
+      await face.load();
+      document.fonts.add(face);
+    } catch (err) {
+      console.warn(`[pdfFontRegistry] Browser FontFace load warning for "${cleanFile}":`, err);
+    }
+  }
+
+  customFontsRegistry.set(key, meta);
+  return meta;
+}
+
+/**
+ * Convert a hex color to a pdf-lib color. When `pureBlackCmyk` is enabled,
+ * black / near-black hex values map to pure 100% K (`cmyk(0, 0, 0, 1)`) so
+ * numbers, barcodes, and QR codes print razor-sharp on digital/offset RIPs.
+ */
+export function hexToPdfColor(hex, { pureBlackCmyk = true } = {}) {
+  const clean = String(hex || '#000000').replace('#', '').trim();
+  const expanded =
+    clean.length === 3
+      ? `${clean[0]}${clean[0]}${clean[1]}${clean[1]}${clean[2]}${clean[2]}`
+      : clean.padEnd(6, '0').slice(0, 6);
+  const r = parseInt(expanded.slice(0, 2), 16) || 0;
+  const g = parseInt(expanded.slice(2, 4), 16) || 0;
+  const b = parseInt(expanded.slice(4, 6), 16) || 0;
+
+  if (pureBlackCmyk) {
+    const maxCh = Math.max(r, g, b);
+    const minCh = Math.min(r, g, b);
+    if (maxCh <= 48 && maxCh - minCh <= 28) {
+      return cmyk(0, 0, 0, 1);
+    }
+  }
+  return rgb(r / 255, g / 255, b / 255);
+}
+
+/**
  * Clear the in-memory font byte cache (primarily for tests).
  */
 export function clearFontBytesCache() {
   fontBytesCache.clear();
+}
+
+/**
+ * Clear registered custom fonts (primarily for tests).
+ */
+export function clearCustomPdfFonts() {
+  customFontsRegistry.clear();
 }

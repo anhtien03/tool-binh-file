@@ -374,3 +374,206 @@ export function encodeBarcode1D(value, symbology = 'code128') {
   if (symbology === 'code39') return encodeCode39(value);
   return encodeCode128B(value);
 }
+
+// --- Multi-template VDP, Alignment, Auto-Fit & Batch Numbering Helpers ---
+
+/**
+ * Compute fitted font size (pt) so `text` fits inside `maxWidthPt` without overflowing.
+ * If `maxWidthPt <= 0` or `text` already fits, returns `targetPt` (clamped >= `minPt`).
+ *
+ * @param {string} text
+ * @param {(str: string, sizePt: number) => number} measureWidthFn
+ * @param {number} targetPt
+ * @param {number} maxWidthPt
+ * @param {number} [minPt=5]
+ * @returns {number}
+ */
+export function fitTextSizeToMaxWidth(text, measureWidthFn, targetPt, maxWidthPt, minPt = 5) {
+  const safeMin = Math.max(1, Number(minPt) || 5);
+  const safeTarget = Math.max(safeMin, Number(targetPt) || 12);
+  if (!text || typeof measureWidthFn !== 'function') return safeTarget;
+  const maxW = Number(maxWidthPt) || 0;
+  if (maxW <= 0) return safeTarget;
+
+  const measured = Number(measureWidthFn(text, safeTarget)) || 0;
+  if (measured <= 0 || measured <= maxW) return safeTarget;
+
+  let fitted = Math.max(safeMin, Math.floor(safeTarget * (maxW / measured) * 10) / 10);
+  // One refinement pass for fonts with non-linear kerning/hinting
+  const checkW = Number(measureWidthFn(text, fitted)) || 0;
+  if (checkW > maxW && fitted > safeMin) {
+    fitted = Math.max(safeMin, Math.floor(fitted * (maxW / checkW) * 10) / 10);
+  }
+  return fitted;
+}
+
+/**
+ * Compute left-edge X coordinate (pt) for an aligned text draw call.
+ *
+ * @param {number} anchorXPt
+ * @param {number} textWidthPt
+ * @param {'left' | 'center' | 'right'} [align='left']
+ * @returns {number}
+ */
+export function computeAlignedTextX(anchorXPt, textWidthPt, align = 'left') {
+  const x = Number(anchorXPt) || 0;
+  const w = Math.max(0, Number(textWidthPt) || 0);
+  if (align === 'center') return x - w / 2;
+  if (align === 'right') return x - w;
+  return x;
+}
+
+/**
+ * Convert a top-anchored Y offset (mm from top of item) into a PDF baseline Y coordinate (pt from bottom).
+ * Uses the exact cap-height of the embedded font so Preview HTML (`top: yMm`, `lineHeight: 1`)
+ * matches the exported PDF to sub-millimeter precision even at huge sizes (e.g. 137–200 pt).
+ */
+export function computePdfBaselineYFromTop(originY, pageHeightPt, yTopPt, capHeightPt) {
+  return (Number(originY) || 0) + (Number(pageHeightPt) || 0) - (Number(yTopPt) || 0) - Math.max(0, Number(capHeightPt) || 0);
+}
+
+/**
+ * Format a sequential number with prefix, zero-padding, and suffix.
+ */
+export function formatSequentialNumber(val, { prefix = '', suffix = '', pad = 1 } = {}) {
+  const num = Number(val) || 0;
+  const safePad = Math.max(1, parseInt(pad, 10) || 1);
+  const absStr = String(Math.abs(num)).padStart(safePad, '0');
+  return `${prefix || ''}${num < 0 ? '-' : ''}${absStr}${suffix || ''}`;
+}
+
+/**
+ * Build the widest representative number string in a range (e.g., `888` for `001..304`)
+ * so operators can visually inspect overflow before exporting.
+ */
+export function buildWidestNumberSample({ start = 1, end = 100, pad = 3, prefix = '', suffix = '' } = {}) {
+  const s = parseInt(start, 10) || 0;
+  const e = parseInt(end, 10) || s;
+  const maxDigits = Math.max(
+    Math.max(1, parseInt(pad, 10) || 1),
+    String(Math.abs(s)).length,
+    String(Math.abs(e)).length
+  );
+  const widestDigits = '8'.repeat(Math.min(12, maxDigits));
+  return `${prefix || ''}${widestDigits}${suffix || ''}`;
+}
+
+/**
+ * Resolve which 0-based PDF template page index a VDP row should use.
+ * Supports:
+ * 1) Explicit `pageMap` mapping cell values (e.g. "21km" -> 2, "VIP" -> 0), case-insensitive
+ * 2) Direct 1-based page numbers in the column (e.g. "3" or "Trang 3" -> index 2)
+ * 3) Fallback to `defaultPageIndex`
+ */
+export function resolveVdpTemplatePageIndex(
+  row,
+  { pageColumn = '', pageMap = null, defaultPageIndex = 0, totalPages = 1 } = {}
+) {
+  const maxIdx = Math.max(0, (parseInt(totalPages, 10) || 1) - 1);
+  const clamp = (idx) => Math.max(0, Math.min(maxIdx, idx));
+  const fallback = clamp(parseInt(defaultPageIndex, 10) || 0);
+
+  if (maxIdx === 0 || !pageColumn || !row || typeof row !== 'object') {
+    return fallback;
+  }
+
+  const raw = row[pageColumn];
+  if (raw === undefined || raw === null) return fallback;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return fallback;
+
+  if (pageMap && typeof pageMap === 'object') {
+    if (Object.prototype.hasOwnProperty.call(pageMap, trimmed)) {
+      const mapped = parseInt(pageMap[trimmed], 10);
+      if (Number.isFinite(mapped)) return clamp(mapped);
+    }
+    const lower = trimmed.toLowerCase();
+    for (const [k, v] of Object.entries(pageMap)) {
+      if (String(k).trim().toLowerCase() === lower) {
+        const mapped = parseInt(v, 10);
+        if (Number.isFinite(mapped)) return clamp(mapped);
+      }
+    }
+  }
+
+  // Match "3", "Trang 3", "Page 3", "P3"
+  const numMatch = trimmed.match(/^(?:trang|page|p\.?|#)?\s*(\d+)$/i);
+  if (numMatch) {
+    const oneBased = parseInt(numMatch[1], 10);
+    if (oneBased >= 1 && oneBased <= maxIdx + 1) {
+      return clamp(oneBased - 1);
+    }
+  }
+
+  return fallback;
+}
+
+/**
+ * Expand multi-template numbering & static batches into a flat ordered list of items.
+ * Each batch can be either:
+ * - `mode: 'numbering'`: generates `start..end` by `step` on `pageIndex`
+ * - `mode: 'static'`: generates `staticCount` unnumbered copies of `pageIndex`
+ */
+export function expandNumberingBatches(batches, { maxTotal = 5000, totalPages = 1 } = {}) {
+  const list = Array.isArray(batches) ? batches : [];
+  const maxIdx = Math.max(0, (parseInt(totalPages, 10) || 1) - 1);
+  const items = [];
+  const batchSummaries = [];
+
+  for (let bIdx = 0; bIdx < list.length; bIdx++) {
+    const b = list[bIdx] || {};
+    const pageIndex = Math.max(0, Math.min(maxIdx, parseInt(b.pageIndex, 10) || 0));
+    const mode = b.mode === 'static' ? 'static' : 'numbering';
+    const batchLabel = String(b.label || `Lô ${bIdx + 1}`).trim();
+    const startIdx = items.length;
+
+    if (mode === 'static') {
+      const qty = Math.max(0, parseInt(b.staticCount, 10) || 0);
+      for (let k = 0; k < qty && items.length < maxTotal; k++) {
+        items.push({
+          batchId: b.id || `batch-${bIdx + 1}`,
+          batchIndex: bIdx,
+          batchLabel,
+          pageIndex,
+          mode: 'static',
+          value: null,
+          formattedText: '',
+          batch: b,
+        });
+      }
+    } else {
+      const step = Math.max(1, parseInt(b.step, 10) || 1);
+      const start = parseInt(b.start, 10) || 0;
+      const end = Math.max(start, parseInt(b.end, 10) || start);
+      const pad = Math.max(1, parseInt(b.pad, 10) || 1);
+      const prefix = b.prefix ?? '';
+      const suffix = b.suffix ?? '';
+      for (let n = start; n <= end && items.length < maxTotal; n += step) {
+        items.push({
+          batchId: b.id || `batch-${bIdx + 1}`,
+          batchIndex: bIdx,
+          batchLabel,
+          pageIndex,
+          mode: 'numbering',
+          value: n,
+          formattedText: formatSequentialNumber(n, { prefix, suffix, pad }),
+          batch: b,
+        });
+      }
+    }
+
+    const count = items.length - startIdx;
+    batchSummaries.push({
+      batchId: b.id || `batch-${bIdx + 1}`,
+      batchIndex: bIdx,
+      batchLabel,
+      pageIndex,
+      mode,
+      count,
+      firstText: count > 0 ? items[startIdx].formattedText || 'Không số' : '',
+      lastText: count > 0 ? items[items.length - 1].formattedText || 'Không số' : '',
+    });
+  }
+
+  return { items, batchSummaries, totalCount: items.length };
+}
