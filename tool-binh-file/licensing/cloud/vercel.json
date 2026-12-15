@@ -1,0 +1,1 @@
+{"outputDirectory":"public","headers":[{"source":"/(.*)","headers":[{"key":"Content-Security-Policy","value":"default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"},{"key":"Cache-Control","value":"no-store"},{"key":"Referrer-Policy","value":"no-referrer"}]}]}

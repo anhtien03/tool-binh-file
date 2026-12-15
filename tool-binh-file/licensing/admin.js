@@ -1,0 +1,93 @@
+const $=s=>document.querySelector(s);
+const token=location.hash.slice(1)||sessionStorage.getItem('admin');
+if(token)sessionStorage.setItem('admin',token);
+history.replaceState(null,'','/');
+const paths={layers:'M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5',plus:'M12 4v16M4 12h16',search:'M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0M16 16l6 6',refresh:'M21 4v6h-6M3 20v-6h6M21 10a9 9 0 0 0-17-2M3 14a9 9 0 0 0 17 2',key:'M15 14a6 6 0 1 0-5-5l-8 8v5h5v-3h3v-3zM17 7h.1',check:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M7 12l3 3 7-7',clock:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2',lock:'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 15v2'};
+const icon=k=>'<svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="'+paths[k]+'"/></svg>';
+document.querySelectorAll('[data-icon]').forEach(el=>el.innerHTML=icon(el.dataset.icon));
+const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+const date=t=>new Date(t*1000).toLocaleDateString('vi-VN',{day:'2-digit',month:'2-digit',year:'numeric'});
+const code=id=>'PK-'+String(id).padStart(4,'0');
+const actions={create:'Tạo key',edit:'Sửa thông tin',renew:'Gia hạn',lock:'Khóa key',unlock:'Mở khóa',reset:'Reset máy',rotate:'Reset và đổi key'};
+let view='keys',page=1,rows=[],events=[],timer;
+const dialog=$('dialog');
+async function api(data){
+ const res=await fetch('/api',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(data)});
+ if(!res.ok)throw Error(res.status===403?'Hãy mở lại từ PrintKit Admin.cmd.':res.status===400?'Kiểm tra lại thông tin đã nhập.':'Không thể cập nhật dữ liệu.');
+ return res.json();
+}
+function notice(s){clearTimeout(timer);$('#toast').textContent=s;$('#toast').hidden=false;timer=setTimeout(()=>$('#toast').hidden=true,4500)}
+async function refresh(){
+ try{({rows,events}=await api({action:'list'}));render()}
+ catch(e){$('#subtitle').textContent=e.message;notice(e.message)}
+}
+function render(){
+ const people=view==='people',log=view==='log',now=Date.now()/1000;
+ $('h1').textContent=log?'Nhật ký thay đổi':people?'Thông tin khách hàng':'Quản lý bản quyền';
+ $('#subtitle').textContent=log?'100 thao tác gần nhất trên trang quản trị':people?'Thông tin liên hệ theo từng key':'Theo dõi thời hạn và thiết bị của từng khách hàng';
+ const state=r=>r.revoked?'Đã khóa':r.expiry<=now?'Hết hạn':r.used?'Đang dùng':'Chưa dùng';
+ const soon=r=>!r.revoked&&r.expiry>now&&r.expiry<=now+604800;
+ const matches=(r,f)=>!f||(f==='Sắp hết hạn'?soon(r):state(r)===f);
+ $('#stats').innerHTML=['','Đang dùng','Sắp hết hạn','Đã khóa'].map((f,i)=>'<button data-filter="'+f+'"><i>'+icon(['key','check','clock','lock'][i])+'</i><span>'+(i===2?'Còn ≤ 7 ngày':f||'Tổng số key')+'<b>'+rows.filter(r=>matches(r,f)).length+'</b></span></button>').join('');
+ $('.tools').hidden=log;$('.tools').style.display=log?'none':'flex';
+ const q=$('#q').value.toLowerCase().trim();
+ const items=log?events:rows.filter(r=>matches(r,$('#filter').value)&&[code(r.id),r.name,r.phone,r.email,r.suffix].join(' ').toLowerCase().includes(q));
+ document.querySelector('table').className=view;
+ const pages=Math.max(1,Math.ceil(items.length/8));page=Math.min(pages,page);
+ $('#page').textContent=page+' / '+pages;$('#back').disabled=page===1;$('#next').disabled=page===pages;
+ $('#total').textContent=items.length+(log?' thao tác':' key');
+ $('thead').innerHTML='<tr>'+(log?['Ngày','Giờ','Mã key','Thao tác']:people?['Khách hàng','Email','Mã key','Ghi chú','']:['Khách hàng','Mã key','Thiết bị','Hết hạn','Trạng thái','']).map(s=>'<th>'+s+'</th>').join('')+'</tr>';
+ $('tbody').innerHTML=items.slice((page-1)*8,page*8).map(r=>{
+ if(log)return '<tr><td>'+date(r.at)+'</td><td>'+new Date(r.at*1000).toLocaleTimeString('vi-VN')+'</td><td>'+code(r.license)+'</td><td>'+esc(actions[r.action])+'</td></tr>';
+ const name=r.name||'Chưa gán khách hàng',initials=name.split(/\s+/).slice(-2).map(w=>w[0]).join('').toUpperCase();
+ const key=code(r.id)+(r.suffix?'<div class="muted">•••• '+esc(r.suffix)+'</div>':'');
+ const color={'Đã khóa':'red','Đang dùng':'green','Chưa dùng':'gray','Hết hạn':'gold'}[state(r)];
+ const info=people?[esc(r.email||'—'),key,esc(r.note?.slice(0,30)||'—')]:[key,r.used+' / '+r.seats,date(r.expiry)+(soon(r)?'<div class="muted">Còn '+Math.ceil((r.expiry-now)/86400)+' ngày</div>':''),'<span class="pill '+color+'">'+state(r)+'</span>'];
+ return '<tr><td><div class="client"><span class="avatar">'+esc(initials)+'</span><div><b>'+esc(name)+'</b><div class="muted">'+esc(r.phone||'Chưa có SĐT')+'</div></div></div></td><td>'+info.join('</td><td>')+'</td><td><button data-id="'+r.id+'">'+(people?'Chỉnh sửa':'Quản lý')+'</button></td></tr>';
+ }).join('')||'<tr><td colspan="6">Chưa có dữ liệu phù hợp.</td></tr>';
+}
+function switchView(v){view=v;page=1;$('#q').value=$('#filter').value='';document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.view===v));render()}
+$('nav').onclick=e=>{if(e.target.dataset.view)switchView(e.target.dataset.view)};
+$('#stats').onclick=e=>{const b=e.target.closest('button');if(b){switchView('keys');$('#filter').value=b.dataset.filter;render()}};
+$('#q').oninput=$('#filter').onchange=()=>{page=1;render()};
+$('#reload').onclick=refresh;$('#back').onclick=()=>{page--;render()};$('#next').onclick=()=>{page++;render()};
+$('#close').onclick=$('#cancel').onclick=()=>dialog.close();
+function show(action,r={}){
+ const manage=action==='manage',create=action==='create';
+ $('h2').textContent=(manage?'Quản lý':actions[action])+(r.id?' · '+code(r.id):'');
+ $('#error').textContent='';$('#save').hidden=manage;$('#save').style.display=manage?'none':'flex';$('#save').textContent=action==='edit'?'Lưu thay đổi':actions[action]||'';
+ $('#cancel').textContent=manage?'Đóng':'Hủy';
+ const days='<label>Số ngày<input name="days" type="number" min="1" max="36500" value="30" required></label>';
+ let html='<p>'+esc(r.name||'Chưa gán khách hàng')+' · '+r.used+'/'+r.seats+' máy · Hết hạn '+date(r.expiry)+'</p>';
+ if(manage)html+=['edit','renew',r.revoked?'unlock':'lock','reset'].map(a=>'<button type="button" data-act="'+a+'">'+actions[a]+'</button>').join('');
+ if(create||action==='edit')html='<label>Tên khách hàng<input name="name" required maxlength="120" value="'+esc(r.name)+'"></label><div class="pair"><label>Số điện thoại<input name="phone" maxlength="40" value="'+esc(r.phone)+'"></label><label>Email<input name="email" type="email" maxlength="160" value="'+esc(r.email)+'"></label></div><label>Ghi chú<textarea name="note" maxlength="800">'+esc(r.note)+'</textarea></label>'+(create?'<div class="pair">'+days+'<label>Số máy<input name="seats" type="number" value="1" min="1" max="999" required></label></div>':'');
+ if(action==='renew')html+=days+'<p>Cộng từ ngày hết hạn hoặc từ hôm nay nếu đã hết hạn. Gia hạn giữ nguyên trạng thái khóa.</p>';
+ if(action==='reset')html+='<p>Gỡ tất cả máy. Nếu giữ nguyên key, máy cũ có thể tự kích hoạt lại. Giấy phép ngoại tuyến còn hiệu lực tối đa 7 ngày.</p><label><input type="checkbox" name="rotate" checked> Cấp key mới và vô hiệu hóa key cũ</label>';
+ if(action==='lock')html+='<p>Ngừng cấp quyền cho tất cả máy khi xác thực lại. Máy ngoại tuyến có thể tiếp tục dùng tối đa 7 ngày.</p>';
+ if(action==='unlock')html+='<p>Cho phép kích hoạt lại nếu key còn hạn.</p>';
+ $('#fields').innerHTML=html;
+ $('#fields').onclick=e=>{if(e.target.dataset.act)show(e.target.dataset.act,r)};
+ if(!dialog.open)dialog.showModal();
+ $('form').onsubmit=async e=>{
+ e.preventDefault();if(manage||$('#save').disabled)return;
+ const d=Object.fromEntries(new FormData(e.target));
+ for(const k of ['days','seats'])if(k in d)d[k]=Number(d[k]);
+ $('#save').disabled=$('#cancel').disabled=$('#close').disabled=true;dialog.oncancel=e=>e.preventDefault();
+ try{
+ const result=await api({...d,action,id:r.id,rotate:!!d.rotate});
+ if(result.key){
+ $('h2').textContent='Key mới · '+code(result.id);
+ $('#fields').innerHTML='<p>Chỉ hiển thị một lần. Hãy sao chép và lưu key trước khi đóng.</p><input id="secret" readonly aria-label="Key mới"><button type="button" id="copy">Sao chép key</button>';
+ $('#secret').value=result.key;
+ $('#copy').onclick=async()=>{try{await navigator.clipboard.writeText(result.key);$('#copy').textContent='Đã sao chép'}catch{$('#secret').select()}};
+ $('#save').style.display='none';$('#cancel').textContent='Đóng';$('form').onsubmit=e=>e.preventDefault();
+ }else{dialog.close();notice(actions[action]+' thành công')}
+ await refresh();
+ }catch(e){$('#error').textContent=e.message}
+ finally{$('#save').disabled=$('#cancel').disabled=$('#close').disabled=false;dialog.oncancel=null}
+ };
+}
+dialog.onclose=()=>{$('#fields').replaceChildren()};
+$('tbody').onclick=e=>{const id=Number(e.target.dataset.id);if(id)show(view==='people'?'edit':'manage',rows.find(r=>r.id===id))};
+$('#new').onclick=()=>show('create');
+refresh();

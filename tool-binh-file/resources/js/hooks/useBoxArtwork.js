@@ -46,7 +46,7 @@ export function useBoxArtwork(base,layers,panels,bounds) {
     let active=true;
     const timer=setTimeout(async()=>{
       try {
-        const canvas=await composeArtwork(base,layers,panels,bounds,4096);
+        const canvas=await composeArtwork(base,layers,panels,bounds,2048);
         if (active) setResult({base,layers,panels,url:canvas.toDataURL('image/png')});
       } catch {
         if (active) setResult({base,layers,panels,error:'Không đọc được ảnh riêng. Hãy đổi ảnh hoặc gỡ ảnh.'});

@@ -1,0 +1,18 @@
+{
+  "productName": "PrintKit",
+  "version": "0.1.0",
+  "identifier": "vn.printkit.desktop",
+  "build": { "frontendDist": "web", "beforeBuildCommand": "node src-tauri/build-web.mjs" },
+  "app": {
+    "windows": [{
+      "create": false, "title": "PrintKit Desktop",
+      "width": 1300, "height": 800, "minWidth": 960, "minHeight": 640,
+      "maximized": true, "dragDropEnabled": false
+    }]
+  },
+  "bundle": {
+    "active": true, "targets": ["nsis"], "icon": ["app.ico"],
+    "windows": { "nsis": { "installMode": "currentUser" } }
+  }
+}
+

@@ -1,0 +1,11 @@
+<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PrintKit Admin</title><link rel="stylesheet" href="/admin.css"><script defer src="/admin.js"></script></head>
+<body><header><div class="wrap bar"><strong><i data-icon="layers"></i> PrintKit <small>ADMIN</small></strong><button id="logout" hidden>Đăng xuất</button><nav hidden><button data-view="keys" class="on">Bản quyền</button><button data-view="people">Khách hàng</button><button data-view="log">Nhật ký</button></nav><span class="local">Thử nghiệm cá nhân</span></div></header><form id="login"><h1>PrintKit Admin</h1><label>Mã quản trị<input type="password" required autocomplete="current-password"></label><button class="primary">Đăng nhập</button><output></output></form>
+<main hidden class="wrap"><div class="bar intro"><div><h1>Quản lý bản quyền</h1><span id="subtitle"></span></div><button id="new" class="primary"><i data-icon="plus"></i>Tạo key</button></div>
+<section id="stats"></section>
+<article><div class="bar tools"><label class="search"><i data-icon="search"></i><input id="q" type="search" placeholder="Tìm khách hàng, SĐT, email hoặc mã key…" aria-label="Tìm kiếm"></label>
+<select id="filter" aria-label="Trạng thái"><option value="">Tất cả trạng thái</option><option>Đang dùng</option><option>Chưa dùng</option><option>Sắp hết hạn</option><option>Hết hạn</option><option>Đã khóa</option></select>
+<button id="reload" aria-label="Làm mới" title="Làm mới"><i data-icon="refresh"></i></button></div>
+<div class="scroll"><table><thead></thead><tbody></tbody></table></div>
+<footer class="bar"><span id="total"></span><button id="back" aria-label="Trang trước">‹</button><span id="page"></span><button id="next" aria-label="Trang sau">›</button></footer></article>
+<p id="hint">Thay đổi có hiệu lực khi phần mềm xác thực lại. Máy đang ngoại tuyến có thể dùng giấy phép cũ tối đa 7 ngày.</p>
+</main><dialog><form><div class="bar"><h2></h2><button id="close" type="button" aria-label="Đóng">×</button></div><div id="fields"></div><p id="error" role="alert"></p><div class="bar end"><button type="button" id="cancel">Hủy</button><button class="primary" id="save">Lưu</button></div></form></dialog><div id="toast" role="status" hidden></div></body></html>

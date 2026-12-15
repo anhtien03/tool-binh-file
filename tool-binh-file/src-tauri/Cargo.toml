@@ -1,0 +1,22 @@
+[package]
+name = "printkit-desktop"
+version = "0.1.0"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+ed25519-dalek = "2"
+getrandom = "0.3"
+hex = "0.4"
+serde_json = "1"
+tauri = { version = "2", features = ["custom-protocol"] }
+ureq = "3"
+windows-sys = { version = "0.61.2", features = ["Win32_Security_Cryptography", "Win32_Foundation"] }
+
+[profile.dev]
+debug = 0
+incremental = false
+[profile.release]
+strip = true

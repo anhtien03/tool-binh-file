@@ -29,3 +29,8 @@ Thumbs.db
 /desktop/web_dist
 /desktop/*.spec
 /release
+
+/storage/printkit-dev/
+/src-tauri/target/
+/src-tauri/web/
+/licensing/cloud/node_modules/
