@@ -35,7 +35,8 @@ export async function run(db,action,d,auth,config){
  if(!/^[a-f0-9]{64}$/.test(config.hash)||!timingSafeEqual(Buffer.from(config.hash),Buffer.from(digest(auth||''))))return denied;
  if(action==='list')return {data:{
   rows:await rows('SELECT id,modules,plan,credits,suffix,expiry::float8 AS expiry,seats,revoked,name,phone,email,note,(SELECT count(*)::int FROM printkit.devices WHERE license=k.id) used FROM printkit.keys k ORDER BY id DESC'),
-  events:await rows('SELECT license,action,at::float8 AS at FROM printkit.events ORDER BY id DESC LIMIT 100')
+  events:await rows('SELECT e.license,e.action,e.at::float8 AS at,k.name FROM printkit.events e LEFT JOIN printkit.keys k ON k.id=e.license ORDER BY e.id DESC LIMIT 100'),
+  usage:await rows('SELECT u.license,u.ref,u.feature,u.cost,u.state,u.created::float8 AS at,k.name FROM printkit.usage u LEFT JOIN printkit.keys k ON k.id=u.license ORDER BY u.created DESC LIMIT 100')
  }};
  let id=d.id,key;
  if(action==='create'){

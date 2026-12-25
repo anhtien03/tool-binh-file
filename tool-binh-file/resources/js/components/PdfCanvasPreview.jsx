@@ -1607,7 +1607,7 @@ export default function PdfCanvasPreview({
                 ? '✓ CHỒNG LỚP KHỚP'
                 : overlayAnalysis.status === 'WARNING'
                   ? '⚠ CẢNH BÁO CHỒNG LỚP'
-                  : '⛔ LỆCH ARTWORK ↔ CUT'}
+                  : '⛔ LỆCH HÌNH IN ↔ ĐƯỜNG BẾ'}
             </span>
             <span className="font-mono text-slate-300">
               Lệch tâm: <strong className="text-white">{overlayAnalysis.maxCenterDeltaMm.toFixed(3)} mm</strong>
@@ -1624,7 +1624,7 @@ export default function PdfCanvasPreview({
               <>
                 <span className="text-slate-600">|</span>
                 <span className="font-mono text-cyan-300">
-                  Min Bleed: <strong>{overlayAnalysis.minBleedMarginMm.toFixed(2)} mm</strong>
+                  Tràn lề nhỏ nhất: <strong>{overlayAnalysis.minBleedMarginMm.toFixed(2)} mm</strong>
                 </span>
               </>
             )}
@@ -1908,7 +1908,7 @@ export default function PdfCanvasPreview({
             {sheetDim.width.toFixed(1)} × {sheetDim.height.toFixed(1)} mm
           </span>
           <span className="text-[#CBD5E1] shrink-0">|</span>
-          <span className="whitespace-nowrap shrink-0">Zoom {Math.round(zoom * 100)}%</span>
+          <span className="whitespace-nowrap shrink-0">Thu phóng {Math.round(zoom * 100)}%</span>
           {cursorMm && (
             <>
               <span className="text-[#CBD5E1] shrink-0">|</span>

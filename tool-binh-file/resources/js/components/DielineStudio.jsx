@@ -515,7 +515,7 @@ export default function DielineStudio({
             {canvasMode !== '3d' && (
               <div className="flex items-center gap-1 bg-white border border-[#E2E8F0] rounded-md px-1.5 py-0.5 text-xs font-mono text-[#64748B]">
                 <button onClick={() => setZoom2D(1.0)} className="px-1.5 hover:text-[#087F5B] font-sans font-semibold cursor-pointer">
-                  Fit
+                  Vừa khung
                 </button>
                 <button onClick={() => setZoom2D(2.0)} className="px-1.5 hover:text-[#087F5B] text-[11px] cursor-pointer">
                   200%
@@ -533,11 +533,11 @@ export default function DielineStudio({
               <button
                 type="button"
                 onClick={onToggleFocusMode}
-                title="Thoát Focus Mode và khôi phục bảng điều khiển (Esc)"
+                title="Thoát chế độ toàn màn hình và khôi phục bảng điều khiển (Esc)"
                 className="h-7 px-2.5 rounded-md bg-[#0F172A] hover:bg-[#1E293B] text-white text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
               >
                 <PkIcon name="close" className="w-3 h-3" />
-                <span>Thoát Focus (Esc)</span>
+                <span>Thoát toàn màn hình (Esc)</span>
               </button>
             )}
             {!isFocusMode && settingsCollapsed && typeof onToggleSettings === 'function' && (
@@ -767,13 +767,13 @@ export default function DielineStudio({
               {/* Floating Bottom-Left Legend Pill */}
               <div className="absolute bottom-3 left-3 bg-slate-900/90 backdrop-blur border border-slate-700 rounded-full px-3.5 py-1.5 flex items-center gap-3 text-[11px] font-semibold text-slate-200 shadow-sm">
                 <span className="flex items-center gap-1.5">
-                  <span className="w-3.5 h-0.5 bg-sky-400 inline-block" /> Bleed
+                  <span className="w-3.5 h-0.5 bg-sky-400 inline-block" /> Tràn lề (Bleed)
                 </span>
                 <span className="flex items-center gap-1.5">
-                  <span className="w-3.5 h-0.5 bg-white inline-block" /> Cut / Trim
+                  <span className="w-3.5 h-0.5 bg-white inline-block" /> Đường cắt (Cut)
                 </span>
                 <span className="flex items-center gap-1.5">
-                  <span className="w-3.5 h-0.5 border-t border-dashed border-red-400 inline-block" /> Crease
+                  <span className="w-3.5 h-0.5 border-t border-dashed border-red-400 inline-block" /> Đường cấn (Crease)
                 </span>
               </div>
             </div>

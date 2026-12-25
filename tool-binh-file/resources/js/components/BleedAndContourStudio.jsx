@@ -1,5 +1,5 @@
 import { saveAnchor } from '../engine/desktopExport.js';
-import { contourFeature } from '../engine/exportPolicy.mjs';
+import { contourFeature, highest } from '../engine/exportPolicy.mjs';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import { PkIcon } from './PrintKitUI';
@@ -3530,7 +3530,7 @@ export default function BleedAndContourStudio({
       a.href = url;
       a.download = outName;
       document.body.appendChild(a);
-      await saveAnchor(a,inputMode!=='single'&&contoursMm.length>1?'split':bleedFeature);
+      await saveAnchor(a, highest(inputMode !== 'single' && contoursMm.length > 1 && 'split', bleedFeature));
       a.remove();
       URL.revokeObjectURL(url);
     } catch (err) {
@@ -3629,7 +3629,7 @@ export default function BleedAndContourStudio({
           <div className="flex items-center gap-1.5">
             <div className="flex items-center gap-1 bg-white border border-[#E2E8F0] rounded-md px-1.5 py-0.5 text-xs font-mono text-[#64748B]">
               <button onClick={() => setZoom(1.0)} className="px-1.5 hover:text-[#087F5B] font-sans font-semibold cursor-pointer">
-                Fit
+                Vừa khung
               </button>
               <button onClick={() => setZoom(2.0)} className="px-1.5 hover:text-[#087F5B] text-[11px] cursor-pointer">
                 200%
@@ -3655,11 +3655,11 @@ export default function BleedAndContourStudio({
               <button
                 type="button"
                 onClick={onToggleFocusMode}
-                title="Thoát Focus Mode và khôi phục bảng điều khiển (Esc)"
+                title="Thoát chế độ toàn màn hình và khôi phục bảng điều khiển (Esc)"
                 className="h-7 px-2.5 rounded-md bg-[#0F172A] hover:bg-[#1E293B] text-white text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
               >
                 <PkIcon name="close" className="w-3 h-3" />
-                <span>Thoát Focus (Esc)</span>
+                <span>Thoát toàn màn hình (Esc)</span>
               </button>
             )}
             {!isFocusMode && settingsCollapsed && typeof onToggleSettings === 'function' && (
@@ -3773,10 +3773,10 @@ export default function BleedAndContourStudio({
             ) : (
               <>
                 <span className="flex items-center gap-1.5">
-                  <span className="w-3.5 border-t border-blue-700 inline-block" /> TrimBox
+                  <span className="w-3.5 border-t border-blue-700 inline-block" /> Khung thành phẩm (Trim)
                 </span>
                 <span className="flex items-center gap-1.5">
-                  <span className="w-3.5 border-t border-dashed border-[#DC4545] inline-block" /> BleedBox
+                  <span className="w-3.5 border-t border-dashed border-[#DC4545] inline-block" /> Khung tràn lề (Bleed)
                 </span>
               </>
             )}
@@ -3787,8 +3787,8 @@ export default function BleedAndContourStudio({
                 {[
                   { key: 'artwork', label: 'Ảnh gốc' },
                   { key: 'alphaMask', label: 'Bóng đen (AI)' },
-                  { key: 'bleed', label: 'Bleed' },
-                  { key: 'cutLine', label: 'Cut Line' },
+                  { key: 'bleed', label: 'Tràn lề (Bleed)' },
+                  { key: 'cutLine', label: 'Đường bế (Cut)' },
                   { key: 'regMarks', label: 'Boong' },
                   { key: 'dieCutSim', label: '✂️ Sau cắt' },
                 ].map((lyr) => {
@@ -6022,7 +6022,7 @@ export default function BleedAndContourStudio({
                       }
                     );
                     const blob = await new Promise((resolve) => paddedHandoff.canvas.toBlob(resolve, 'image/png'));
-                    if (!blob) throw new Error('Không thể xuất PNG artwork sạch để chuyển sang Bình Tem V1.');
+                    if (!blob) throw new Error('Không thể xuất PNG artwork sạch để chuyển sang Bình Tem.');
                     const cleanArtworkBytes = new Uint8Array(await blob.arrayBuffer());
                     const samplePdf = sourceType === 'image' && typeof onSendV1StickersToImpose === 'function'
                       ? {
@@ -6077,11 +6077,11 @@ export default function BleedAndContourStudio({
                         multiShapeTrueNest: useFreeformNest,
                       });
                     } else {
-                      throw new Error('Không tìm thấy luồng Bình Tem Bế V1 (Single Pipeline).');
+                      throw new Error('Không tìm thấy luồng Bình Tem Bế.');
                     }
                   } catch (err) {
                     console.error(err);
-                    setError(err?.message || 'Không thể chuyển dữ liệu sang Bình Tem Bế V1.');
+                    setError(err?.message || 'Không thể chuyển dữ liệu sang Bình Tem Bế.');
                   } finally {
                     setLoading(false);
                   }

@@ -23,7 +23,7 @@ export function price(feature){
  if(!fees.every(Number.isFinite))throw Error('Thiếu quyền xuất');
  return Math.max(...fees);
 }
-const moduleOf={split:'bleed',individual:'bleed',contour:'contour',sets:'sticker',duplex:'duplex',knife:'vector',vector:'vector',route:'vector',vdp:'vdp',dieline:'dieline',model:'model',png2k:'model',png4k:'model'};
+const moduleOf={mixed:'grid',split:'bleed',individual:'bleed',contour:'contour',nest:'sticker',sets:'sticker',quantity:'sticker',duplex:'duplex',knife:'vector',vector:'vector',route:'vector',vdp:'vdp',stack:'vdp',dieline:'dieline',model:'model',png2k:'model',png4k:'model'};
 export function checkPlan(a,feature){
  const cost=price(feature);
  if(cost&&(a.plan==='free'||(a.plan==='standard'&&feature!=='contour')))throw Error(feature.includes('mixed')?'Hãy tách tờ theo kích thước hoặc dùng Pro / Credit.':'Cần gói Pro hoặc Credit để xuất chức năng này.');

@@ -126,6 +126,9 @@ fn write_and_fail() {
     let file = dir.join("test.pdf");
     write_output(&file, "a", b"test").unwrap();
     assert_eq!(fs::read(&file).unwrap(), b"test");
+    // Overwriting an existing file must succeed atomically
+    write_output(&file, "a2", b"updated-bytes").unwrap();
+    assert_eq!(fs::read(&file).unwrap(), b"updated-bytes");
     assert!(write_output(&file.join("no.pdf"), "b", b"fail").is_err());
     fs::remove_file(file).unwrap();
     fs::remove_dir(dir).unwrap();
@@ -138,7 +141,7 @@ fn save_to(dir: &Path, path: &Path, bytes: &[u8], feature: &str) -> Res<Value> {
     let plan = a["plan"].as_str().unwrap_or("");
     let online = !matches!(plan, "pro" | "business" | "legacy")
         && !(plan == "standard" && matches!(feature, "basic" | "contour"))
-        && !(plan == "free" && feature == "basic");
+        && !(matches!(plan, "free" | "credit" | "modules") && feature == "basic");
     if online {
         call(&dir, "reserve", &id, feature)?;
     }

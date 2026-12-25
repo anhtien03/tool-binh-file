@@ -98,7 +98,7 @@ export default function StickerToolpathPreview({
     >
       <header className="flex items-center justify-between gap-4 border-b border-slate-200 px-4 py-3">
         <div>
-          <h2 id="sticker-toolpath-title" className="text-sm font-bold">Mô phỏng đường bế tối ưu (v2)</h2>
+          <h2 id="sticker-toolpath-title" className="text-sm font-bold">Mô phỏng đường bế tối ưu</h2>
           <p className="mt-0.5 text-xs text-slate-600">Đồng bộ thứ tự cắt + điểm vào dao giữa mô phỏng và File Bế (.AI / SVG / DXF)</p>
         </div>
         <button type="button" onClick={onClose} className="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-semibold hover:bg-slate-50 cursor-pointer">Đóng</button>

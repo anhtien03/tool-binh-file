@@ -36,9 +36,9 @@ function render(){
  const pages=Math.max(1,Math.ceil(items.length/8));page=Math.min(pages,page);
  $('#page').textContent=page+' / '+pages;$('#back').disabled=page===1;$('#next').disabled=page===pages;
  $('#total').textContent=items.length+(log?' thao tác':' key');
- $('thead').innerHTML='<tr>'+(log?['Ngày','Giờ','Mã key','Thao tác']:people?['Khách hàng','Email','Mã key','Ghi chú','']:['Khách hàng','Mã key','Thiết bị','Hết hạn','Trạng thái','']).map(s=>'<th>'+s+'</th>').join('')+'</tr>';
+ $('thead').innerHTML='<tr>'+(log?['Ngày','Giờ','Mã key','Khách hàng','Thao tác / Giao dịch']:people?['Khách hàng','Email','Mã key','Ghi chú','']:['Khách hàng','Mã key','Thiết bị','Hết hạn','Trạng thái','']).map(s=>'<th>'+s+'</th>').join('')+'</tr>';
  $('tbody').innerHTML=items.slice((page-1)*8,page*8).map(r=>{
- if(log)return '<tr><td>'+date(r.at)+'</td><td>'+new Date(r.at*1000).toLocaleTimeString('vi-VN')+'</td><td>'+code(r.license)+'</td><td>'+esc(actions[r.action])+'</td></tr>';
+ if(log)return '<tr><td>'+date(r.at)+'</td><td>'+new Date(r.at*1000).toLocaleTimeString('vi-VN')+'</td><td>'+code(r.license)+'</td><td>'+esc(r.name||'—')+'</td><td>'+esc(actions[r.action])+'</td></tr>';
  const name=r.name||'Chưa gán khách hàng',initials=name.split(/\s+/).slice(-2).map(w=>w[0]).join('').toUpperCase();
  const key=code(r.id)+(r.suffix?'<div class="muted">•••• '+esc(r.suffix)+'</div>':'');
  const color={'Đã khóa':'red','Đang dùng':'green','Chưa dùng':'gray','Hết hạn':'gold'}[state(r)];

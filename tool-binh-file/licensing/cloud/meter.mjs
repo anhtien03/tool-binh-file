@@ -1,6 +1,6 @@
 export const plans=['trial','credit','standard','pro','business','free','modules'];
 export const modules=['grid','bleed','contour','sticker','duplex','vector','check','vdp','dieline','model'];
-const access={split:'bleed',individual:'bleed',contour:'contour',sets:'sticker',duplex:'duplex',knife:'vector',vector:'vector',route:'vector',vdp:'vdp',dieline:'dieline',model:'model',png2k:'model',png4k:'model'};
+const access={mixed:'grid',split:'bleed',individual:'bleed',contour:'contour',nest:'sticker',sets:'sticker',quantity:'sticker',duplex:'duplex',knife:'vector',vector:'vector',route:'vector',vdp:'vdp',stack:'vdp',dieline:'dieline',model:'model',png2k:'model',png4k:'model'};
 export const packs=[20,55,120,250,650];
 const rates=new Map(Object.entries({
  basic:0, contour:2, split:2, mixed:2, individual:2, png2k:2,
@@ -14,7 +14,7 @@ export async function meter(rows,r,d,now){
  const trial=r.plan==='trial';
  const snapshot=async(error='')=>{
   const [s]=await rows("SELECT count(*) FILTER(WHERE day=$2)::int AS used,coalesce(sum(cost) FILTER(WHERE state='held'),0)::int AS held FROM printkit.usage WHERE license=$1 AND (state='done' OR (state='held' AND created>$3))",id,day,now-1800);
-  return {modules:r.modules,plan:r.plan,credits:r.credits,available:r.credits-s.held,left:trial?Math.max(0,5-s.used):null,error,operation,ref};
+  return {modules:r.modules,plan:r.plan,credits:r.credits,available:r.credits-s.held,left:trial?Math.max(0,5-s.used):null,expiry:Number(r.expiry)||0,error,operation,ref};
  };
  if(operation==='status')return snapshot();
  if(!['reserve','commit','cancel'].includes(operation)||!/^[a-f0-9]{32}$/.test(ref)||typeof feature!=='string'||feature.length>256||!feature.split('+').every(f=>rates.has(f)))throw Error('invalid');
@@ -42,9 +42,10 @@ export async function meter(rows,r,d,now){
   }
   await rows('UPDATE printkit.usage SET state=$3 WHERE license=$1 AND ref=$2',id,ref,state);
   if(state==='done'){
+   const before=r.credits;
    if(job.cost)await rows('UPDATE printkit.keys SET credits=credits-$2 WHERE id=$1',id,job.cost);
    r.credits-=job.cost;
-   await rows('INSERT INTO printkit.events(license,action,at) VALUES($1,$2,$3)',id,'Xuất '+feature+' · '+job.cost+' Credit',now);
+   await rows('INSERT INTO printkit.events(license,action,at) VALUES($1,$2,$3)',id,'Xuất '+feature+' · '+job.cost+' Credit ('+before+'→'+r.credits+') · #'+ref.slice(0,8),now);
   }
  }
  return snapshot();

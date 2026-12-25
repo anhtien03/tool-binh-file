@@ -1,4 +1,4 @@
-import { saveAnchor } from '../engine/desktopExport.js';
+import { desktop, saveAnchor, saveBatch } from '../engine/desktopExport.js';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { createResourceStore } from '../engine/resourceStore.js';
 import { PRODUCTION_PROFILES } from '../engine/batchImpositionAdapter.js';
@@ -223,7 +223,7 @@ export default function ProductionImposeV1Modal({
       setCheckpoint(null);
       setErrorBox({
         code: err?.code || 'BUILD_FAILED',
-        message: err?.message || 'Không thể tạo kế hoạch bình tem H.2.',
+        message: err?.message || 'Không thể tạo kế hoạch bình tem.',
         details: err?.details || null,
       });
     } finally {
@@ -287,6 +287,30 @@ export default function ProductionImposeV1Modal({
     if (!exportResult || !storeRef.current) return;
     const canRelease = exportResult.releaseAllowed || (exportResult.warningApprovalRequired && warningAccepted);
     if (!canRelease) return;
+    const base = (sourceFileName || 'tem').replace(/\.[^.]+$/, '');
+    const printName = `PrintKit_IN_${base}_${sheetWidthMm}x${sheetHeightMm}_${copiesPerSheet}tem.pdf`;
+    const cutName = `PrintKit_BE_${base}_${sheetWidthMm}x${sheetHeightMm}_${copiesPerSheet}tem.pdf`;
+    if (desktop && kind === 'both') {
+      const pRid = exportResult.output?.print?.resourceId;
+      const cRid = exportResult.output?.cut?.resourceId;
+      const getBytes = async (rid) => {
+        if (!rid) return null;
+        if (typeof storeRef.current.getBlob === 'function') {
+          return new Uint8Array(await storeRef.current.getBlob(rid).arrayBuffer());
+        }
+        if (typeof storeRef.current.getObjectUrl === 'function') {
+          const r = await fetch(storeRef.current.getObjectUrl(rid));
+          return new Uint8Array(await r.arrayBuffer());
+        }
+        return null;
+      };
+      const [pBytes, cBytes] = await Promise.all([getBytes(pRid), getBytes(cRid)]);
+      const batch = [];
+      if (pBytes) batch.push({ fileName: printName, bytes: pBytes });
+      if (cBytes) batch.push({ fileName: cutName, bytes: cBytes });
+      if (batch.length) await saveBatch(batch, 'contour');
+      return;
+    }
     const rid = kind === 'print' ? exportResult.output?.print?.resourceId : exportResult.output?.cut?.resourceId;
     if (!rid) return;
     let url = null;
@@ -298,15 +322,11 @@ export default function ProductionImposeV1Modal({
       manualRevoke = true;
     }
     if (!url) return;
-    const base = (sourceFileName || 'tem').replace(/\.[^.]+$/, '');
     const a = document.createElement('a');
     a.href = url;
-    a.download =
-      kind === 'print'
-        ? `PrintKitV1_IN_${base}_${sheetWidthMm}x${sheetHeightMm}_${copiesPerSheet}tem.pdf`
-        : `PrintKitV1_BE_${base}_${sheetWidthMm}x${sheetHeightMm}_${copiesPerSheet}tem.pdf`;
+    a.download = kind === 'print' ? printName : cutName;
     document.body.appendChild(a);
-    await saveAnchor(a,'contour');
+    await saveAnchor(a, 'contour');
     a.remove();
     if (manualRevoke) setTimeout(() => URL.revokeObjectURL(url), 5000);
   };
@@ -325,7 +345,7 @@ export default function ProductionImposeV1Modal({
         <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
           <div>
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-sm font-extrabold text-slate-900">✂️ Bình bài Bế Tem — PrintKit V1 (Checkpoint K)</span>
+              <span className="text-sm font-extrabold text-slate-900">Bình bài Bế Tem</span>
               <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
                 Giữ nguyên {cutSegCount} đoạn Bézier gốc
               </span>
@@ -491,7 +511,7 @@ export default function ProductionImposeV1Modal({
           {/* BLEED overlap policy */}
           <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex flex-col gap-2">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-bold text-slate-700">Chính sách an toàn BLEED (H.2.2)</span>
+              <span className="font-bold text-slate-700">Chính sách an toàn tràn lề (Bleed)</span>
               <select
                 value={bleedPolicy}
                 onChange={(e) => setBleedPolicy(e.target.value)}
@@ -548,15 +568,7 @@ export default function ProductionImposeV1Modal({
           {checkpoint && (
             <div className="p-3 rounded-xl bg-sky-50 border border-sky-200 text-sky-950 flex flex-col gap-1">
               <div className="font-bold flex items-center justify-between">
-                <span>✓ Kế hoạch H.2 hợp lệ ({copiesPerSheet} tem/tờ × {runCount} tờ = {totalStickers} tem)</span>
-                <span className="font-mono text-[10px] text-sky-700">
-                  {checkpoint.batchPlan.productionOrderManifest.bleedPolicy.geometryStatus}
-                </span>
-              </div>
-              <div className="text-[11px] text-sky-800">
-                Color status: <span className="font-mono">{checkpoint.batchPlan.productionOrderManifest.bleedPolicy.colorStatus}</span>
-                {' · '}
-                Freshness hash: <span className="font-mono">{checkpoint.batchPlan.productionOrderManifest.batchFreshnessHash.slice(0, 12)}…</span>
+                <span>✓ Kế hoạch bình bài hợp lệ ({copiesPerSheet} tem/tờ × {runCount} tờ = {totalStickers} tem)</span>
               </div>
             </div>
           )}
@@ -573,22 +585,15 @@ export default function ProductionImposeV1Modal({
               <div className="font-extrabold flex items-center justify-between">
                 <span>
                   {exportResult.releaseAllowed
-                    ? '✅ FINAL VALIDATOR: PASS — Sẵn sàng phát hành'
-                    : '⚠️ FINAL VALIDATOR: WARNING — Cần xác nhận trước khi tải'}
-                </span>
-                <span className="font-mono text-[10px]">
-                  3.1.3 + Pair Delta ≤ 0.01 mm
+                    ? '✓ Kiểm tra đạt — Sẵn sàng xuất file'
+                    : '⚠ Có cảnh báo — Cần xác nhận trước khi tải'}
                 </span>
               </div>
 
               {exportResult.postExportVerification?.metrics && (
                 <div className="p-2 rounded-lg bg-white/80 border border-emerald-200 font-mono text-[10px] text-slate-700 grid grid-cols-2 gap-x-3 gap-y-0.5">
-                  <div>• CUT.pdf đọc lại: <strong>{exportResult.postExportVerification.metrics.exportedContours}/{exportResult.postExportVerification.metrics.expectedContours}</strong> khép kín</div>
-                  <div>• Sai khác số đoạn Bézier: <strong>{exportResult.postExportVerification.metrics.segmentMismatches}</strong></div>
-                  <div>• Hausdorff max: <strong>{exportResult.postExportVerification.metrics.maxHausdorffMm.toFixed(4)} mm</strong></div>
-                  <div>• Mean delta: <strong>{exportResult.postExportVerification.metrics.meanDeviationMm.toFixed(4)} mm</strong></div>
-                  <div>• Valley delta: <strong>{exportResult.postExportVerification.metrics.maxValleyDepthDeltaMm.toFixed(4)} mm</strong> · Kinks mới: <strong>{exportResult.postExportVerification.metrics.newKinksCount}</strong></div>
-                  <div>• Min CUT-CUT gap: <strong>{exportResult.postExportVerification.metrics.minCutGapMm != null ? `${exportResult.postExportVerification.metrics.minCutGapMm.toFixed(3)} mm` : '—'}</strong></div>
+                  <div>• Đường bế khép kín: <strong>{exportResult.postExportVerification.metrics.exportedContours}/{exportResult.postExportVerification.metrics.expectedContours}</strong></div>
+                  <div>• Khe bế nhỏ nhất: <strong>{exportResult.postExportVerification.metrics.minCutGapMm != null ? `${exportResult.postExportVerification.metrics.minCutGapMm.toFixed(2)} mm` : '—'}</strong></div>
                 </div>
               )}
 
@@ -611,6 +616,16 @@ export default function ProductionImposeV1Modal({
                 </label>
               )}
 
+              {desktop && (
+                <button
+                  type="button"
+                  disabled={!canDownload}
+                  onClick={() => downloadResource('both')}
+                  className="w-full py-2 px-3 rounded-xl bg-[#087F5B] hover:bg-[#064E3B] disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold text-xs cursor-pointer"
+                >
+                  📦 Tải cặp FILE IN + FILE BẾ (1 lần tính phí)
+                </button>
+              )}
               <div className="grid grid-cols-2 gap-2 pt-1">
                 <button
                   type="button"
@@ -645,7 +660,7 @@ export default function ProductionImposeV1Modal({
               onClick={handleBuildPlan}
               className="px-4 py-2 rounded-xl bg-[#146C53] hover:bg-[#0f5440] disabled:opacity-40 text-white font-bold text-xs cursor-pointer"
             >
-              {busy && !checkpoint ? 'Đang tạo kế hoạch…' : '1. Tạo kế hoạch H.2'}
+              {busy && !checkpoint ? 'Đang tạo kế hoạch…' : '1. Tạo kế hoạch bình bài'}
             </button>
             <button
               type="button"

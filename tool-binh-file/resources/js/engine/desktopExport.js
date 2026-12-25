@@ -1,18 +1,21 @@
 const native=typeof window!=='undefined'&&window.__TAURI_INTERNALS__;
 export const desktop=Boolean(native);
 import {checkPlan, catalog, price} from './exportPolicy.mjs';
-let busy=false;
+let busy=false,cachedAccount=null,cachedAt=0;
+const fmtDate=t=>t?new Date(t*1000).toLocaleDateString('vi-VN',{day:'2-digit',month:'2-digit',year:'numeric'}):'';
 const show=a=>{
+ if(a&&typeof a==='object'){cachedAccount=a;cachedAt=Date.now();}
  let badge=document.getElementById('printkit-license-status');
  if(!badge){
   badge=document.createElement('button');
   badge.id='printkit-license-status';
-  badge.style='position:fixed;bottom:6px;left:12px;z-index:9999;background:#064e40;color:white;padding:5px 12px;border-radius:16px;font:12px system-ui';
-  badge.title='Xem quyền sử dụng và phí xuất';
+  badge.style='position:fixed;bottom:6px;left:12px;z-index:9999;background:#064e40;color:white;padding:5px 12px;border-radius:16px;font:12px system-ui;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,0.2)';
+  badge.title='Xem quyền sử dụng, hạn bản quyền và phí xuất';
   badge.onclick=async()=>{const account=await refresh();if(account)showRights(account)};
   document.body.append(badge);
  }
- badge.textContent=typeof a==='string'?a:({trial:'Dùng thử · còn '+a.left+'/5 lượt hôm nay',modules:'Mua lẻ · '+a.modules?.length+' mục',credit:a.available+' Credit khả dụng',legacy:'Bản quyền cũ',free:'Free',pro:'Pro',standard:'Standard',business:'Business'})[a.plan];
+ const exp=typeof a==='object'&&a?.expiry?' · HSD '+fmtDate(a.expiry):'';
+ badge.textContent=typeof a==='string'?a:({trial:'Dùng thử · còn '+a.left+'/5 lượt',modules:'Mua lẻ · '+a.modules?.length+' mục',credit:a.available+' Credit khả dụng',legacy:'Bản quyền cũ',free:'Free',pro:'Pro',standard:'Standard',business:'Business'})[a.plan]+exp;
 };
 async function refresh(){
  try{const a=await native.invoke('account');show(a);return a}catch(e){show(String(e))}
@@ -41,7 +44,7 @@ export async function saveFile(name,bytes,feature){
  busy=true;
  try{
   if(!(bytes?.byteLength||bytes?.size))throw Error('File xuất trống.');
-  const a=await native.invoke('account');
+  const a=(cachedAccount&&Date.now()-cachedAt<15000)?cachedAccount:await native.invoke('account');
   show(a);
   const cost=checkPlan(a,feature);
   if(a.plan==='credit'&&cost){

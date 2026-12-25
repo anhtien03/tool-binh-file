@@ -1582,11 +1582,11 @@ export default function PrepressToolsStudio({
           <div className="flex items-center gap-2 text-xs">
             <span className="px-2 py-0.5 rounded bg-[#DDF5EC] text-[#064E3B] font-bold">
               {activeTool === 'numbering'
-                ? 'CHẠY SỐ NHẢY (NUMBERING)'
+                ? 'CHẠY SỐ NHẢY TỰ ĐỘNG'
                 : activeTool === 'vdp'
-                ? 'TRỘN DỮ LIỆU VDP (EXCEL / QR)'
+                ? 'TRỘN DỮ LIỆU BIẾN ĐỔI (EXCEL / QR)'
                 : activeTool === 'preflight'
-                ? 'PREFLIGHT KIỂM TRA LỖI FILE IN'
+                ? 'KIỂM TRA LỖI FILE IN (PREFLIGHT)'
                 : 'BÁO GIÁ & GIÁ THÀNH IN'}
             </span>
             {pageInfo && activePageMeta && (
@@ -1659,11 +1659,11 @@ export default function PrepressToolsStudio({
               <button
                 type="button"
                 onClick={onToggleFocusMode}
-                title="Thoát Focus Mode và khôi phục bảng điều khiển (Esc)"
+                title="Thoát chế độ toàn màn hình và khôi phục bảng điều khiển (Esc)"
                 className="h-7 px-2.5 rounded-md bg-[#0F172A] hover:bg-[#1E293B] text-white text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
               >
                 <PkIcon name="close" className="w-3 h-3" />
-                <span>Thoát Focus (Esc)</span>
+                <span>Thoát toàn màn hình (Esc)</span>
               </button>
             )}
             {!isFocusMode && settingsCollapsed && typeof onToggleSettings === 'function' && (

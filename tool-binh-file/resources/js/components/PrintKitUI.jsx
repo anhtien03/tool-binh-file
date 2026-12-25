@@ -612,10 +612,10 @@ export function PkZoomBar({ zoom, onZoomChange, onFit, min = 0.4, max = 4, extra
 }
 
 const PK_SHORTCUT_ITEMS = [
-  { keys: 'Ctrl+K', desc: 'Mở tìm công cụ nhanh (Studio Switcher)' },
-  { keys: 'Space', desc: 'Giữ Space + kéo chuột để dịch chuyển (Pan) bàn làm việc' },
-  { keys: 'Ctrl+0', desc: 'Đưa khung xem về Vừa khung (Fit to view)' },
-  { keys: 'Escape', desc: 'Thoát chế độ Focus hoặc đóng hộp thoại đang mở' },
+  { keys: 'Ctrl+K', desc: 'Mở bảng chọn công cụ nhanh' },
+  { keys: 'Space', desc: 'Giữ Space + kéo chuột để dịch chuyển bản vẽ' },
+  { keys: 'Ctrl+0', desc: 'Đưa khung xem về Vừa khung' },
+  { keys: 'Escape', desc: 'Thoát toàn màn hình hoặc đóng hộp thoại đang mở' },
   { keys: 'F1 / ?', desc: 'Mở hoặc đóng bảng Phím tắt & Hướng dẫn nhanh' },
 ];
 

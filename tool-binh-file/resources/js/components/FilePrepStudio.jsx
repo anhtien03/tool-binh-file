@@ -1356,11 +1356,11 @@ export default function FilePrepStudio({
               <button
                 type="button"
                 onClick={onToggleFocusMode}
-                title="Thoát Focus Mode và khôi phục bảng điều khiển (Esc)"
+                title="Thoát chế độ toàn màn hình và khôi phục bảng điều khiển (Esc)"
                 className="h-7 px-2.5 rounded-md bg-[#0F172A] hover:bg-[#1E293B] text-white text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
               >
                 <PkIcon name="close" className="w-3 h-3" />
-                <span>Thoát Focus (Esc)</span>
+                <span>Thoát toàn màn hình (Esc)</span>
               </button>
             )}
             {!isFocusMode && settingsCollapsed && typeof onToggleSettings === 'function' && (

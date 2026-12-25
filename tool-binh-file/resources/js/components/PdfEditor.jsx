@@ -1770,7 +1770,7 @@ export default function PdfEditor() {
           setV1PlanLoading(false);
           setV1PlanState({
             supported: false,
-            unsupportedReasons: [err?.message || 'Không thể lập kế hoạch bình tem V1/H.2.'],
+            unsupportedReasons: [err?.message || 'Không thể lập kế hoạch bình tem.'],
             warnings: [],
             checkpoint: null,
             previewPlan: null,
@@ -2633,7 +2633,7 @@ export default function PdfEditor() {
 
   const handleExportV1PresetsJson = () => {
     if (v1Presets.length === 0) return;
-    downloadPresetsJson(v1Presets, 'printkit-v1-presets.json', { source: 'PrintKitV1' });
+    downloadPresetsJson(v1Presets, 'printkit-presets.json', { source: 'PrintKit' });
     setV1PresetImportNote(`Đã xuất ${v1Presets.length} cấu hình mẫu (.json).`);
   };
 
@@ -2659,7 +2659,7 @@ export default function PdfEditor() {
 
   const handleExportRaster = async () => {
     if (isV1StickerActive && (!v1PlanState?.supported || !v1PlanState?.checkpoint)) {
-      setError(v1PlanState?.unsupportedReasons?.[0] || 'Kế hoạch bình tem V1 chưa hợp lệ — không thể xuất ảnh.');
+      setError(v1PlanState?.unsupportedReasons?.[0] || 'Kế hoạch bình tem chưa hợp lệ — không thể xuất ảnh.');
       return;
     }
     if (!isV1StickerActive && (sourceFiles.length === 0 || plan.sheets.length === 0)) {
@@ -2810,7 +2810,7 @@ export default function PdfEditor() {
     const url = window.URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `PrintKitV1_Report_${base}.json`;
+    a.download = `PrintKit_Report_${base}.json`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -2822,7 +2822,7 @@ export default function PdfEditor() {
     if (!isV1StickerActive || !v1PlanState?.supported || !v1PlanState?.checkpoint) {
       setError(
         v1PlanState?.unsupportedReasons?.[0] ||
-          'Cần trích xuất đường bế V1 (tại công cụ Bù xén & Tạo đường cắt) trước khi xuất cặp File In .PDF giữ layer + Khuôn Bế .AI.'
+          'Cần trích xuất đường bế (tại công cụ Bù xén & Tạo đường cắt) trước khi xuất cặp File In .PDF giữ layer + Khuôn Bế .AI.'
       );
       return;
     }
@@ -2980,7 +2980,7 @@ export default function PdfEditor() {
     if (mode === 'sticker' && stickerPreflight?.blocking) return;
     if (isV1StickerActive) {
       if (!v1PlanState?.supported || !v1PlanState?.checkpoint) {
-        setError(v1PlanState?.unsupportedReasons?.[0] || 'Kế hoạch bình tem V1 chưa hợp lệ — không thể xuất file.');
+        setError(v1PlanState?.unsupportedReasons?.[0] || 'Kế hoạch bình tem chưa hợp lệ — không thể xuất file.');
         return;
       }
       setLoading(true);
@@ -3133,7 +3133,7 @@ export default function PdfEditor() {
         setSuccess(true);
       } catch (err) {
         console.error(err);
-        setError(err?.message || 'Xuất sản xuất PrintKit V1 bị chặn.');
+        setError(err?.message || 'Xuất sản xuất bị chặn.');
       } finally {
         setLoading(false);
       }
@@ -4170,7 +4170,7 @@ export default function PdfEditor() {
 
           <button
             onClick={toggleFocusMode}
-            title={isFocusMode ? 'Thoát Focus Mode (Esc)' : 'Bật Focus Mode — Ẩn tạm các bảng điều khiển để xem file lớn'}
+            title={isFocusMode ? 'Thoát toàn màn hình (Esc)' : 'Xem toàn màn hình — Ẩn tạm các bảng điều khiển để xem bản vẽ lớn'}
             className={`h-8 px-2 rounded-md border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors shrink-0 ${
               isFocusMode
                 ? 'bg-[#0F172A] border-[#0F172A] text-white shadow-xs'
@@ -4179,7 +4179,7 @@ export default function PdfEditor() {
           >
             <PkIcon name="focus" className="w-3.5 h-3.5 shrink-0" />
             <span className="hidden 2xl:inline whitespace-nowrap">
-              {isFocusMode ? 'Thoát Focus (Esc)' : 'Focus'}
+              {isFocusMode ? 'Thoát toàn màn hình' : 'Toàn màn hình'}
             </span>
           </button>
 
@@ -4593,7 +4593,7 @@ export default function PdfEditor() {
                 <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-2">
                   <span className="text-[11px] font-bold text-[#17212F] tracking-wider uppercase">
                     {isV1StickerActive
-                      ? `Trang V1 (${v1SelectedPages.length}/${Math.max(pdfPages.length, v1SelectedPages.length)})`
+                      ? `Trang (${v1SelectedPages.length}/${Math.max(pdfPages.length, v1SelectedPages.length)})`
                       : `Trang (${gangItems.length}/${pdfPages.length})`}
                   </span>
                   <button
@@ -4608,7 +4608,7 @@ export default function PdfEditor() {
                 {isV1StickerActive ? (
                   <div className="flex flex-col gap-1.5 px-2 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[10px] text-emerald-900 font-semibold">
                     <div>
-                      Đang bình {v1SelectedPages.length} trang chọn từ Studio V1 (nguồn: {Math.max(pdfPages.length, v1SelectedPages.length)} trang)
+                      Đang bình {v1SelectedPages.length} trang đã chọn (nguồn: {Math.max(pdfPages.length, v1SelectedPages.length)} trang)
                     </div>
                     <button
                       type="button"
@@ -4892,7 +4892,7 @@ export default function PdfEditor() {
                                     });
                                     setCurrentSheetIndex((c) => Math.max(0, Math.min(c, v1SelectedPages.length - 2)));
                                   }}
-                                  title="Bỏ trang này khỏi phiên bình V1"
+                                  title="Bỏ trang này khỏi phiên bình"
                                   className="px-1 rounded bg-white hover:bg-rose-50 border border-slate-200 text-[10px] font-bold text-rose-600 cursor-pointer"
                                 >
                                   ✕
@@ -5315,11 +5315,11 @@ export default function PdfEditor() {
                     <button
                       type="button"
                       onClick={toggleFocusMode}
-                      title="Thoát Focus Mode và khôi phục bảng điều khiển (Esc)"
+                      title="Thoát chế độ toàn màn hình và khôi phục bảng điều khiển (Esc)"
                       className="h-7 px-2.5 rounded-md bg-[#0F172A] hover:bg-[#1E293B] text-white font-sans text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
                     >
                       <PkIcon name="close" className="w-3 h-3" />
-                      <span>Thoát Focus (Esc)</span>
+                      <span>Thoát toàn màn hình (Esc)</span>
                     </button>
                   )}
                   {!isFocusMode && !showSettingsPanel && activeStudio !== 'viewer' && (
@@ -5549,7 +5549,7 @@ export default function PdfEditor() {
                     stickerLayout === 'nesting'
                       ? 'Đang lồng khớp hình thật (Web Worker)...'
                       : stickerLayout === 'honeycomb'
-                      ? 'Đang xếp Tổ Ong V1 theo đường cong thật...'
+                      ? 'Đang xếp Tổ Ong theo đường cong thật...'
                       : 'Đang tối ưu bố cục dàn trang...'
                   }
                   subtitle="Đang tính toán xếp tem trên luồng nền 60fps — bấm Hủy để chuyển về lưới tức thì."
@@ -5852,7 +5852,7 @@ export default function PdfEditor() {
                       }}
                       className="w-full px-2 py-1 rounded-md bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-900 font-bold text-[10px] cursor-pointer text-left"
                     >
-                      ✓ Giữ Bézier CutContour gốc → Mở Duyệt đường bế (V1)
+                      ✓ Giữ đường bế vector gốc → Mở Duyệt đường bế
                     </button>
                   ) : (
                     <div className="grid grid-cols-2 gap-1 pt-1 border-t border-slate-100">
@@ -6830,7 +6830,7 @@ export default function PdfEditor() {
                           <div className="text-[10px] text-slate-700 truncate">
                             <strong>Trước:</strong>{' '}
                             {isV1StickerActive
-                              ? v1StickerPayload?.sourceFileName || 'Artwork V1'
+                              ? v1StickerPayload?.sourceFileName || 'Mẫu tem'
                               : sourceFiles[0]?.file?.name || 'Chưa chọn'}
                           </div>
                           <div className="flex items-center justify-between gap-1.5">
@@ -7489,7 +7489,7 @@ export default function PdfEditor() {
                     data-testid="honeycomb-v1-yield-badge"
                     className="rounded-lg border border-[#087F5B]/40 bg-[#DDF5EC]/85 px-2.5 py-1.5 text-[10.5px] font-bold text-[#087F5B] leading-snug shadow-2xs"
                   >
-                    {`Xếp Tổ Ong V1: ${v1PlanState.honeycombMeta.count} tem/tờ (${v1PlanState.honeycombMeta.gainCount > 0 ? '+' + v1PlanState.honeycombMeta.gainCount + ' tem / +' + v1PlanState.honeycombMeta.gainPercent + '% so với lưới' : 'so le lục giác'}) · Bước hàng ${Number(v1PlanState.honeycombMeta.rowPitchMm || 0).toFixed(2)} mm · Khe dao ${Number(v1PlanState.honeycombMeta.minCurveClearanceMm || 0).toFixed(2)} mm`}
+                    {`Xếp Tổ Ong: ${v1PlanState.honeycombMeta.count} tem/tờ (${v1PlanState.honeycombMeta.gainCount > 0 ? '+' + v1PlanState.honeycombMeta.gainCount + ' tem / +' + v1PlanState.honeycombMeta.gainPercent + '% so với lưới' : 'so le lục giác'}) · Bước hàng ${Number(v1PlanState.honeycombMeta.rowPitchMm || 0).toFixed(2)} mm · Khe dao ${Number(v1PlanState.honeycombMeta.minCurveClearanceMm || 0).toFixed(2)} mm`}
                   </div>
                 )}
 
