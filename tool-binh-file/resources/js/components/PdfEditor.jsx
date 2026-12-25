@@ -1,3 +1,5 @@
+import { desktop, saveAnchor, saveBatch, saveFile } from '../engine/desktopExport.js';
+import { imposeFeature } from '../engine/exportPolicy.mjs';
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import PdfCanvasPreview from './PdfCanvasPreview';
 import StickerPreflightPanel from './StickerPreflightPanel';
@@ -1567,6 +1569,12 @@ export default function PdfEditor() {
   const handleDownloadSamplePdf = () => {
     const pdf = v1StickerPayload?.samplePdf;
     if (!pdf?.bytes) return;
+    if (desktop) {
+      // The sample download contains the complete PDF, even when only one page is enabled for imposition.
+      const multi = (v1StickerPayload.pages?.length || 0) > 1 || (v1StickerPayload.contoursMm?.length || 0) > 1;
+      const feature = multi ? 'split' : v1StickerPayload.billingFeature || 'contour';
+      return saveFile(pdf.name, pdf.bytes, feature).catch(err => setError(err.message));
+    }
     const url = URL.createObjectURL(new Blob([pdf.bytes], { type: 'application/pdf' }));
     const link = document.createElement('a');
     link.href = url;
@@ -2378,6 +2386,25 @@ export default function PdfEditor() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
+  const exportFeature = (role='print') => {
+    const sticker=mode==='sticker'||isV1StickerActive;
+    const dims=isV1StickerActive?v1ActivePages.map(p=>[p.sourceSizeMm?.w,p.sourceSizeMm?.h]):pdfPages.map(p=>[p.trimWmm||p.mediaWmm,p.trimHmm||p.mediaHmm]);
+    const mixed=new Set(dims.filter(pair=>pair.every(x=>x>0)).map(pair=>pair.map(x=>Math.round(x*100)).join('x'))).size>1;
+    const single=v1ActivePages.length===1&&v1ActivePages[0]?.contoursMm?.length===1;
+    const source=v1StickerPayload?.billingFeature;
+    return imposeFeature({
+      role,sticker,stack:collation==='cutAndStack'&&(mode==='grid'||sticker),
+      sources:[...sourceFiles.map(s=>s.file?.billingFeature),
+        isV1StickerActive&&(single&&source?.includes('split')?'contour':source)],
+      mixed:mixed&&(sticker||mode==='grid'),
+      nest:(isV1StickerActive&&v1MultiShapeTrueNest)||stickerLayout==='nesting',
+      sets:isV1StickerActive&&v1RepeatCompleteSetsActive,
+      quantity:isV1StickerActive&&v1IsSingleContourMode&&new Set(v1ActivePages.map(p=>v1PageRunCounts[p.pageNum]||1)).size>1,
+      duplex:stickerDuplexMirror,knife:stickerKnifeRole!==KNIFE_ROLES.KISS_CUT,
+      optimized:toolpathPreset!=='original',
+      vector:role==='package'&&[PRODUCTION_TARGETS.CAMERACUT,PRODUCTION_TARGETS.CORELDRAW].includes(productionTarget),
+    });
+  };
   const handleExportProductionPackage = async () => {
     if (!isExportSynced) return;
     if (!isV1StickerActive) {
@@ -2437,7 +2464,7 @@ export default function PdfEditor() {
       a.href = url;
       a.download = pkg.zipFileName;
       document.body.appendChild(a);
-      a.click();
+      await saveAnchor(a,exportFeature('package'));
       a.remove();
       setTimeout(() => window.URL.revokeObjectURL(url), 15000);
 
@@ -2754,6 +2781,7 @@ export default function PdfEditor() {
       }
 
       const res = await exportPdfBytesAsRaster({
+        billingFeature: exportFeature(),
         pdfBytes,
         format: rasterFormat,
         dpi: rasterDpi,
@@ -2907,6 +2935,7 @@ export default function PdfEditor() {
         const blob = new Blob([pf.bytes], { type: 'application/pdf' });
         const url = window.URL.createObjectURL(blob);
         pairLinks.push({
+          billingFeature: exportFeature('pair'),
           pageNumber: pf.pageNumber || i + 1,
           fileName: pf.fileName,
           bytes: pf.bytes,
@@ -2918,7 +2947,7 @@ export default function PdfEditor() {
         a.download = pf.fileName;
         a.rel = 'noopener';
         document.body.appendChild(a);
-        a.click();
+        if(!desktop)a.click(); else if(i===0)await saveBatch(allPairFiles,exportFeature('pair'));
         a.remove();
         if (i < allPairFiles.length - 1) {
           await new Promise((r) => setTimeout(r, 320));
@@ -2999,6 +3028,7 @@ export default function PdfEditor() {
             const blob = new Blob([af.bytes], { type: 'application/pdf' });
             const url = window.URL.createObjectURL(blob);
             aiLinks.push({
+              billingFeature: exportFeature('ai'),
               pageNumber: af.pageNumber || i + 1,
               fileName: af.fileName,
               bytes: af.bytes,
@@ -3010,7 +3040,7 @@ export default function PdfEditor() {
             a.download = af.fileName;
             a.rel = 'noopener';
             document.body.appendChild(a);
-            a.click();
+            if(!desktop)a.click(); else if(i===0)await saveBatch(aiFiles,exportFeature(stickerRole));
             a.remove();
             if (i < aiFiles.length - 1) {
               await new Promise((r) => setTimeout(r, 350));
@@ -3039,7 +3069,7 @@ export default function PdfEditor() {
             a.download =
               bundle.cutPageFiles.length > 1 ? pf.fileName : `PrintKitV1_FileBe_${base}.pdf`;
             document.body.appendChild(a);
-            a.click();
+            if(!desktop)a.click(); else if(i===0)await saveBatch(bundle.cutPageFiles,exportFeature(stickerRole));
             a.remove();
             setTimeout(() => window.URL.revokeObjectURL(url), 5000);
             if (i < bundle.cutPageFiles.length - 1) {
@@ -3084,7 +3114,7 @@ export default function PdfEditor() {
           a.href = url;
           a.download = printFileName;
           document.body.appendChild(a);
-          a.click();
+          await saveAnchor(a,exportFeature());
           a.remove();
           setTimeout(() => window.URL.revokeObjectURL(url), 5000);
           setV1LastExport({
@@ -3138,7 +3168,7 @@ export default function PdfEditor() {
           a.href = url;
           a.download = `FileBe_${baseName.replace(/\.pdf$/i, '')}.svg`;
           document.body.appendChild(a);
-          a.click();
+          await saveAnchor(a,exportFeature('svg'));
           a.remove();
           window.URL.revokeObjectURL(url);
         } else {
@@ -3161,7 +3191,7 @@ export default function PdfEditor() {
           a.href = url;
           a.download = outName;
           document.body.appendChild(a);
-          a.click();
+          await saveAnchor(a,exportFeature(stickerRole));
           a.remove();
           window.URL.revokeObjectURL(url);
         }
@@ -3294,7 +3324,7 @@ export default function PdfEditor() {
             a.href = url;
             a.download = item.name;
             document.body.appendChild(a);
-            a.click();
+            if(!desktop)a.click(); else if(i===0)await saveBatch(downloadItems,exportFeature());
             a.remove();
             setTimeout(() => window.URL.revokeObjectURL(url), 5000);
             if (i < downloadItems.length - 1) {
@@ -3316,7 +3346,7 @@ export default function PdfEditor() {
             a.href = url;
             a.download = cf.fileName;
             document.body.appendChild(a);
-            a.click();
+            if(!desktop)a.click(); else if(i===0)await saveBatch(chunkFiles,exportFeature());
             a.remove();
             setTimeout(() => window.URL.revokeObjectURL(url), 5000);
             if (i < chunkFiles.length - 1) {
@@ -3336,7 +3366,7 @@ export default function PdfEditor() {
           a.href = url;
           a.download = outName;
           document.body.appendChild(a);
-          a.click();
+          await saveAnchor(a,exportFeature());
           a.remove();
           window.URL.revokeObjectURL(url);
         }
@@ -3424,7 +3454,7 @@ export default function PdfEditor() {
       const flapTag = bookletFlapWidthMm > 0 ? `_TaiGap${bookletFlapWidthMm}mm` : '';
       a.download = `SpreadBia_Gay${res.spineMm}mm${flapTag}_${base}.pdf`;
       document.body.appendChild(a);
-      a.click();
+      await saveAnchor(a,exportFeature());
       a.remove();
       setTimeout(() => window.URL.revokeObjectURL(url), 5000);
       setSuccess(true);
@@ -3470,7 +3500,7 @@ export default function PdfEditor() {
       const flapTag = bookletFlapWidthMm > 0 ? `_TaiGap${bookletFlapWidthMm}mm` : '';
       a.download = `KhungBia_Gay${spineMm}mm${flapTag}_${Math.round(trimWmm)}x${Math.round(trimHmm)}.pdf`;
       document.body.appendChild(a);
-      a.click();
+      await saveAnchor(a,exportFeature());
       a.remove();
       setTimeout(() => window.URL.revokeObjectURL(url), 5000);
       setSuccess(true);
@@ -3569,7 +3599,7 @@ export default function PdfEditor() {
       a.href = url;
       a.download = 'Phieu-Lenh-Binh-Sach.pdf';
       document.body.appendChild(a);
-      a.click();
+      await saveAnchor(a,exportFeature());
       a.remove();
       setTimeout(() => window.URL.revokeObjectURL(url), 5000);
       setSuccess(true);
@@ -3604,6 +3634,7 @@ export default function PdfEditor() {
           mimeType: 'image/png',
         });
         v1StickerArchive = {
+          billingFeature: v1StickerPayload.billingFeature,
           sourceFileName: v1StickerPayload.sourceFileName || 'tem.png',
           sourceSizeMm: v1StickerPayload.sourceSizeMm || null,
           bleedOffsetMm: v1StickerPayload.bleedOffsetMm || 2,
@@ -3729,6 +3760,7 @@ export default function PdfEditor() {
           settings,
           pageEdits: {
             orderIdByPage,
+            billingByFile: sourceFiles.filter(s=>s.file).map(s=>s.file.billingFeature||null),
             v1StickerArchive,
             stickerBackArchive,
           },
@@ -3945,6 +3977,7 @@ export default function PdfEditor() {
             asset.name || `restored-${idx + 1}.pdf`,
             { type: asset.mimeType || 'application/pdf' }
           );
+          restoredFile.billingFeature=unpacked.manifest?.pageEdits?.billingByFile?.[idx];
           return {
             id: `pk-proj-${Date.now()}-${idx}`,
             file: restoredFile,
@@ -3997,7 +4030,7 @@ export default function PdfEditor() {
                 Print<span className="text-[#087F5B]">Kit</span>
               </span>
               <span className="px-1.5 py-0.5 rounded text-[9px] font-bold tracking-wider uppercase bg-[#DDF5EC] text-[#064E3B]">
-                PRO 2.0
+                {desktop?'Desktop':'PRO'}
               </span>
             </div>
           </button>
@@ -9549,10 +9582,11 @@ export default function PdfEditor() {
                             a.href = url;
                             a.download = name;
                             document.body.appendChild(a);
-                            a.click();
+                            if(!desktop)a.click();
                             a.remove();
                             setTimeout(() => URL.revokeObjectURL(url), 4000);
                           };
+                          if(desktop)await saveBatch([{name:stem+'_Ruot.pdf',bytes:bodyBytes},{name:stem+'_Bia.pdf',bytes:coverBytes}],exportFeature());
                           triggerDl(bodyBytes, `${stem}_Ruot.pdf`);
                           triggerDl(coverBytes, `${stem}_Bia.pdf`);
                         } catch (e) {
@@ -9744,6 +9778,7 @@ export default function PdfEditor() {
                                     type="button"
                                     onClick={async () => {
                                       try {
+                                        if(desktop)return saveFile(lnk.fileName,lnk.bytes,lnk.billingFeature || exportFeature('ai')).catch(()=>{});
                                         if (typeof window.showSaveFilePicker === 'function' && lnk.bytes) {
                                           const handle = await window.showSaveFilePicker({
                                             suggestedName: lnk.fileName,

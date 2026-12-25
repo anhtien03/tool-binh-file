@@ -15,4 +15,4 @@ td:last-child{grid-column:2;grid-row:1}
 .people td:nth-child(4){grid-column:span 2;text-align:left;color:#66798f}
 .muted{font-size:12px}
 }
-[hidden]{display:none!important}#login{margin:9vh auto;width:min(390px,92vw);padding:32px;background:white;border-radius:16px}#login input,#login button{width:100%;margin:12px 0}#login output{color:#a12b30}
+[hidden]{display:none!important}dialog{max-height:92vh;overflow:auto}#modules{border:1px solid #dae5e1;border-radius:8px;padding:12px}#modules label{display:flex;align-items:center;gap:8px}#modules input{width:auto}#login{margin:9vh auto;width:min(390px,92vw);padding:32px;background:white;border-radius:16px}#login input,#login button{width:100%;margin:12px 0}#login output{color:#a12b30}

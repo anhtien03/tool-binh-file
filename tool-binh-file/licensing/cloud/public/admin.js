@@ -6,7 +6,7 @@ document.querySelectorAll('[data-icon]').forEach(el=>el.innerHTML=icon(el.datase
 const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const date=t=>new Date(t*1000).toLocaleDateString('vi-VN',{day:'2-digit',month:'2-digit',year:'numeric'});
 const code=id=>'PK-'+String(id).padStart(4,'0');
-const actions={create:'Tạo key',edit:'Sửa thông tin',renew:'Gia hạn',lock:'Khóa key',unlock:'Mở khóa',reset:'Reset máy',rotate:'Reset và đổi key'};
+const actions={topup:'Nạp Credit',create:'Tạo key',edit:'Sửa thông tin',renew:'Gia hạn',lock:'Khóa key',unlock:'Mở khóa',reset:'Reset máy',rotate:'Reset và đổi key'};
 let view='keys',page=1,rows=[],events=[],timer;
 const dialog=$('dialog');
 async function api(data){
@@ -36,9 +36,9 @@ function render(){
  $('#total').textContent=items.length+(log?' thao tác':' key');
  $('thead').innerHTML='<tr>'+(log?['Ngày','Giờ','Mã key','Thao tác']:people?['Khách hàng','Email','Mã key','Ghi chú','']:['Khách hàng','Mã key','Thiết bị','Hết hạn','Trạng thái','']).map(s=>'<th>'+s+'</th>').join('')+'</tr>';
  $('tbody').innerHTML=items.slice((page-1)*8,page*8).map(r=>{
- if(log)return '<tr><td>'+date(r.at)+'</td><td>'+new Date(r.at*1000).toLocaleTimeString('vi-VN')+'</td><td>'+code(r.license)+'</td><td>'+esc(actions[r.action])+'</td></tr>';
+ if(log)return '<tr><td>'+date(r.at)+'</td><td>'+new Date(r.at*1000).toLocaleTimeString('vi-VN')+'</td><td>'+code(r.license)+'</td><td>'+esc(actions[r.action]||r.action)+'</td></tr>';
  const name=r.name||'Chưa gán khách hàng',initials=name.split(/\s+/).slice(-2).map(w=>w[0]).join('').toUpperCase();
- const key=code(r.id)+(r.suffix?'<div class="muted">•••• '+esc(r.suffix)+'</div>':'');
+ const key=code(r.id)+'<div class=muted>'+esc(r.plan)+' · '+r.credits+' Credit</div>'+(r.suffix?'<div class="muted">•••• '+esc(r.suffix)+'</div>':'');
  const color={'Đã khóa':'red','Đang dùng':'green','Chưa dùng':'gray','Hết hạn':'gold'}[state(r)];
  const info=people?[esc(r.email||'—'),key,esc(r.note?.slice(0,30)||'—')]:[key,r.used+' / '+r.seats,date(r.expiry)+(soon(r)?'<div class="muted">Còn '+Math.ceil((r.expiry-now)/86400)+' ngày</div>':''),'<span class="pill '+color+'">'+state(r)+'</span>'];
  return '<tr><td><div class="client"><span class="avatar">'+esc(initials)+'</span><div><b>'+esc(name)+'</b><div class="muted">'+esc(r.phone||'Chưa có SĐT')+'</div></div></div></td><td>'+info.join('</td><td>')+'</td><td><button data-id="'+r.id+'">'+(people?'Chỉnh sửa':'Quản lý')+'</button></td></tr>';
@@ -57,19 +57,43 @@ function show(action,r={}){
  $('#cancel').textContent=manage?'Đóng':'Hủy';
  const days='<label>Số ngày<input name="days" type="number" min="1" max="36500" value="30" required></label>';
  let html='<p>'+esc(r.name||'Chưa gán khách hàng')+' · '+r.used+'/'+r.seats+' máy · Hết hạn '+date(r.expiry)+'</p>';
- if(manage)html+=['edit','renew',r.revoked?'unlock':'lock','reset'].map(a=>'<button type="button" data-act="'+a+'">'+actions[a]+'</button>').join('');
+ if(manage)html+=['edit','topup',...(r.plan==='trial'?[]:['renew']),r.revoked?'unlock':'lock','reset'].map(a=>'<button type="button" data-act="'+a+'">'+actions[a]+'</button>').join('');
  if(create||action==='edit')html='<label>Tên khách hàng<input name="name" required maxlength="120" value="'+esc(r.name)+'"></label><div class="pair"><label>Số điện thoại<input name="phone" maxlength="40" value="'+esc(r.phone)+'"></label><label>Email<input name="email" type="email" maxlength="160" value="'+esc(r.email)+'"></label></div><label>Ghi chú<textarea name="note" maxlength="800">'+esc(r.note)+'</textarea></label>'+(create?'<div class="pair">'+days+'<label>Số máy<input name="seats" type="number" value="1" min="1" max="999" required></label></div>':'');
  if(action==='renew')html+=days+'<p>Cộng từ ngày hết hạn hoặc từ hôm nay nếu đã hết hạn. Gia hạn giữ nguyên trạng thái khóa.</p>';
  if(action==='reset')html+='<p>Gỡ tất cả máy. Nếu giữ nguyên key, máy cũ có thể tự kích hoạt lại. Giấy phép ngoại tuyến còn hiệu lực tối đa 7 ngày.</p><label><input type="checkbox" name="rotate" checked> Cấp key mới và vô hiệu hóa key cũ</label>';
  if(action==='lock')html+='<p>Ngừng cấp quyền cho tất cả máy khi xác thực lại. Máy ngoại tuyến có thể tiếp tục dùng tối đa 7 ngày.</p>';
  if(action==='unlock')html+='<p>Cho phép kích hoạt lại nếu key còn hạn.</p>';
+ const paymentId=crypto.randomUUID().replaceAll('-','');
+ if(action==='topup')html+='<label>Gói nạp · Số dư '+r.credits+' Credit<select name="amount">'+[20,55,120,250,650].map((v,i)=>'<option value="'+v+'">'+[20,50,100,200,500][i]+'.000đ · '+v+' Credit</option>').join('')+'</select></label><p>Chỉ nạp sau khi nhận tiền. Chọn gói Credit trong Sửa thông tin để dùng số dư.</p>';
+ if(create||action==='edit'){
+  const labels={modules:'Mua lẻ theo chức năng',free:'Free',trial:'Dùng thử Pro · 7 ngày · 5 lượt/ngày',credit:'Credit',standard:'Standard',pro:'Pro',business:'Business · 3 máy'};
+  if(r.plan==='legacy')labels.legacy='Key cũ';
+  if(!create&&r.plan!=='trial')delete labels.trial;
+  html+='<label>Gói sử dụng<select name="plan">'+Object.entries(labels).map(([v,l])=>'<option value="'+v+'" '+(v===(r.plan||'trial')?'selected':'')+'>'+l+'</option>').join('')+'</select></label>';
+  const options={grid:'Bình cắt xén',bleed:'Tách tem và bù xén',contour:'CutContour',sticker:'Bình tem và nhân bộ',duplex:'Bình hai mặt',vector:'Đường dao và file máy',check:'Kiểm tra trước khi in',vdp:'Số nhảy và Excel',dieline:'Bao bì 2D',model:'Bao bì 3D'};
+  html+='<fieldset id="modules" hidden><legend>Quyền mua lẻ</legend>'+Object.entries(options).map(([id,label])=>'<label><input type="checkbox" name="modules" value="'+id+'" '+((r.modules||[]).includes(id)?'checked':'')+'>'+label+'</label>').join('')+'</fieldset>';
+  if(create)html=html.replace('value="30"','value="7" readonly').replace('value="1" min','value="1" readonly min');
+  queueMicrotask(()=>{
+    const menu=$('#fields select[name=plan]');
+    const toggle=()=>$('#modules').hidden=menu.value!=='modules';
+    toggle();
+    menu.onchange=()=>{
+     toggle();
+     if(!create)return;
+     const days=$('#fields input[name=days]');
+     days.readOnly=menu.value==='trial';
+     days.value=days.readOnly?7:30;
+     $('#fields input[name=seats]').value=menu.value==='business'?3:1;
+    };
+  });
+ }
  $('#fields').innerHTML=html;
  $('#fields').onclick=e=>{if(e.target.dataset.act)show(e.target.dataset.act,r)};
  if(!dialog.open)dialog.showModal();
  $('dialog form').onsubmit=async e=>{
  e.preventDefault();if(manage||$('#save').disabled)return;
  const d=Object.fromEntries(new FormData(e.target));
- for(const k of ['days','seats'])if(k in d)d[k]=Number(d[k]);
+ if(d.plan==='modules')d.modules=new FormData(e.target).getAll('modules'); if(action==='topup')d.ref=paymentId; for(const k of ['days','seats','amount'])if(k in d)d[k]=Number(d[k]);
  $('#save').disabled=$('#cancel').disabled=$('#close').disabled=true;dialog.oncancel=e=>e.preventDefault();
  try{
  const result=await api({...d,action,id:r.id,rotate:!!d.rotate});

@@ -1,3 +1,4 @@
+import {desktop,saveFile} from './desktopExport.js';
 /**
  * PrintKit — Raster Sheet Exporter (PNG / JPG at configurable DPI)
  *
@@ -207,7 +208,8 @@ function canvasToBytes(canvas, mimeType, quality) {
   });
 }
 
-function triggerBrowserDownload(bytes, filename, mimeType) {
+async function triggerBrowserDownload(bytes, filename, mimeType, feature) {
+  if(desktop)return saveFile(filename,bytes,feature);
   if (typeof document === 'undefined' || typeof URL === 'undefined') {
     return;
   }
@@ -241,6 +243,7 @@ function triggerBrowserDownload(bytes, filename, mimeType) {
  * @returns {Promise<{ pageCount: number, downloadedFileName: string, format: 'png'|'jpg', dpi: number, warnings: string[] }>}
  */
 export async function exportPdfBytesAsRaster({
+  billingFeature='basic',
   pdfBytes,
   format = 'png',
   dpi = 300,
@@ -353,7 +356,7 @@ export async function exportPdfBytesAsRaster({
   let downloadedFileName;
   if (renderedPages.length === 1) {
     downloadedFileName = `${safeBaseName}_${safeDpi}dpi.${normalizedFormat}`;
-    triggerBrowserDownload(renderedPages[0].bytes, downloadedFileName, mimeType);
+    await triggerBrowserDownload(renderedPages[0].bytes, downloadedFileName, mimeType,billingFeature);
   } else {
     const padWidth = Math.max(2, String(pageCount).length);
     const zipEntries = renderedPages.map(({ pageNum, bytes }) => ({
@@ -362,7 +365,7 @@ export async function exportPdfBytesAsRaster({
     }));
     const zipBytes = buildStoreZip(zipEntries);
     downloadedFileName = `${safeBaseName}_${safeDpi}dpi_${pageCount}pages.zip`;
-    triggerBrowserDownload(zipBytes, downloadedFileName, 'application/zip');
+    await triggerBrowserDownload(zipBytes, downloadedFileName, 'application/zip',billingFeature);
   }
 
   return {

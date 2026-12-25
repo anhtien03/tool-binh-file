@@ -1,3 +1,5 @@
+import { saveAnchor } from '../engine/desktopExport.js';
+import { contourFeature } from '../engine/exportPolicy.mjs';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import { PkIcon } from './PrintKitUI';
@@ -3298,14 +3300,23 @@ export default function BleedAndContourStudio({
     });
   }, [subMode, renderedCanvas, contoursMm, offsetMm, showBleedContour, bleedOffsetMm, sizeMm.w, sizeMm.h, dpiReport, inputMode]);
 
-  const triggerBlobDownload = (bytesOrBlob, mimeType, fileName) => {
+  const originalVector = sourceType==='pdf' && contourProvenance.provenance===CONTOUR_PROVENANCE.VECTOR_ORIGINAL &&
+    !['PAGE_RECT_TRIM','PDF_TRIMBOX'].includes(contourProvenance.selectionMode) && !manualMaskRevision && !Object.keys(perStickerOverrides).length;
+  const bleedFeature = contourFeature({
+    original:originalVector,
+    fill:subMode==='bleed'||(showBleedContour&&bleedOffsetMm>0&&contourBleedFillMode!=='off'),
+    individual:subMode==='contour'&&contoursMm.length>1&&(contourBleedFillMode==='edge_regions'||
+      (contourBleedFillMode==='per_sticker'&&Object.values(perStickerBleedColors).some(Boolean))),
+  });
+  const triggerBlobDownload = async (bytesOrBlob, mimeType, fileName) => {
     const blob = bytesOrBlob instanceof Blob ? bytesOrBlob : new Blob([bytesOrBlob], { type: mimeType });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = fileName;
     document.body.appendChild(a);
-    a.click();
+    const cutOnly=/^Cut_|^FileBe_/.test(fileName);
+    await saveAnchor(a,cutOnly?contourFeature({original:originalVector,vector:/[.](svg|dxf)$/i.test(fileName),thru:/perfcut|thru/i.test(resolvedSpotConfig.spotName)}):bleedFeature);
     a.remove();
     URL.revokeObjectURL(url);
   };
@@ -3332,19 +3343,19 @@ export default function BleedAndContourStudio({
       };
       if (kind === 'PRINT_PDF') {
         const res = await exportStandalonePrintPdf(baseExportCanvas, baseExportTransparent, sizeMm, contoursMm, commonOpts);
-        triggerBlobDownload(res.bytes, 'application/pdf', `FileIn_${base}.pdf`);
+        await triggerBlobDownload(res.bytes, 'application/pdf', `FileIn_${base}.pdf`);
       } else if (kind === 'CUT_AI') {
         const res = await exportStandaloneCutPdf(baseExportCanvas, baseExportTransparent, sizeMm, contoursMm, commonOpts);
-        triggerBlobDownload(res.bytes, 'application/pdf', `FileBe_${resolvedSpotConfig.spotName}_${base}.ai`);
+        await triggerBlobDownload(res.bytes, 'application/pdf', `FileBe_${resolvedSpotConfig.spotName}_${base}.ai`);
       } else if (kind === 'CUT_PDF') {
         const res = await exportStandaloneCutPdf(baseExportCanvas, baseExportTransparent, sizeMm, contoursMm, commonOpts);
-        triggerBlobDownload(res.bytes, 'application/pdf', `Cut_${resolvedSpotConfig.spotName}_${base}.pdf`);
+        await triggerBlobDownload(res.bytes, 'application/pdf', `Cut_${resolvedSpotConfig.spotName}_${base}.pdf`);
       } else if (kind === 'CUT_SVG') {
         const res = exportStandaloneCutSvg(baseExportCanvas, baseExportTransparent, sizeMm, contoursMm, commonOpts);
-        triggerBlobDownload(res.bytes, 'image/svg+xml', `Cut_${resolvedSpotConfig.spotName}_${base}.svg`);
+        await triggerBlobDownload(res.bytes, 'image/svg+xml', `Cut_${resolvedSpotConfig.spotName}_${base}.svg`);
       } else if (kind === 'CUT_DXF') {
         const res = exportStandaloneCutDxf(baseExportCanvas, baseExportTransparent, sizeMm, contoursMm, commonOpts);
-        triggerBlobDownload(res.bytes, 'application/dxf', `Cut_${resolvedSpotConfig.spotName}_${base}.dxf`);
+        await triggerBlobDownload(res.bytes, 'application/dxf', `Cut_${resolvedSpotConfig.spotName}_${base}.dxf`);
       }
     } catch (err) {
       setError(err?.message || 'Lỗi khi xuất file Print / Cut độc lập.');
@@ -3416,7 +3427,7 @@ export default function BleedAndContourStudio({
       const base = (sourceFile?.name || 'file').replace(/\.(pdf|png|jpg|jpeg|webp)$/i, '');
       a.download = subMode === 'contour' ? `CutContour_${base}.pdf` : `Bleed_${base}.pdf`;
       document.body.appendChild(a);
-      a.click();
+      await saveAnchor(a,bleedFeature);
       a.remove();
       URL.revokeObjectURL(url);
     } finally {
@@ -3456,7 +3467,7 @@ export default function BleedAndContourStudio({
       const base = (sourceFile?.name || 'stickers').replace(/\.(pdf|png|jpg|jpeg|webp)$/i, '');
       a.download = `Bleed_${base}.png`;
       document.body.appendChild(a);
-      a.click();
+      await saveAnchor(a,bleedFeature);
       a.remove();
       URL.revokeObjectURL(url);
     } catch (err) {
@@ -3509,7 +3520,7 @@ export default function BleedAndContourStudio({
 
       if (sendToImpose && onSendSplitStickersToImpose) {
         const fileObj = new File([bytes], outName, { type: 'application/pdf' });
-        onSendSplitStickersToImpose(fileObj, preferredLayout);
+        onSendSplitStickersToImpose(Object.assign(fileObj,{billingFeature:inputMode!=='single'&&contoursMm.length>1?'split':bleedFeature}), preferredLayout);
         return;
       }
 
@@ -3519,7 +3530,7 @@ export default function BleedAndContourStudio({
       a.href = url;
       a.download = outName;
       document.body.appendChild(a);
-      a.click();
+      await saveAnchor(a,inputMode!=='single'&&contoursMm.length>1?'split':bleedFeature);
       a.remove();
       URL.revokeObjectURL(url);
     } catch (err) {
@@ -5981,7 +5992,7 @@ export default function BleedAndContourStudio({
                         );
                       }
 
-                      onSendV1StickersToImpose({
+                      onSendV1StickersToImpose({billingFeature:inputMode!=='single'&&contoursMm.length>1?'split':bleedFeature,
                         pages: part.readyPages,
                         cleanArtworkCanvas: part.readyPages[0].cleanArtworkCanvas,
                         cleanArtworkBytes: part.readyPages[0].cleanArtworkBytes,
@@ -6051,7 +6062,7 @@ export default function BleedAndContourStudio({
                           }))
                         : null;
                     if (typeof onSendV1StickersToImpose === 'function') {
-                      onSendV1StickersToImpose({
+                      onSendV1StickersToImpose({billingFeature:inputMode!=='single'&&contoursMm.length>1?'split':bleedFeature,
                         cleanArtworkCanvas: paddedHandoff.canvas,
                         cleanArtworkBytes,
                         sourceSizeMm: paddedHandoff.sizeMm,

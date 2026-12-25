@@ -1,3 +1,5 @@
+import { saveAnchor } from '../engine/desktopExport.js';
+import { pngFeature } from '../engine/exportPolicy.mjs';
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import { DIELINE_TEMPLATES, generateDieline, exportDielineSvg } from '../engine/dielineEngine';
@@ -398,7 +400,7 @@ export default function DielineStudio({
       const a=document.createElement('a');
       a.href=url;
       a.download='Mockup3D_'+tpl.code+'_'+pngSize+'px.png';
-      a.click();
+      await saveAnchor(a,pngFeature(pngSize));
       setTimeout(()=>URL.revokeObjectURL(url),3000);
     } catch {
       setExportError('Không xuất được PNG. Kiểm tra ảnh hoặc thử độ phân giải thấp hơn.');
@@ -417,7 +419,7 @@ export default function DielineStudio({
       a.href = url;
       a.download = `${tpl.code}_${params.L}x${params.W}x${params.H}mm.glb`;
       document.body.appendChild(a);
-      a.click();
+      await saveAnchor(a,'model');
       a.remove();
       URL.revokeObjectURL(url);
     } catch (err) {
@@ -444,7 +446,7 @@ export default function DielineStudio({
           ? `BinhKhuon_${tpl.code}_${dielineSheetPlan.count}up_${dielineSheetPlan.sheetDim.width}x${dielineSheetPlan.sheetDim.height}.pdf`
           : `${tpl.code}_${params.L}x${params.W}x${params.H}mm.pdf`;
       document.body.appendChild(a);
-      a.click();
+      await saveAnchor(a,'dieline');
       a.remove();
       URL.revokeObjectURL(url);
     } finally {
@@ -452,7 +454,7 @@ export default function DielineStudio({
     }
   };
 
-  const handleExportSvg = () => {
+  const handleExportSvg = async () => {
     const svgText = exportDielineSvg(dieline);
     const blob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -460,7 +462,7 @@ export default function DielineStudio({
     a.href = url;
     a.download = `${tpl.code}_${params.L}x${params.W}x${params.H}mm.svg`;
     document.body.appendChild(a);
-    a.click();
+    await saveAnchor(a,'dieline');
     a.remove();
     URL.revokeObjectURL(url);
   };

@@ -1,0 +1,202 @@
+[
+  [
+    "Bình theo lưới",
+    0,
+    "Có"
+  ],
+  [
+    "Danh thiếp",
+    0,
+    "Có"
+  ],
+  [
+    "Căn lề và dấu xén",
+    0,
+    "Có"
+  ],
+  [
+    "Cùng kích thước",
+    0,
+    "Có"
+  ],
+  [
+    "Khác kích thước",
+    2,
+    "Tách tờ"
+  ],
+  [
+    "Tối ưu số lượng từng mẫu",
+    3,
+    "Không"
+  ],
+  [
+    "Nhập ảnh PNG, JPG",
+    0,
+    "Có"
+  ],
+  [
+    "Nhập PDF có CutContour",
+    0,
+    "Có"
+  ],
+  [
+    "Tách mẫu từ một trang",
+    2,
+    "1 mẫu/lần"
+  ],
+  [
+    "Tạo đường bế tự động",
+    2,
+    "Có"
+  ],
+  [
+    "Bù xén một màu",
+    2,
+    "Có"
+  ],
+  [
+    "Bù xén riêng từng mẫu",
+    2,
+    "Không"
+  ],
+  [
+    "Xếp lưới và xoay 90°",
+    0,
+    "Có"
+  ],
+  [
+    "Xếp tổ ong",
+    0,
+    "Có"
+  ],
+  [
+    "True-Nest",
+    3,
+    "Không"
+  ],
+  [
+    "Nhân đủ bộ",
+    3,
+    "Không"
+  ],
+  [
+    "Số mặt in tem",
+    3,
+    "1 mặt"
+  ],
+  [
+    "Xuất PDF có đường bế",
+    2,
+    "Có"
+  ],
+  [
+    "Bế rớt và hai loại dao",
+    3,
+    "Không"
+  ],
+  [
+    "Xuất SVG và DXF",
+    3,
+    "Không"
+  ],
+  [
+    "Mô phỏng thứ tự cắt",
+    0,
+    "Có"
+  ],
+  [
+    "Tối ưu đường chạy",
+    3,
+    "Không"
+  ],
+  [
+    "Đường bế tự giao",
+    0,
+    "Có"
+  ],
+  [
+    "Kiểm tra tờ đã bình",
+    0,
+    "Có"
+  ],
+  [
+    "Xem vị trí lỗi",
+    0,
+    "Có"
+  ],
+  [
+    "Đánh số liên tiếp",
+    3,
+    "1 dãy"
+  ],
+  [
+    "Nhập bảng Excel",
+    3,
+    "Không"
+  ],
+  [
+    "Căn số theo mẫu PDF",
+    3,
+    "Không"
+  ],
+  [
+    "Cut & Stack",
+    3,
+    "Không"
+  ],
+  [
+    "Xem khuôn 2D",
+    0,
+    "Chỉ xem"
+  ],
+  [
+    "Bình nhiều khuôn",
+    5,
+    "Không"
+  ],
+  [
+    "Gập hộp 3D và ViewCube",
+    0,
+    "Chỉ xem"
+  ],
+  [
+    "Chỉnh thiết kế từng mặt",
+    0,
+    "Chỉ xem"
+  ],
+  [
+    "X-Ray và va chạm",
+    0,
+    "Có"
+  ],
+  [
+    "Cán màng, ép kim, UV",
+    0,
+    "Chỉ xem"
+  ],
+  [
+    "Xuất PNG 4K",
+    3,
+    "Không"
+  ],
+  [
+    "Xuất mô hình GLB",
+    5,
+    "Không"
+  ],
+  [
+    "Xuất PDF khuôn 1:1",
+    5,
+    "Không"
+  ],
+  [
+    "Xuất PNG 2K",
+    2,
+    "Không"
+  ],
+  [
+    "PDF cơ bản",
+    0,
+    "Có"
+  ]
+]

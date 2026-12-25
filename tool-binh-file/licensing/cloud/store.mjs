@@ -4,11 +4,14 @@ const requireValid=x=>{if(!x)throw Error('invalid')};
 const int=(x,max)=>{requireValid(Number.isInteger(x)&&x>0&&x<=max);return x};
 const text=(x,n)=>{requireValid(typeof x==='string'&&x.length<=n);return x.trim()};
 const keygen=()=>'PKT-'+randomBytes(20).toString('hex');
+import {meter,plans,packs,modules} from './meter.mjs';
 export const schema=[
  'CREATE SCHEMA IF NOT EXISTS printkit',
  'CREATE TABLE IF NOT EXISTS printkit.keys(id serial PRIMARY KEY,digest text UNIQUE NOT NULL,suffix text,expiry bigint,seats integer,revoked integer DEFAULT 0,name text,phone text,email text,note text)',
  'CREATE TABLE IF NOT EXISTS printkit.devices(license integer REFERENCES printkit.keys,device text,PRIMARY KEY(license,device))',
- 'CREATE TABLE IF NOT EXISTS printkit.events(id serial PRIMARY KEY,license integer,action text,at bigint)'
+ 'CREATE TABLE IF NOT EXISTS printkit.events(id serial PRIMARY KEY,license integer,action text,at bigint)',
+ `ALTER TABLE printkit.keys ADD COLUMN IF NOT EXISTS modules text[] NOT NULL DEFAULT '{}', ADD COLUMN IF NOT EXISTS plan text NOT NULL DEFAULT 'legacy', ADD COLUMN IF NOT EXISTS credits integer NOT NULL DEFAULT 0`,
+ `CREATE TABLE IF NOT EXISTS printkit.usage(license integer REFERENCES printkit.keys, ref text, device text, feature text, cost integer, day integer, state text, created bigint, PRIMARY KEY(license,ref))`
 ];
 export async function run(db,action,d,auth,config){
  const now=Math.floor(Date.now()/1000);
@@ -18,32 +21,58 @@ export async function run(db,action,d,auth,config){
   const {key,device,nonce}=d;
   requireValid(typeof key==='string'&&/^PKT-[a-f0-9]{40}$/.test(key)&&[device,nonce].every(x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x)));
   const [r]=await rows('SELECT * FROM printkit.keys WHERE digest=$1 FOR UPDATE',digest(key));
-  if(!r||r.revoked||r.expiry<=now)return denied;
+  if(!r||r.revoked||r.expiry<=now||(!d.operation&&r.plan!=='legacy'))return denied;
   const devices=await rows('SELECT device FROM printkit.devices WHERE license=$1',r.id);
   if(!devices.some(x=>x.device===device)){
    if(devices.length>=r.seats)return denied;
    await rows('INSERT INTO printkit.devices VALUES($1,$2)',r.id,device);
   }
-  const body=JSON.stringify({id:r.id,product:'PrintKit',device,nonce,issued:now,until:Math.min(Number(r.expiry),now+604800)});
+  if(devices.length>r.seats)return denied;
+  const account=await meter(rows,r,d,now);
+  const body=JSON.stringify({account,id:r.id,product:'PrintKit',device,nonce,issued:now,until:Math.min(Number(r.expiry),now+604800)});
   return {data:{body,sig:sign(null,Buffer.from(body),config.key).toString('hex')}};
  }
  if(!/^[a-f0-9]{64}$/.test(config.hash)||!timingSafeEqual(Buffer.from(config.hash),Buffer.from(digest(auth||''))))return denied;
  if(action==='list')return {data:{
-  rows:await rows('SELECT id,suffix,expiry::float8 AS expiry,seats,revoked,name,phone,email,note,(SELECT count(*)::int FROM printkit.devices WHERE license=k.id) used FROM printkit.keys k ORDER BY id DESC'),
+  rows:await rows('SELECT id,modules,plan,credits,suffix,expiry::float8 AS expiry,seats,revoked,name,phone,email,note,(SELECT count(*)::int FROM printkit.devices WHERE license=k.id) used FROM printkit.keys k ORDER BY id DESC'),
   events:await rows('SELECT license,action,at::float8 AS at FROM printkit.events ORDER BY id DESC LIMIT 100')
  }};
  let id=d.id,key;
  if(action==='create'){
+  d.plan??='pro';
+  if(d.plan==='trial')d.days=7;
   key=keygen();
   [{id}]=await rows('INSERT INTO printkit.keys(digest,suffix,expiry,seats) VALUES($1,$2,$3,$4) RETURNING id',digest(key),key.slice(-6),now+86400*int(d.days,36500),int(d.seats,999));
  }else requireValid((await rows('SELECT id FROM printkit.keys WHERE id=$1 FOR UPDATE',int(id,2147483647))).length);
  switch(action){
+ case 'topup':{
+  requireValid(packs.includes(d.amount)&&/^[a-f0-9]{32}$/.test(d.ref));
+  const added=await rows("INSERT INTO printkit.usage VALUES($1,$2,'admin','topup',$3,0,'added',$4) ON CONFLICT DO NOTHING RETURNING ref",id,d.ref,d.amount,now);
+  if(!added.length)return {data:{id}};
+  await rows('UPDATE printkit.keys SET credits=credits+$2 WHERE id=$1',id,d.amount);
+  action='Nạp +'+d.amount+' Credit';break;
+ }
  case 'edit':case 'create':{
+  if(d.plan&&!(action==='edit'&&d.plan==='legacy'&&(await rows('SELECT plan FROM printkit.keys WHERE id=$1',id))[0].plan==='legacy')){
+   requireValid(plans.includes(d.plan));
+   if(d.plan==='modules'){
+    requireValid(Array.isArray(d.modules)&&d.modules.length>0&&d.modules.every(x=>modules.includes(x)));
+    await rows('UPDATE printkit.keys SET modules=$2 WHERE id=$1',id,d.modules);
+   }
+   const [old]=await rows('SELECT plan,expiry FROM printkit.keys WHERE id=$1',id);
+   requireValid(action==='create'||d.plan!=='trial'||old.plan==='trial');
+   if(old.plan!==d.plan){
+    if(d.plan!=='business')requireValid((await rows('SELECT 1 FROM printkit.devices WHERE license=$1',id)).length<=1);
+    requireValid(!(await rows("SELECT 1 FROM printkit.usage WHERE license=$1 AND state='held' AND created>$2",id,now-1800)).length);
+    await rows('UPDATE printkit.keys SET plan=$2,seats=$3 WHERE id=$1',id,d.plan,d.plan==='business'?3:1);
+    if(action==='edit')action='Đổi gói '+d.plan;
+   }
+  }
   const name=text(d.name,120),email=text(d.email,160);
   requireValid(name&&(!email||/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)));
   await rows('UPDATE printkit.keys SET name=$2,phone=$3,email=$4,note=$5 WHERE id=$1',id,name,text(d.phone,40),email,text(d.note,800));break;
  }
- case 'renew':await rows('UPDATE printkit.keys SET expiry=greatest(expiry,$2)+$3::bigint WHERE id=$1',id,now,int(d.days,36500)*86400);break;
+ case 'renew':requireValid((await rows('SELECT plan FROM printkit.keys WHERE id=$1',id))[0].plan!=='trial');await rows('UPDATE printkit.keys SET expiry=greatest(expiry,$2)+$3::bigint WHERE id=$1',id,now,int(d.days,36500)*86400);break;
  case 'lock':case 'unlock':await rows('UPDATE printkit.keys SET revoked=$2 WHERE id=$1',id,Number(action==='lock'));break;
  case 'reset':
   await rows('DELETE FROM printkit.devices WHERE license=$1',id);

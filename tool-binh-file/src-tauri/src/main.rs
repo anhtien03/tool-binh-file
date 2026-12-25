@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod export;
 mod license;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::Manager;
@@ -34,10 +35,14 @@ async fn activate(app: tauri::AppHandle, key: String) -> Result<u64, String> {
 }
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![activate])
+        .invoke_handler(tauri::generate_handler![
+            activate,
+            export::account,
+            export::save_export
+        ])
         .setup(|app| {
             let config = &app.config().app.windows[0];
-            let window = tauri::WebviewWindowBuilder::from_config(app, config)?
+            let _window = tauri::WebviewWindowBuilder::from_config(app, config)?
                 .on_web_resource_request(|request, response| {
                     let path = request.uri().path();
                     if !matches!(path, "/" | "/index.html")
@@ -59,7 +64,7 @@ fn main() {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_secs(4));
-                    let ok = window.url().is_ok_and(|url| url.path() == "/app.html")
+                    let ok = _window.url().is_ok_and(|url| url.path() == "/app.html")
                         && UNTIL.load(Ordering::Acquire) > license::now();
                     handle.exit(if ok { 0 } else { 3 });
                 });

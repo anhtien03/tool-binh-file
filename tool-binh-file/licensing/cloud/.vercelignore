@@ -3,3 +3,7 @@ node_modules
 test.mjs
 .git
 .vercel
+
+ui.test.mjs
+v5.fixture.json
+v5.test.mjs

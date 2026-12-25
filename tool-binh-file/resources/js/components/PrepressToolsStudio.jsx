@@ -1,3 +1,5 @@
+import { desktop, saveBatch } from '../engine/desktopExport.js';
+import { numberingFeature } from '../engine/exportPolicy.mjs';
 import { planRanges, detectBlankPairs, sampleInk, templatePage, stackGrid } from '../engine/vdpRanges';
 import { embedReference, readNumberReference } from '../engine/vdpReference';
 import VdpRangePanel from './VdpRangePanel';
@@ -1002,7 +1004,8 @@ export default function PrepressToolsStudio({
     }
   };
 
-  const triggerSequentialChunkDownloads = async (chunks) => {
+  const triggerSequentialChunkDownloads = async (chunks,feature) => {
+    if(desktop)return saveBatch(chunks,feature);
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i];
       if (chunks.length > 1) {
@@ -1216,14 +1219,14 @@ export default function PrepressToolsStudio({
             bytes,
           });
         }
-        await triggerSequentialChunkDownloads(batchDownloads);
+        await triggerSequentialChunkDownloads(batchDownloads,numberingFeature(numBatches.length,numCutAndStack));
       } else {
         const outDoc = await buildPdfForBatches(numBatches, true);
         const outName = `${numCutAndStack && !sendToImpose ? 'CutStack_' : 'SoNhay_'}${base}.pdf`;
 
         if (sendToImpose && onSendToImpose) {
           const outBytes = await outDoc.save();
-          onSendToImpose(new File([outBytes], outName, { type: 'application/pdf' }));
+          onSendToImpose(Object.assign(new File([outBytes], outName, { type: 'application/pdf' }),{billingFeature:numBatches.length>1?'vdp':'basic'}));
         } else {
           const chunks = await splitPdfDocIntoRipChunks(outDoc, {
             chunkSizePages: exportChunkSizePages,
@@ -1232,7 +1235,7 @@ export default function PrepressToolsStudio({
               setProgressText(`Đang tách file RIP phần ${partIndex}/${totalParts} (${fileName})...`);
             },
           });
-          await triggerSequentialChunkDownloads(chunks);
+          await triggerSequentialChunkDownloads(chunks,numberingFeature(numBatches.length,numCutAndStack));
         }
       }
     } catch (e) {
@@ -1414,7 +1417,7 @@ export default function PrepressToolsStudio({
       const outName = `${vdpCutAndStack && !sendToImpose ? 'CutStack_VDP_' : 'VDP_'}${base}.pdf`;
       if (sendToImpose && onSendToImpose) {
         const outBytes = await outDoc.save();
-        onSendToImpose(new File([outBytes], outName, { type: 'application/pdf' }));
+        onSendToImpose(Object.assign(new File([outBytes], outName, { type: 'application/pdf' }),{billingFeature:'vdp'}));
       } else {
         const chunks = await splitPdfDocIntoRipChunks(outDoc, {
           chunkSizePages: exportChunkSizePages,
@@ -1423,7 +1426,7 @@ export default function PrepressToolsStudio({
             setProgressText(`Đang tách file RIP phần ${partIndex}/${totalParts} (${fileName})...`);
           },
         });
-        await triggerSequentialChunkDownloads(chunks);
+        await triggerSequentialChunkDownloads(chunks,numberingFeature(2,vdpCutAndStack));
       }
     } catch (e) {
       console.error(e);

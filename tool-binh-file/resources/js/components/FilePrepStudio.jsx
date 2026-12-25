@@ -1,3 +1,4 @@
+import { saveAnchor } from '../engine/desktopExport.js';
 import React, { useState, useEffect, useRef } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
@@ -1167,7 +1168,7 @@ export default function FilePrepStudio({
           a.href = url;
           a.download = `Tach_${safeChunk}tr_${base}.zip`;
           document.body.appendChild(a);
-          a.click();
+          await saveAnchor(a,'basic');
           a.remove();
           URL.revokeObjectURL(url);
         } else {
@@ -1178,7 +1179,7 @@ export default function FilePrepStudio({
           a.href = url;
           a.download = onlyPart.name || `Tach_${base}.pdf`;
           document.body.appendChild(a);
-          a.click();
+          await saveAnchor(a,'basic');
           a.remove();
           URL.revokeObjectURL(url);
         }
@@ -1230,7 +1231,7 @@ export default function FilePrepStudio({
         a.href = url;
         a.download = outName;
         document.body.appendChild(a);
-        a.click();
+        await saveAnchor(a,'basic');
         a.remove();
         URL.revokeObjectURL(url);
       }

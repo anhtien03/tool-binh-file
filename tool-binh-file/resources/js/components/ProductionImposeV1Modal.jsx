@@ -1,3 +1,4 @@
+import { saveAnchor } from '../engine/desktopExport.js';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { createResourceStore } from '../engine/resourceStore.js';
 import { PRODUCTION_PROFILES } from '../engine/batchImpositionAdapter.js';
@@ -282,7 +283,7 @@ export default function ProductionImposeV1Modal({
     }
   };
 
-  const downloadResource = (kind) => {
+  const downloadResource = async (kind) => {
     if (!exportResult || !storeRef.current) return;
     const canRelease = exportResult.releaseAllowed || (exportResult.warningApprovalRequired && warningAccepted);
     if (!canRelease) return;
@@ -305,7 +306,7 @@ export default function ProductionImposeV1Modal({
         ? `PrintKitV1_IN_${base}_${sheetWidthMm}x${sheetHeightMm}_${copiesPerSheet}tem.pdf`
         : `PrintKitV1_BE_${base}_${sheetWidthMm}x${sheetHeightMm}_${copiesPerSheet}tem.pdf`;
     document.body.appendChild(a);
-    a.click();
+    await saveAnchor(a,'contour');
     a.remove();
     if (manualRevoke) setTimeout(() => URL.revokeObjectURL(url), 5000);
   };

@@ -45,7 +45,7 @@ fn protect(data: &[u8], encrypt: bool) -> Result<Vec<u8>> {
         Ok(copy)
     }
 }
-fn random() -> Result<String> {
+pub fn random() -> Result<String> {
     let mut b = [0; 32];
     getrandom::fill(&mut b).map_err(|_| IO)?;
     Ok(hex::encode(b))
@@ -80,6 +80,16 @@ fn verify(token: &Value, pk: &str, device: &str, nonce: Option<&str>, time: u64)
     Ok(until)
 }
 pub fn check(dir: &Path, input: String) -> Result<u64> {
+    request(dir, input, "status", "", "").map(|x| x.0)
+}
+
+pub fn request(
+    dir: &Path,
+    input: String,
+    op: &str,
+    id: &str,
+    feature: &str,
+) -> Result<(u64, Value)> {
     let url = option_env!("PRINTKIT_API").unwrap_or("");
     if !(url.starts_with("https://")
         || cfg!(debug_assertions) && url == "http://127.0.0.1:47831/activate")
@@ -117,7 +127,7 @@ pub fn check(dir: &Path, input: String) -> Result<u64> {
     let response = ureq::Agent::new_with_config(config)
         .post(url)
         .header("Content-Type", "application/json")
-        .send(json!({"key":key,"device":device,"nonce":nonce}).to_string());
+        .send(json!({"key":key,"device":device,"nonce":nonce,"operation":op,"ref":id,"feature":feature}).to_string());
     let (token, online) = match response {
         Ok(mut r) if r.status() == 200 => {
             let bytes = r
@@ -137,17 +147,29 @@ pub fn check(dir: &Path, input: String) -> Result<u64> {
             }
             return Err("Key bị thu hồi, hết hạn, không đúng hoặc đã đủ số máy.");
         }
-        Err(_) if auto && old["last"].as_u64().is_some_and(|last| last <= now() + 120) => {
+        Err(_)
+            if op == "status"
+                && auto
+                && old["last"].as_u64().is_some_and(|last| last <= now() + 120) =>
+        {
             (old["token"].clone(), false)
         }
         _ => return Err("Không kết nối được máy chủ kích hoạt."),
     };
     let until = verify(&token, pk, &device, online.then_some(nonce.as_str()), now())?;
-    let cache = json!({"key":key,"device":device,"token":token,"last":now()});
-    let tmp = dir.join("license.tmp");
-    fs::write(&tmp, protect(cache.to_string().as_bytes(), true)?).map_err(|_| IO)?;
-    fs::rename(tmp, file).map_err(|_| IO)?;
-    Ok(until)
+    if op == "status" {
+        let cache = json!({"key":key,"device":device,"token":token,"last":now()});
+        let tmp = dir.join("license.tmp");
+        fs::write(&tmp, protect(cache.to_string().as_bytes(), true)?).map_err(|_| IO)?;
+        fs::rename(tmp, file).map_err(|_| IO)?;
+    }
+    let claims: Value =
+        serde_json::from_str(token["body"].as_str().ok_or(BAD)?).map_err(|_| BAD)?;
+    let a = &claims["account"];
+    if op != "status" && (a["operation"] != op || a["ref"] != id) {
+        return Err("Máy chủ chưa hỗ trợ Credit V5.");
+    }
+    Ok((until, a.clone()))
 }
 
 #[cfg(test)]
