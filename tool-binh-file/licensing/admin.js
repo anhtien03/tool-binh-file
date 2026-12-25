@@ -8,7 +8,7 @@ document.querySelectorAll('[data-icon]').forEach(el=>el.innerHTML=icon(el.datase
 const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const date=t=>new Date(t*1000).toLocaleDateString('vi-VN',{day:'2-digit',month:'2-digit',year:'numeric'});
 const code=id=>'PK-'+String(id).padStart(4,'0');
-const actions={create:'Tạo key',edit:'Sửa thông tin',renew:'Gia hạn',lock:'Khóa key',unlock:'Mở khóa',reset:'Reset máy',rotate:'Reset và đổi key'};
+const actions={reissue:'Cấp lại key',create:'Tạo key',edit:'Sửa thông tin',renew:'Gia hạn',lock:'Khóa key',unlock:'Mở khóa',reset:'Reset máy',rotate:'Reset và đổi key'};
 let view='keys',page=1,rows=[],events=[],timer;
 const dialog=$('dialog');
 async function api(data){
@@ -20,6 +20,9 @@ function notice(s){clearTimeout(timer);$('#toast').textContent=s;$('#toast').hid
 async function refresh(){
  try{({rows,events}=await api({action:'list'}));render()}
  catch(e){$('#subtitle').textContent=e.message;notice(e.message)}
+}
+function copyControl(value,label,mask=''){
+ return '<button type="button" class="quick-copy" data-copy="'+esc(value)+'" title="'+label+'" aria-label="'+label+' '+esc(value)+'"><span>'+mask+esc(value)+'</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/></svg></button>';
 }
 function render(){
  const people=view==='people',log=view==='log',now=Date.now()/1000;
@@ -40,10 +43,12 @@ function render(){
  $('tbody').innerHTML=items.slice((page-1)*8,page*8).map(r=>{
  if(log)return '<tr><td>'+date(r.at)+'</td><td>'+new Date(r.at*1000).toLocaleTimeString('vi-VN')+'</td><td>'+code(r.license)+'</td><td>'+esc(r.name||'—')+'</td><td>'+esc(actions[r.action])+'</td></tr>';
  const name=r.name||'Chưa gán khách hàng',initials=name.split(/\s+/).slice(-2).map(w=>w[0]).join('').toUpperCase();
- const key=code(r.id)+(r.suffix?'<div class="muted">•••• '+esc(r.suffix)+'</div>':'');
+ const key=copyControl(code(r.id),'Sao chép mã khách')+
+  (r.plan?'<div class="muted">'+esc(r.plan)+' · '+r.credits+' Credit</div>':'')+
+  (r.suffix?'<div class="muted">'+copyControl(r.suffix.slice(-6),'Sao chép 6 ký tự cuối','•••• ')+'</div>':'');
  const color={'Đã khóa':'red','Đang dùng':'green','Chưa dùng':'gray','Hết hạn':'gold'}[state(r)];
  const info=people?[esc(r.email||'—'),key,esc(r.note?.slice(0,30)||'—')]:[key,r.used+' / '+r.seats,date(r.expiry)+(soon(r)?'<div class="muted">Còn '+Math.ceil((r.expiry-now)/86400)+' ngày</div>':''),'<span class="pill '+color+'">'+state(r)+'</span>'];
- return '<tr><td><div class="client"><span class="avatar">'+esc(initials)+'</span><div><b>'+esc(name)+'</b><div class="muted">'+esc(r.phone||'Chưa có SĐT')+'</div></div></div></td><td>'+info.join('</td><td>')+'</td><td><button data-id="'+r.id+'">'+(people?'Chỉnh sửa':'Quản lý')+'</button></td></tr>';
+ return '<tr><td><div class="client"><span class="avatar">'+esc(initials)+'</span><div><b>'+esc(name)+'</b><div class="muted">'+esc(r.phone||'Chưa có SĐT')+'</div></div></div></td><td>'+info.join('</td><td>')+'</td><td><div class="row-actions"><button type="button" class="reissue" data-reissue="'+r.id+'" title="Vô hiệu hóa key cũ và gỡ liên kết tất cả máy">Cấp lại key</button><button data-id="'+r.id+'">'+(people?'Chỉnh sửa':'Quản lý')+'</button></div></td></tr>';
  }).join('')||'<tr><td colspan="6">Chưa có dữ liệu phù hợp.</td></tr>';
 }
 function switchView(v){view=v;page=1;$('#q').value=$('#filter').value='';document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.view===v));render()}
@@ -62,6 +67,7 @@ function show(action,r={}){
  if(manage)html+=['edit','renew',r.revoked?'unlock':'lock','reset'].map(a=>'<button type="button" data-act="'+a+'">'+actions[a]+'</button>').join('');
  if(create||action==='edit')html='<label>Tên khách hàng<input name="name" required maxlength="120" value="'+esc(r.name)+'"></label><div class="pair"><label>Số điện thoại<input name="phone" maxlength="40" value="'+esc(r.phone)+'"></label><label>Email<input name="email" type="email" maxlength="160" value="'+esc(r.email)+'"></label></div><label>Ghi chú<textarea name="note" maxlength="800">'+esc(r.note)+'</textarea></label>'+(create?'<div class="pair">'+days+'<label>Số máy<input name="seats" type="number" value="1" min="1" max="999" required></label></div>':'');
  if(action==='renew')html+=days+'<p>Cộng từ ngày hết hạn hoặc từ hôm nay nếu đã hết hạn. Gia hạn giữ nguyên trạng thái khóa.</p>';
+ if(action==='reissue')html+='<p>Đang cấp lại key…</p>';
  if(action==='reset')html+='<p>Gỡ tất cả máy. Nếu giữ nguyên key, máy cũ có thể tự kích hoạt lại. Giấy phép ngoại tuyến còn hiệu lực tối đa 7 ngày.</p><label><input type="checkbox" name="rotate" checked> Cấp key mới và vô hiệu hóa key cũ</label>';
  if(action==='lock')html+='<p>Ngừng cấp quyền cho tất cả máy khi xác thực lại. Máy ngoại tuyến có thể tiếp tục dùng tối đa 7 ngày.</p>';
  if(action==='unlock')html+='<p>Cho phép kích hoạt lại nếu key còn hạn.</p>';
@@ -74,12 +80,13 @@ function show(action,r={}){
  for(const k of ['days','seats'])if(k in d)d[k]=Number(d[k]);
  $('#save').disabled=$('#cancel').disabled=$('#close').disabled=true;dialog.oncancel=e=>e.preventDefault();
  try{
- const result=await api({...d,action,id:r.id,rotate:!!d.rotate});
+ const result=await api(action==='reissue'?{action:'reset',id:r.id,rotate:true}:{...d,action,id:r.id,rotate:!!d.rotate});
  if(result.key){
  $('h2').textContent='Key mới · '+code(result.id);
  $('#fields').innerHTML='<p>Chỉ hiển thị một lần. Hãy sao chép và lưu key trước khi đóng.</p><input id="secret" readonly aria-label="Key mới"><button type="button" id="copy">Sao chép key</button>';
+ if(action==='reissue')$('#fields p').textContent='Đã cấp lại key cho '+r.name+'. Key cũ không thể kích hoạt lại. Các máy cần nhập key mới. Hãy sao chép trước khi đóng vì key chỉ hiển thị một lần.';
  $('#secret').value=result.key;
- $('#copy').onclick=async()=>{try{await navigator.clipboard.writeText(result.key);$('#copy').textContent='Đã sao chép'}catch{$('#secret').select()}};
+ $('#copy').onclick=async()=>{try{await navigator.clipboard.writeText(result.key);$('#copy').textContent='Đã sao chép'}catch{$('#secret').select();$('#copy').textContent='Nhấn Ctrl+C để sao chép'}};
  $('#save').style.display='none';$('#cancel').textContent='Đóng';$('form').onsubmit=e=>e.preventDefault();
  }else{dialog.close();notice(actions[action]+' thành công')}
  await refresh();
@@ -88,6 +95,20 @@ function show(action,r={}){
  };
 }
 dialog.onclose=()=>{$('#fields').replaceChildren()};
-$('tbody').onclick=e=>{const id=Number(e.target.dataset.id);if(id)show(view==='people'?'edit':'manage',rows.find(r=>r.id===id))};
+$('tbody').onclick=async e=>{
+ const button=e.target.closest('button');
+ if(!button||dialog.open)return;
+ if(button.dataset.copy){
+  try{await navigator.clipboard.writeText(button.dataset.copy);notice('Đã sao chép '+button.dataset.copy)}
+  catch{notice('Không thể sao chép. Hãy cấp quyền truy cập bộ nhớ tạm.')}
+  return;
+ }
+ const row=rows.find(r=>r.id===Number(button.dataset.reissue||button.dataset.id));
+ if(!row)return;
+ if(button.dataset.reissue){
+  show('reissue',row);
+  dialog.querySelector('form').requestSubmit();
+ }else show(view==='people'?'edit':'manage',row);
+};
 $('#new').onclick=()=>show('create');
 refresh();

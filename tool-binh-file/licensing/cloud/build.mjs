@@ -9,7 +9,6 @@ writeFileSync('public/admin.css',read('css')+'[hidden]{display:none!important}di
 let js=read('js').replace(/const token=[\s\S]*?history.replaceState[^;]+;/,'let token;').replace("fetch('/api'","fetch('/api/license'").replace('Hãy mở lại từ PrintKit Admin.cmd.','Mã quản trị không đúng.').replaceAll("$('form')","$('dialog form')").replace(/refresh\(\);\s*$/,'');
 js=js.replace("const actions={","const actions={topup:'Nạp Credit',")
 .replace('esc(actions[r.action])','esc(actions[r.action]||r.action)')
-.replace("const key=code(r.id)+","const key=code(r.id)+'<div class=muted>'+esc(r.plan)+' · '+r.credits+' Credit</div>'+")
 .replace("['edit','renew',","['edit','topup',...(r.plan==='trial'?[]:['renew']),")
 .replace(" $('#fields').innerHTML=html;",readFileSync('plans.js','utf8')+"\n $('#fields').innerHTML=html;")
 .replace("for(const k of ['days','seats'])","if(d.plan==='modules')d.modules=new FormData(e.target).getAll('modules'); if(action==='topup')d.ref=paymentId; for(const k of ['days','seats','amount'])");
