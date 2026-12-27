@@ -1,3 +1,5 @@
+import {smartPalette} from './smartStickerColor.js';
+const paletteCache=new WeakMap();
 /**
  * PrintKit — Contour Bleed Color Fill / Edge-Extend Helper (Additive UI/Preview & Export Helper)
  *
@@ -2626,36 +2628,24 @@ function paintStickerBleedZone(
                 return sampleStickerDominantArtColor(sourceCanvas, cutPolyMm, totalWmm, totalHmm, fallbackHex);
               }
 
-              /** Resolve a manual override before sampling the sticker's bleed color (with cluster-level color harmonization for identical Master Dies). */
+              /** Manual colors are keyed by component. The automatic palette is shared by this sheet. */
               export function resolvePerStickerHex(rawCanvas, cutPolyMm, idx, sizeMm, perStickerColors, fallbackHex, allContoursMm = null) {
                 const cIdx = cutPolyMm?.compIdx !== undefined ? cutPolyMm.compIdx : idx;
-                const override = perStickerColors?.[cIdx] || perStickerColors?.[idx];
+                const override = perStickerColors?.[cIdx];
                 if (typeof override === 'string' && override.startsWith('#') && override.length >= 4) {
                   return override;
                 }
-                const ownHex = sampleStickerBleedColor(rawCanvas, cutPolyMm, sizeMm.w, sizeMm.h, fallbackHex || '#ffffff');
-                const clusterId = cutPolyMm?.canonicalShape?.masterClusterId;
-                if (clusterId && Array.isArray(allContoursMm) && allContoursMm.length > 1) {
-                  const [r0, g0, b0] = parseHexToRgbTuple(ownHex, [255, 255, 255]);
-                  const peers = [];
-                  for (let j = 0; j < allContoursMm.length; j++) {
-                    const peer = allContoursMm[j];
-                    if (!peer || peer.canonicalShape?.masterClusterId !== clusterId) continue;
-                    const pHex = sampleStickerBleedColor(rawCanvas, peer, sizeMm.w, sizeMm.h, fallbackHex || '#ffffff');
-                    const [pr, pg, pb] = parseHexToRgbTuple(pHex, [255, 255, 255]);
-                    if (Math.max(Math.abs(pr - r0), Math.abs(pg - g0), Math.abs(pb - b0)) <= 18) {
-                      peers.push([pr, pg, pb]);
-                    }
-                  }
-                  if (peers.length >= 2) {
-                    const med = (ch) => {
-                      const arr = peers.map((t) => t[ch]).sort((a, b) => a - b);
-                      return arr[Math.floor(arr.length / 2)];
-                    };
-                    return rgbToHexStr(med(0), med(1), med(2));
-                  }
+                const legacy=poly=>sampleStickerBleedColor(rawCanvas,poly,sizeMm.w,sizeMm.h,fallbackHex||'#ffffff');
+                if(!rawCanvas||!cutPolyMm)return legacy(cutPolyMm);
+                const sheet=allContoursMm?.[idx]===cutPolyMm?allContoursMm:[cutPolyMm];
+                let entry=paletteCache.get(sheet);
+                if(!entry||entry.canvas!==rawCanvas||entry.w!==sizeMm.w||entry.h!==sizeMm.h||
+                    entry.fallback!==fallbackHex||entry.colors.length!==sheet.length){
+                  const colors=smartPalette(rawCanvas,sheet,sizeMm,legacy,resampleClosedPolyMm,computeInwardNormalsMm);
+                  entry={canvas:rawCanvas,w:sizeMm.w,h:sizeMm.h,fallback:fallbackHex,colors};
+                  paletteCache.set(sheet,entry);
                 }
-                return ownHex;
+                return entry.colors[sheet===allContoursMm?idx:0];
               }
 
               /**

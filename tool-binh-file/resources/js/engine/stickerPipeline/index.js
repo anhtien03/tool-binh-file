@@ -152,6 +152,7 @@ export function runStickerCutlinePipeline(srcCanvas, pageWmm, pageHmm, opts = {}
     maxDim = null,
     clampNeighborBleeds = true,
     autoSplitTouching = false,
+    protectMajorStickers = false,
     hasManualBrushErase = false,
     includeDebugSnapshot = false,
     disableBaseCache = false,
@@ -206,6 +207,7 @@ export function runStickerCutlinePipeline(srcCanvas, pageWmm, pageHmm, opts = {}
     round4(effMinHoleAreaMm2),
     round4(effMergeGapMm),
     autoSplitTouching ? 1 : 0,
+    protectMajorStickers ? 1 : 0,
     Number(smoothLevel) ?? 1,
     detailMode || 'standard',
     Number.isFinite(Number(cornerAngleDeg)) ? round4(Number(cornerAngleDeg)) : 'auto',
@@ -274,6 +276,7 @@ export function runStickerCutlinePipeline(srcCanvas, pageWmm, pageHmm, opts = {}
       minAreaMm2: minOuterAreaMm2,
       mergeGapMm: effMergeGapMm,
       autoSplitTouching: Boolean(autoSplitTouching),
+      protectMajorStickers,
     });
     tStage3 = nowMs() - t3;
 

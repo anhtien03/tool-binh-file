@@ -1741,7 +1741,7 @@ export function groupStickerObjects(
   prep,
   pageWmm,
   pageHmm,
-  { minAreaMm2 = 8.0, mergeGapMm = 0.35, autoSplitTouching = false } = {}
+  { minAreaMm2 = 8.0, mergeGapMm = 0.35, autoSplitTouching = false, protectMajorStickers = false } = {}
 ) {
   const { binMask, field, isExteriorBg, pw, ph, pad, hasTransparency } = seg;
   const { rgba, sw, sh } = prep;
@@ -1875,7 +1875,7 @@ export function groupStickerObjects(
     return r;
   };
 
-  const splitGuardActive = Boolean(autoSplitTouching || autoSplitCount > 0);
+  const splitGuardActive = Boolean(protectMajorStickers || autoSplitTouching || autoSplitCount > 0);
   const unite = (a, b) => {
     const ra = find(a);
     const rb = find(b);

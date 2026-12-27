@@ -891,8 +891,54 @@ export default function BleedAndContourStudio({
 
     // Fast path (0ms): restore 300 DPI page cache + vector extraction + contours from shared workspace cache
     const cachedBleed = getCachedBleedStudioDoc(file);
+    // Clear the previous document before restoring only this file’s own edits.
+    manualMaskCanvasRef.current = null;
+    brushUndoStackRef.current = [];
+    editHistoryRef.current = [];
+    setUndoDepth(0);
+    setBrushStrokeCount(0);
+    setManualMaskRevision(0);
+    setSplitStrokesMm([]);
+    setMergedGroups([]);
+    setSelectedStickerIndices([]);
+    setPerStickerOverrides({});
+    setPerStickerBleedColors({});
+    setApprovedCustomCuts({});
+    setBezierDraft(null);
+    setSpanReplaceDraft(null);
+    setRegionBoolDraft(null);
+    setVectorSplitDraft(null);
+
+    setBleedCompleted(false);
+    setApprovedContourSig('');
+    const imageDefaults = () => {
+      setInputMode('multi');
+      setAutoSplitTouching(true);
+      setMergeGapMm(0.35);
+      setDielineMode(DIELINE_MODES.PNG_ALPHA);
+      setOffsetMm(0);
+      setBleedOffsetMm(2);
+      setShowBleedContour(true);
+      setContourBleedFillMode('per_sticker');
+      setContourBleedColorHex('#f2ead3');
+      setCornerRadiusMm(0);
+      setAlphaThreshold(116);
+      setMinAreaMm2(8);
+      setDetailMode('standard');
+      setSmoothLevel(1);
+      setSimplifyMm(0.18);
+      setCornerAngleDeg(130);
+      setShapeMode('auto');
+      setShadowRemovalMode('keep');
+      setWhiteBgThreshold(255);
+    };
     const restoreSavedStudioEdits = (saved) => {
       if (!saved) return;
+      if (saved.simplifyMm !== undefined) setSimplifyMm(saved.simplifyMm);
+      if (saved.cornerAngleDeg !== undefined) setCornerAngleDeg(saved.cornerAngleDeg);
+      if (saved.shapeMode !== undefined) setShapeMode(saved.shapeMode);
+      if (saved.shadowRemovalMode !== undefined) setShadowRemovalMode(saved.shadowRemovalMode);
+      if (saved.whiteBgThreshold !== undefined) setWhiteBgThreshold(saved.whiteBgThreshold);
       if (saved.inputMode) setInputMode(saved.inputMode);
       if (saved.dielineMode) setDielineMode(saved.dielineMode);
       if (saved.alphaThreshold !== undefined) setAlphaThreshold(saved.alphaThreshold);
@@ -963,8 +1009,7 @@ export default function BleedAndContourStudio({
         setVectorImportResult(null);
         setForceRasterFallback(false);
         setConfirmedClipper2Union(false);
-        setDielineMode(cachedBleed.savedStudioState?.dielineMode || DIELINE_MODES.PNG_ALPHA);
-        setOffsetMm(cachedBleed.savedStudioState?.offsetMm ?? 0);
+        imageDefaults();
         setImagePlacementsMm([]);
         setTotalPdfPages(1);
         setActivePdfPage(1);
@@ -975,24 +1020,6 @@ export default function BleedAndContourStudio({
         return;
       }
     }
-
-    // Fresh file upload: clear previous file's manual edits & undo stack
-    manualMaskCanvasRef.current = null;
-    brushUndoStackRef.current = [];
-    editHistoryRef.current = [];
-    setUndoDepth(0);
-    setBrushStrokeCount(0);
-    setManualMaskRevision(0);
-    setSplitStrokesMm([]);
-    setMergedGroups([]);
-    setSelectedStickerIndices([]);
-    setPerStickerOverrides({});
-    setPerStickerBleedColors({});
-    setApprovedCustomCuts({});
-    setBezierDraft(null);
-    setSpanReplaceDraft(null);
-    setRegionBoolDraft(null);
-    setVectorSplitDraft(null);
 
     const tryRestoreFrameVerifiedCustomCuts = (fileObj, canvasW, canvasH, targetSizeMm) => {
       try {
@@ -1092,11 +1119,7 @@ export default function BleedAndContourStudio({
         c.height = img.height;
         c.getContext('2d', { willReadFrequently: true }).drawImage(img, 0, 0);
         // Cut-ready transparent PNGs AND multi-sticker white-bg sheets auto-activate flagship PNG_ALPHA smooth vector + Auto-Split mode + 0mm exact Cut Line + 2mm default bleed!
-        setDielineMode(DIELINE_MODES.PNG_ALPHA);
-        setOffsetMm(0);
-        setBleedOffsetMm(2);
-        setShowBleedContour(true);
-        setApprovedContourSig('');
+        imageDefaults();
         setRenderedCanvas(c);
         tryRestoreFrameVerifiedCustomCuts(file, c.width, c.height, resolvedSize);
         setCachedBleedStudioDoc(file, {
@@ -1145,6 +1168,11 @@ export default function BleedAndContourStudio({
       : null;
     cachedBleed.savedStudioState = {
       sizeMm,
+      simplifyMm,
+      cornerAngleDeg,
+      shapeMode,
+      shadowRemovalMode,
+      whiteBgThreshold,
       inputMode,
       dielineMode,
       alphaThreshold,
@@ -1196,6 +1224,11 @@ export default function BleedAndContourStudio({
     activePdfPage,
     pageStates,
     sizeMm,
+    simplifyMm,
+    cornerAngleDeg,
+    shapeMode,
+    shadowRemovalMode,
+    whiteBgThreshold,
     inputMode,
     dielineMode,
     alphaThreshold,
@@ -1517,6 +1550,7 @@ export default function BleedAndContourStudio({
             cornerAngleDeg,
             perStickerOverrides,
             clampNeighborBleeds: inputMode !== 'multi',
+            protectMajorStickers: inputMode === 'multi',
             autoSplitTouching: autoSplitTouching && inputMode === 'multi',
           });
           if (runSeq !== traceSeqRef.current) return;
@@ -3948,6 +3982,7 @@ export default function BleedAndContourStudio({
               type="button"
               onClick={() => {
                 setInputMode('multi');
+                setAutoSplitTouching(true);
                 setMergeGapMm(0.35);
                 setBleedCompleted(false);
               }}
@@ -4221,6 +4256,7 @@ export default function BleedAndContourStudio({
                       setInputMode('multi');
                       setDielineMode(DIELINE_MODES.PNG_ALPHA);
                       setAutoSplitTouching(true);
+                      setMergeGapMm(0.35);
                       setShowBleedContour(true);
                       if (bleedOffsetMm <= 0) setBleedOffsetMm(1.5);
                       if (contourBleedFillMode === 'off') setContourBleedFillMode('per_sticker');
@@ -4376,7 +4412,7 @@ export default function BleedAndContourStudio({
                           onChange={(e) => setContourBleedFillMode(e.target.value)}
                           className="h-7 bg-white border border-[#CBD5E1] rounded-md px-1.5 text-[10.5px] font-medium text-[#17212F]"
                         >
-                          <option value="per_sticker">Tự động (màu mép) — một màu mỗi tem</option>
+                          <option value="per_sticker">Nền thông minh · 1 màu mỗi tem</option>
                           <option value="edge_regions">Theo từng vùng màu ở mép</option>
                           <option value="solid">Màu tự chọn (chung)</option>
                           <option value="off">Chỉ nét đứt</option>
