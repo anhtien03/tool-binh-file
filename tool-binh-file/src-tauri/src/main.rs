@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 mod export;
 mod license;
+mod policy;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::Manager;
 static UNTIL: AtomicU64 = AtomicU64::new(0);
@@ -38,6 +39,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             activate,
             export::account,
+            export::quote_export,
+            export::cancel_export,
             export::save_export
         ])
         .setup(|app| {

@@ -1,5 +1,5 @@
 import { saveAnchor } from '../engine/desktopExport.js';
-import { contourFeature, highest } from '../engine/exportPolicy.mjs';
+import { contourFeature } from '../engine/exportPolicy.mjs';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import { PkIcon } from './PrintKitUI';
@@ -3520,7 +3520,7 @@ export default function BleedAndContourStudio({
 
       if (sendToImpose && onSendSplitStickersToImpose) {
         const fileObj = new File([bytes], outName, { type: 'application/pdf' });
-        onSendSplitStickersToImpose(Object.assign(fileObj,{billingFeature:inputMode!=='single'&&contoursMm.length>1?'split':bleedFeature}), preferredLayout);
+        onSendSplitStickersToImpose(Object.assign(fileObj,{billingFeature:{...bleedFeature,split:inputMode!=='single'&&contoursMm.length>1}}), preferredLayout);
         return;
       }
 
@@ -3530,7 +3530,7 @@ export default function BleedAndContourStudio({
       a.href = url;
       a.download = outName;
       document.body.appendChild(a);
-      await saveAnchor(a, highest(inputMode !== 'single' && contoursMm.length > 1 && 'split', bleedFeature));
+      await saveAnchor(a, {...bleedFeature,split:inputMode !== 'single' && contoursMm.length > 1});
       a.remove();
       URL.revokeObjectURL(url);
     } catch (err) {
@@ -5992,7 +5992,7 @@ export default function BleedAndContourStudio({
                         );
                       }
 
-                      onSendV1StickersToImpose({billingFeature:inputMode!=='single'&&contoursMm.length>1?'split':bleedFeature,
+                      onSendV1StickersToImpose({billingFeature:{...bleedFeature,split:inputMode!=='single'&&contoursMm.length>1},
                         pages: part.readyPages,
                         cleanArtworkCanvas: part.readyPages[0].cleanArtworkCanvas,
                         cleanArtworkBytes: part.readyPages[0].cleanArtworkBytes,
@@ -6062,7 +6062,7 @@ export default function BleedAndContourStudio({
                           }))
                         : null;
                     if (typeof onSendV1StickersToImpose === 'function') {
-                      onSendV1StickersToImpose({billingFeature:inputMode!=='single'&&contoursMm.length>1?'split':bleedFeature,
+                      onSendV1StickersToImpose({billingFeature:{...bleedFeature,split:inputMode!=='single'&&contoursMm.length>1},
                         cleanArtworkCanvas: paddedHandoff.canvas,
                         cleanArtworkBytes,
                         sourceSizeMm: paddedHandoff.sizeMm,

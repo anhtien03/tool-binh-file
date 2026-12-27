@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {PGlite} from '@electric-sql/pglite';
 import {schema} from './store.mjs';
 import {meter} from './meter.mjs';
-import {catalog,price,checkPlan,contourFeature,imposeFeature,numberingFeature} from '../../resources/js/engine/exportPolicy.mjs';
+import {catalog,price,checkPlan,contourFeature,imposeFeature,numberingFeature} from './policyOracle.mjs';
 const expected=JSON.parse(readFileSync(new URL('./v5.fixture.json',import.meta.url)));
 assert.equal(expected.length,40);
 assert.equal(catalog.length,40);

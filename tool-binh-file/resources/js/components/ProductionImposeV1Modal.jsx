@@ -308,7 +308,7 @@ export default function ProductionImposeV1Modal({
       const batch = [];
       if (pBytes) batch.push({ fileName: printName, bytes: pBytes });
       if (cBytes) batch.push({ fileName: cutName, bytes: cBytes });
-      if (batch.length) await saveBatch(batch, 'contour');
+      if (batch.length) await saveBatch(batch, {kind:'contour',original:false,fill:false,individual:false,split:false,vector:false,thru:false});
       return;
     }
     const rid = kind === 'print' ? exportResult.output?.print?.resourceId : exportResult.output?.cut?.resourceId;
@@ -326,7 +326,7 @@ export default function ProductionImposeV1Modal({
     a.href = url;
     a.download = kind === 'print' ? printName : cutName;
     document.body.appendChild(a);
-    await saveAnchor(a, 'contour');
+    await saveAnchor(a, {kind:'contour',original:false,fill:false,individual:false,split:false,vector:false,thru:false});
     a.remove();
     if (manualRevoke) setTimeout(() => URL.revokeObjectURL(url), 5000);
   };

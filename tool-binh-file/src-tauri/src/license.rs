@@ -169,7 +169,11 @@ pub fn request(
     if op != "status" && (a["operation"] != op || a["ref"] != id) {
         return Err("Máy chủ chưa hỗ trợ Credit V5.");
     }
-    Ok((until, a.clone()))
+    let mut account = a.clone();
+    if account.is_object() {
+        account["licenseId"] = claims["id"].clone();
+    }
+    Ok((until, account))
 }
 
 #[cfg(test)]

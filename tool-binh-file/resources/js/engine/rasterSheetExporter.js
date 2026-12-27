@@ -243,7 +243,7 @@ async function triggerBrowserDownload(bytes, filename, mimeType, feature) {
  * @returns {Promise<{ pageCount: number, downloadedFileName: string, format: 'png'|'jpg', dpi: number, warnings: string[] }>}
  */
 export async function exportPdfBytesAsRaster({
-  billingFeature='basic',
+  billingFeature={kind:'document'},
   pdfBytes,
   format = 'png',
   dpi = 300,

@@ -1,3 +1,4 @@
+import {desktop,saveFile} from './desktopExport.js';
 /**
  * PrintKit — Preset JSON Import/Export & Merge Portability
  *
@@ -153,6 +154,7 @@ export function downloadPresetsJson(presets, filename = 'printkit-presets.json',
     : 'printkit-presets.json';
 
   const json = exportPresetsToJsonString(presets, meta);
+  if(desktop)return saveFile(safeFilename,new Blob([json]),{kind:'settings'});
   const count = Array.isArray(presets) ? presets.length : 0;
 
   if (typeof document !== 'undefined' && typeof URL !== 'undefined') {

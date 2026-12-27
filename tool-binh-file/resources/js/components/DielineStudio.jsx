@@ -419,7 +419,7 @@ export default function DielineStudio({
       a.href = url;
       a.download = `${tpl.code}_${params.L}x${params.W}x${params.H}mm.glb`;
       document.body.appendChild(a);
-      await saveAnchor(a,'model');
+      await saveAnchor(a,{kind:'model'});
       a.remove();
       URL.revokeObjectURL(url);
     } catch (err) {
@@ -446,7 +446,7 @@ export default function DielineStudio({
           ? `BinhKhuon_${tpl.code}_${dielineSheetPlan.count}up_${dielineSheetPlan.sheetDim.width}x${dielineSheetPlan.sheetDim.height}.pdf`
           : `${tpl.code}_${params.L}x${params.W}x${params.H}mm.pdf`;
       document.body.appendChild(a);
-      await saveAnchor(a,'dieline');
+      await saveAnchor(a,{kind:'dieline'});
       a.remove();
       URL.revokeObjectURL(url);
     } finally {
@@ -462,7 +462,7 @@ export default function DielineStudio({
     a.href = url;
     a.download = `${tpl.code}_${params.L}x${params.W}x${params.H}mm.svg`;
     document.body.appendChild(a);
-    await saveAnchor(a,'dieline');
+    await saveAnchor(a,{kind:'dieline'});
     a.remove();
     URL.revokeObjectURL(url);
   };

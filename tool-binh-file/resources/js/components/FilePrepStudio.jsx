@@ -1168,7 +1168,7 @@ export default function FilePrepStudio({
           a.href = url;
           a.download = `Tach_${safeChunk}tr_${base}.zip`;
           document.body.appendChild(a);
-          await saveAnchor(a,'basic');
+          await saveAnchor(a,{kind:'document'});
           a.remove();
           URL.revokeObjectURL(url);
         } else {
@@ -1179,7 +1179,7 @@ export default function FilePrepStudio({
           a.href = url;
           a.download = onlyPart.name || `Tach_${base}.pdf`;
           document.body.appendChild(a);
-          await saveAnchor(a,'basic');
+          await saveAnchor(a,{kind:'document'});
           a.remove();
           URL.revokeObjectURL(url);
         }
@@ -1231,7 +1231,7 @@ export default function FilePrepStudio({
         a.href = url;
         a.download = outName;
         document.body.appendChild(a);
-        await saveAnchor(a,'basic');
+        await saveAnchor(a,{kind:'document'});
         a.remove();
         URL.revokeObjectURL(url);
       }

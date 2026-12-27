@@ -1226,7 +1226,7 @@ export default function PrepressToolsStudio({
 
         if (sendToImpose && onSendToImpose) {
           const outBytes = await outDoc.save();
-          onSendToImpose(Object.assign(new File([outBytes], outName, { type: 'application/pdf' }),{billingFeature:numBatches.length>1?'vdp':'basic'}));
+          onSendToImpose(Object.assign(new File([outBytes], outName, { type: 'application/pdf' }),{billingFeature:numberingFeature(numBatches.length)}));
         } else {
           const chunks = await splitPdfDocIntoRipChunks(outDoc, {
             chunkSizePages: exportChunkSizePages,
@@ -1417,7 +1417,7 @@ export default function PrepressToolsStudio({
       const outName = `${vdpCutAndStack && !sendToImpose ? 'CutStack_VDP_' : 'VDP_'}${base}.pdf`;
       if (sendToImpose && onSendToImpose) {
         const outBytes = await outDoc.save();
-        onSendToImpose(Object.assign(new File([outBytes], outName, { type: 'application/pdf' }),{billingFeature:'vdp'}));
+        onSendToImpose(Object.assign(new File([outBytes], outName, { type: 'application/pdf' }),{billingFeature:numberingFeature(2)}));
       } else {
         const chunks = await splitPdfDocIntoRipChunks(outDoc, {
           chunkSizePages: exportChunkSizePages,

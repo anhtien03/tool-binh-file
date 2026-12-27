@@ -1,5 +1,4 @@
 import { desktop, saveAnchor, saveBatch, saveFile } from '../engine/desktopExport.js';
-import { imposeFeature } from '../engine/exportPolicy.mjs';
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import PdfCanvasPreview from './PdfCanvasPreview';
 import StickerPreflightPanel from './StickerPreflightPanel';
@@ -1571,8 +1570,7 @@ export default function PdfEditor() {
     if (!pdf?.bytes) return;
     if (desktop) {
       // The sample download contains the complete PDF, even when only one page is enabled for imposition.
-      const multi = (v1StickerPayload.pages?.length || 0) > 1 || (v1StickerPayload.contoursMm?.length || 0) > 1;
-      const feature = multi ? 'split' : v1StickerPayload.billingFeature || 'contour';
+      const feature = {kind:'samples',count:Math.max(1,v1StickerPayload.pages?.length||0,v1StickerPayload.contoursMm?.length||0),source:v1StickerPayload.billingFeature || 'contour'};
       return saveFile(pdf.name, pdf.bytes, feature).catch(err => setError(err.message));
     }
     const url = URL.createObjectURL(new Blob([pdf.bytes], { type: 'application/pdf' }));
@@ -2389,21 +2387,20 @@ export default function PdfEditor() {
   const exportFeature = (role='print') => {
     const sticker=mode==='sticker'||isV1StickerActive;
     const dims=isV1StickerActive?v1ActivePages.map(p=>[p.sourceSizeMm?.w,p.sourceSizeMm?.h]):pdfPages.map(p=>[p.trimWmm||p.mediaWmm,p.trimHmm||p.mediaHmm]);
-    const mixed=new Set(dims.filter(pair=>pair.every(x=>x>0)).map(pair=>pair.map(x=>Math.round(x*100)).join('x'))).size>1;
     const single=v1ActivePages.length===1&&v1ActivePages[0]?.contoursMm?.length===1;
     const source=v1StickerPayload?.billingFeature;
-    return imposeFeature({
+    return {kind:'impose',single,
       role,sticker,stack:collation==='cutAndStack'&&(mode==='grid'||sticker),
       sources:[...sourceFiles.map(s=>s.file?.billingFeature),
-        isV1StickerActive&&(single&&source?.includes('split')?'contour':source)],
-      mixed:mixed&&(sticker||mode==='grid'),
+        isV1StickerActive&&source].filter(Boolean),
+      dimensions:sticker||mode==='grid'?dims.filter(pair=>pair.every(x=>Number(x)>0)).map(pair=>pair.map(Number)):[],
       nest:(isV1StickerActive&&v1MultiShapeTrueNest)||stickerLayout==='nesting',
       sets:isV1StickerActive&&v1RepeatCompleteSetsActive,
-      quantity:isV1StickerActive&&v1IsSingleContourMode&&new Set(v1ActivePages.map(p=>v1PageRunCounts[p.pageNum]||1)).size>1,
+      runs:isV1StickerActive&&v1IsSingleContourMode?v1ActivePages.map(p=>Number(v1PageRunCounts[p.pageNum]||1)):[],
       duplex:stickerDuplexMirror,knife:stickerKnifeRole!==KNIFE_ROLES.KISS_CUT,
       optimized:toolpathPreset!=='original',
       vector:role==='package'&&[PRODUCTION_TARGETS.CAMERACUT,PRODUCTION_TARGETS.CORELDRAW].includes(productionTarget),
-    });
+    };
   };
   const handleExportProductionPackage = async () => {
     if (!isExportSynced) return;
@@ -2633,7 +2630,7 @@ export default function PdfEditor() {
 
   const handleExportV1PresetsJson = () => {
     if (v1Presets.length === 0) return;
-    downloadPresetsJson(v1Presets, 'printkit-presets.json', { source: 'PrintKit' });
+    Promise.resolve(downloadPresetsJson(v1Presets, 'printkit-presets.json', { source: 'PrintKit' })).catch(err=>setError(err.message));
     setV1PresetImportNote(`Đã xuất ${v1Presets.length} cấu hình mẫu (.json).`);
   };
 
@@ -2801,7 +2798,7 @@ export default function PdfEditor() {
     }
   };
 
-  const handleDownloadProductionReport = () => {
+  const handleDownloadProductionReport = async () => {
     if (!v1PlanState) return;
     const report = buildProductionReportV1(v1PlanState, v1LastExport);
     if (!report) return;
@@ -2812,7 +2809,7 @@ export default function PdfEditor() {
     a.href = url;
     a.download = `PrintKit_Report_${base}.json`;
     document.body.appendChild(a);
-    a.click();
+    await saveAnchor(a,{kind:'report'});
     a.remove();
     setTimeout(() => window.URL.revokeObjectURL(url), 5000);
   };
@@ -3755,7 +3752,7 @@ export default function PdfEditor() {
         activeMachineChoice,
       };
       const base = (v1StickerPayload?.sourceFileName || sourceFiles[0]?.file?.name || 'printkit-project').replace(/\.[^.]+$/i, '');
-      downloadPrintKitProject(
+      await downloadPrintKitProject(
         {
           settings,
           pageEdits: {

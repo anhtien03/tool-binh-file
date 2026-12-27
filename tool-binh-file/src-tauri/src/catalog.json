@@ -1,0 +1,162 @@
+[
+ [
+  "Bình theo lưới",
+  "basic"
+ ],
+ [
+  "Danh thiếp",
+  "basic"
+ ],
+ [
+  "Căn lề và dấu xén",
+  "basic"
+ ],
+ [
+  "Cùng kích thước",
+  "basic"
+ ],
+ [
+  "Khác kích thước",
+  "mixed"
+ ],
+ [
+  "Tối ưu số lượng từng mẫu",
+  "quantity"
+ ],
+ [
+  "Nhập ảnh PNG, JPG",
+  null
+ ],
+ [
+  "Nhập PDF có CutContour",
+  null
+ ],
+ [
+  "Tách mẫu từ một trang · Nhiều mẫu",
+  "split"
+ ],
+ [
+  "Tạo đường bế tự động",
+  "contour"
+ ],
+ [
+  "Bù xén một màu",
+  "contour"
+ ],
+ [
+  "Bù xén riêng từng mẫu",
+  "individual"
+ ],
+ [
+  "Xếp lưới và xoay 90°",
+  "basic"
+ ],
+ [
+  "Xếp tổ ong",
+  "basic"
+ ],
+ [
+  "True-Nest",
+  "nest"
+ ],
+ [
+  "Nhân đủ bộ",
+  "sets"
+ ],
+ [
+  "Số mặt in tem · Hai mặt",
+  "duplex"
+ ],
+ [
+  "Xuất PDF có đường bế · Tạo mới · giữ nguyên nét có sẵn miễn phí",
+  "contour"
+ ],
+ [
+  "Bế rớt và hai loại dao",
+  "knife"
+ ],
+ [
+  "Xuất SVG và DXF",
+  "vector"
+ ],
+ [
+  "Mô phỏng thứ tự cắt",
+  null
+ ],
+ [
+  "Tối ưu đường chạy",
+  "route"
+ ],
+ [
+  "Đường bế tự giao",
+  null
+ ],
+ [
+  "Kiểm tra tờ đã bình",
+  null
+ ],
+ [
+  "Xem vị trí lỗi",
+  null
+ ],
+ [
+  "Đánh số liên tiếp · Nhiều dãy",
+  "vdp"
+ ],
+ [
+  "Nhập bảng Excel",
+  "vdp"
+ ],
+ [
+  "Căn số theo mẫu PDF",
+  "vdp"
+ ],
+ [
+  "Cut & Stack",
+  "stack"
+ ],
+ [
+  "Xem khuôn 2D",
+  null
+ ],
+ [
+  "Bình nhiều khuôn",
+  "dieline"
+ ],
+ [
+  "Gập hộp 3D và ViewCube",
+  null
+ ],
+ [
+  "Chỉnh thiết kế từng mặt",
+  null
+ ],
+ [
+  "X-Ray và va chạm",
+  null
+ ],
+ [
+  "Cán màng, ép kim, UV",
+  null
+ ],
+ [
+  "Xuất PNG 4K",
+  "png4k"
+ ],
+ [
+  "Xuất mô hình GLB",
+  "model"
+ ],
+ [
+  "Xuất PDF khuôn 1:1",
+  "dieline"
+ ],
+ [
+  "Xuất PNG 2K",
+  "png2k"
+ ],
+ [
+  "PDF cơ bản",
+  "basic"
+ ]
+]

@@ -1,3 +1,4 @@
+import {desktop,saveFile} from './desktopExport.js';
 /**
  * PrintKit — `.printkit` Project Archive Engine (Phase 2 Item 6a)
  *
@@ -350,6 +351,7 @@ export function downloadPrintKitProject(payload, filename = 'project.printkit') 
     ? String(filename).trim()
     : `${String(filename || 'project').trim()}.printkit`;
 
+  if(desktop)return saveFile(safeName,bytes,{kind:'project'});
   if (typeof document !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
     const blob = new Blob([bytes], { type: 'application/octet-stream' });
     const url = URL.createObjectURL(blob);
