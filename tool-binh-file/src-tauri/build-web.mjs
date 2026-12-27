@@ -1,10 +1,11 @@
+import {compute} from './build-compute.mjs';
 import {build} from 'vite';
 import base from '../vite.vercel.config.js';
 import {cpSync,renameSync,appendFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 process.chdir(fileURLToPath(new URL('../',import.meta.url)));
 const outDir='src-tauri/web';
-await build({...base, configFile:false, publicDir:false, logLevel:'warn', build:{...base.build,outDir},plugins:[
+await build({...base, define:{...base.define,__PRINTKIT_COMPUTE__:JSON.stringify(compute)}, configFile:false, publicDir:false, logLevel:'warn', build:{...base.build,outDir},plugins:[
   ...base.plugins,{
     name:'printkit-desktop-assets', enforce:'pre',
     transformIndexHtml:{order:'pre',handler:html=>html.replace(/<link\b[^>]*https:\/\/fonts\.[^>]*>/g,'')},

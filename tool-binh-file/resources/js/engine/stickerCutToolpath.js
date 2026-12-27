@@ -1,3 +1,4 @@
+import {useRust,rustSolve} from './rustCompute.js';
 /**
  * PrintKit — stickerCutToolpath v2
  *
@@ -539,6 +540,7 @@ function solve(jobs, start, cost, cfg, deadline) {
   const identity = jobs.map((_, i) => i);
   if (jobs.length === 1) return chooseEntries(jobs, identity, startNode, cost);
   const nbrs = buildNeighbors(jobs.map(repPoint), cfg.neighbors);
+  if (useRust) return rustSolve(jobs,start,cfg,nbrs,deadline);
   const dependents = jobs.map(() => []);
   jobs.forEach((job, i) => job.requires.forEach((b) => dependents[b].push(i)));
   const seeds = [identity, greedyOrder(jobs, startNode, cost, nbrs)];

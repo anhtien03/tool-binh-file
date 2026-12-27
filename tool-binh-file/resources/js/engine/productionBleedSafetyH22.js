@@ -1,3 +1,4 @@
+import {useRust,rustDistance} from './rustCompute.js';
 /**
  * PrintKit Architecture V1 — Checkpoint H.2.2 Production BLEED Geometry & Color Safety
  *
@@ -364,6 +365,7 @@ export function polygonsInteriorOverlap(polyA, boundsA, polyB, boundsB) {
  * Uses mathematically lossless edge-bbox lower-bound pruning (0.000000mm approximation) for 50x speedup on large sheets.
  */
 export function exactDisjointPolygonDistanceMm(polyA, polyB) {
+  if (useRust) return rustDistance(polyA,polyB,false);
   const nA = polyA.length;
   const nB = polyB.length;
   if (!nA || !nB) return Infinity;

@@ -1,3 +1,4 @@
+import {useRust,rustDistance} from './rustCompute.js';
 /**
  * PrintKit Architecture V1 — True-Shape 2D Curve-to-Curve Multi-Angle Interlocking / Monkey Nesting Engine
  *
@@ -275,6 +276,7 @@ export function polygonMinDistanceMm(polyA, polyB) {
     return 0;
   }
 
+  if (useRust) return rustDistance(polyA,polyB,true);
   const ebMinX = new Float64Array(nB);
   const ebMaxX = new Float64Array(nB);
   const ebMinY = new Float64Array(nB);

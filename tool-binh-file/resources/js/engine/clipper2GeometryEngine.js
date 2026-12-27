@@ -1,3 +1,4 @@
+import {useRust,rustFlatten} from './rustCompute.js';
 /**
  * PrintKit Architecture V2 — Exact 64-bit Clipper2 Geometry Engine + Schneider Cubic Bézier Fitter
  *
@@ -134,6 +135,7 @@ export function flattenContourToPointsMm(contour, flatnessMm = 0.004) {
   const raw = [];
   const cmds = Array.isArray(contour.beziersMm) && contour.beziersMm.length >= 2 ? contour.beziersMm : null;
 
+  if (useRust) return rustFlatten(cmds,Array.isArray(contour)?contour:[],flatnessMm);
   if (cmds) {
     let cur = null;
     for (const cmd of cmds) {

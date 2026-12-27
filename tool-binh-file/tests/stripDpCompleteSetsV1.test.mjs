@@ -18,7 +18,7 @@ import { sampleLocalContourToPolygonMm, polygonMinDistanceMm } from '../resource
 import { computeParametricMarkLayout, SAFE_ZONE_CORNER_STYLES } from '../resources/js/engine/parametricMarkGeometry.js';
 
 const ARTIFACT_DIR = 'C:/Users/ACER/.gemini/antigravity/brain/7e28e361-28c5-49ca-8ac2-cb029626689e';
-const FIXTURE_20TEM = path.join(ARTIFACT_DIR, 'scratch', 'input_20tem.png');
+const FIXTURE_20TEM = process.env.PRINTKIT_20_PNG || path.join(ARTIFACT_DIR, 'scratch', 'input_20tem.png');
 const PT_TO_MM = 25.4 / 72;
 
 function decodePngRgba(buf) {
@@ -323,6 +323,12 @@ test('ACCEPTANCE-20TEM: 330x390mm, margin 10mm, circle5mm@10mm, bleed 2mm, CUT>=
   assert.equal(cutPaths.length, placements.length, 'Preview must carry exact 1:1 CUT path per placement');
   assert.equal(bleedPaths.length, placements.length, 'Preview must carry exact 1:1 BLEED path per placement');
 
+  assert.ok(csf.candidates.nesting.setsPerSheet >= 1, 'True-Nest must accept explicit bleed beyond trim');
+  if (process.env.PRINTKIT_COMPARE_160) {
+    if (process.env.PRINTKIT_NEST_EXPORT) assert.equal(csf.methodLabel,'True-Nest');
+    const { benchmark } = await import('./compare160.mjs');
+    await benchmark(placements, cutPaths);
+  }
   const geoSheet = plan.geometryReport?.sheets?.[0] || plan.geometryReport || {};
   const polys = cutPaths.map((cp, pi) => {
     const bp = bleedPaths[pi];

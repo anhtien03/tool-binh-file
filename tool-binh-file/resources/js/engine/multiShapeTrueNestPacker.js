@@ -1,3 +1,4 @@
+import {useRust,rustScan,rustMask} from './rustCompute.js';
 /**
  * PrintKit Architecture V1 — Multi-Shape True-Shape 2D Bitboard + Exact Vector Nesting Engine
  *
@@ -166,9 +167,13 @@ function translatePoly(poly, dx, dy) {
  * then dilate outward by `dilateMm` using exact 2-pass Euclidean distance transform.
  */
 function buildDilatedBitRows(polyMm, boxW, boxH, cellMm, dilateMm) {
-  const padCells = Math.max(1, Math.ceil((dilateMm + cellMm) / cellMm));
+  // Explicit bleed contours extend past the trim box, even at zero dilation.
+  let overhang = 0;
+  for (const [x,y] of polyMm) overhang = Math.max(overhang,-x,-y,x-boxW,y-boxH);
+  const padCells = Math.max(1, Math.ceil((dilateMm + cellMm + overhang) / cellMm));
   const gw = Math.max(2, Math.ceil(boxW / cellMm) + padCells * 2);
   const gh = Math.max(2, Math.ceil(boxH / cellMm) + padCells * 2);
+  if (useRust) return {mask:rustMask(polyMm,gw,gh,padCells,cellMm,dilateMm),gw,gh,padCells};
   const x0 = -padCells * cellMm;
   const y0 = -padCells * cellMm;
   const n = gw * gh;
@@ -823,6 +828,10 @@ export function packMultiShapeTrueNest({
       if (maxGx < minGxGlobal || maxGy < minGyGlobal) continue;
 
       const stride = Math.min(tpl.boxW, tpl.boxH) >= 32 ? 2 : 1;
+      if (useRust) {
+        rustScan(sheetBoard,tpl,[boardWords,boardHCells,minGxGlobal,minGyGlobal,maxGx,maxGy,stride,cellMm,tpl.boxW,tpl.boxH,sheetW,Number(gravityMode==='center_top')],topCands);
+        continue;
+      }
       let foundRotHit = false;
       let firstHitYmm = Infinity;
 
