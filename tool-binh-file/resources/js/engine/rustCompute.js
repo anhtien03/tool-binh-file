@@ -1,16 +1,50 @@
-// Build-time constant in Desktop, absent in the web build. Workers instantiate
-// their own module so synchronous geometry calls do not cross IPC boundaries.
+// Desktop and workers use the local native handler. Wasm is a test reference.
+const native = typeof __PRINTKIT_NATIVE__ !== 'undefined' && __PRINTKIT_NATIVE__;
+let dataBuffer,wordBuffer;
+// Reuse exact input only. Never cache a time-budgeted solver or board search.
+const cache=new Map();
+let cacheBytes=0;
+function exchange(op) {
+  if(op===3||op===4||dataBuffer.length>8192)return send(op);
+  const bytes=new Uint32Array(dataBuffer.buffer,0,dataBuffer.length*2);
+  let hash=op;
+  for(let i=0;i<bytes.length;i++)hash=Math.imul(hash^bytes[i],16777619);
+  const hit=cache.get(hash);
+  if(hit&&hit.op===op&&hit.bytes.length===bytes.length&&hit.bytes.every((v,i)=>v===bytes[i]))return hit.out;
+  const out=send(op);
+  const size=bytes.byteLength+out.length*8+128;
+  if(cacheBytes+size>16*1024*1024){cache.clear();cacheBytes=0}
+  cacheBytes+=size;
+  cache.set(hash,{op,bytes:bytes.slice(),out});
+  return out;
+}
+function send(op) {
+  const words=op===3?wordBuffer:null;
+  const packet=new Uint8Array(8+dataBuffer.byteLength+(words?.byteLength||0));
+  new Uint32Array(packet.buffer,0,2).set([op,dataBuffer.length]);
+  packet.set(new Uint8Array(dataBuffer.buffer,0,dataBuffer.byteLength),8);
+  if(words) packet.set(new Uint8Array(words.buffer),8+dataBuffer.byteLength);
+  if(typeof __PRINTKIT_TEST_NATIVE__ !== "undefined")return __PRINTKIT_TEST_NATIVE__(packet);
+  const req=new XMLHttpRequest();
+  req.open('POST','/compute.bin',false);
+  req.setRequestHeader('X-PrintKit','53');
+  req.send(packet);
+  if(req.status!==200)throw new Error('Không thể tính hình học trong PrintKit Desktop ('+req.status+').');
+  return JSON.parse(req.responseText);
+}
 const enabled = typeof __PRINTKIT_COMPUTE__ !== 'undefined';
 const core = enabled ? new WebAssembly.Instance(
   new WebAssembly.Module(Uint8Array.from(atob(__PRINTKIT_COMPUTE__), c => c.charCodeAt(0))),
   {env:{clock_ms:()=>performance.now()}}
 ).exports : null;
-export const useRust = enabled;
+export const useRust = native || enabled;
 function input(n) {
+  if(native)return dataBuffer=new Float64Array(n);
   const offset=core.floats(n);
   return new Float64Array(core.memory.buffer,offset,n);
 }
 function result(op) {
+  if(native)return exchange(op);
   const n=core.run(op);
   return input(n);
 }
@@ -28,7 +62,7 @@ export function rustFlatten(commands,points,tolerance) {
     if(cubic){data[i+3]=c.c1[0];data[i+4]=c.c1[1];data[i+5]=c.c2[0];data[i+6]=c.c2[1]}
     i+=7;
   }
-  if(i<data.length)core.floats(i);
+  if(i<data.length){if(native)dataBuffer=data.subarray(0,i);else core.floats(i)}
   const flat=result(1), out=[];
   for(let k=0;k<flat.length;k+=2)out.push([flat[k],flat[k+1]]);
   return out;
@@ -78,8 +112,8 @@ function pack(mask){
 export function rustScan(board,tpl,params,candidates){
   const cut=pack(tpl.probeCut), bleed=pack(tpl.probeBleed);
   const size=board.occForCut.length;
-  const offset=core.words(2*size+cut.length+bleed.length);
-  const u=new Uint32Array(core.memory.buffer,offset,2*size+cut.length+bleed.length);
+  const offset=native?0:core.words(2*size+cut.length+bleed.length);
+  const u=native?(wordBuffer=new Uint32Array(2*size+cut.length+bleed.length)):new Uint32Array(core.memory.buffer,offset,2*size+cut.length+bleed.length);
   u.set(board.occForCut);u.set(board.occForBleed,size);
   u.set(cut,2*size);u.set(bleed,2*size+cut.length);
   input(params.length).set(params);

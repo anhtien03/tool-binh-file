@@ -1,11 +1,11 @@
-import {compute} from './build-compute.mjs';
+import {writeFileSync} from 'node:fs';
 import {build} from 'vite';
 import base from '../vite.vercel.config.js';
 import {cpSync,renameSync,appendFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 process.chdir(fileURLToPath(new URL('../',import.meta.url)));
 const outDir='src-tauri/web';
-await build({...base, define:{...base.define,__PRINTKIT_COMPUTE__:JSON.stringify(compute)}, configFile:false, publicDir:false, logLevel:'warn', build:{...base.build,outDir},plugins:[
+await build({...base, define:{...base.define,__PRINTKIT_NATIVE__:"true"}, configFile:false, publicDir:false, logLevel:'warn', build:{...base.build,outDir},plugins:[
   ...base.plugins,{
     name:'printkit-desktop-assets', enforce:'pre',
     transformIndexHtml:{order:'pre',handler:html=>html.replace(/<link\b[^>]*https:\/\/fonts\.[^>]*>/g,'')},
@@ -21,6 +21,7 @@ for (const asset of ['fonts','printkit_icon.png','printkit_logo.png','pdf.worker
 for (const asset of ['cmaps','standard_fonts','wasm'])
   cpSync('node_modules/pdfjs-dist/'+asset,outDir+'/'+asset,{recursive:true});
 
+writeFileSync(outDir+'/compute.bin','PK53');
 renameSync(outDir+'/index.html',outDir+'/app.html');
 cpSync('src-tauri/activate.html',outDir+'/index.html');
 appendFileSync(outDir+'/app.html',`<script>

@@ -1775,51 +1775,50 @@ export function packTrueShapeInterlock({
       let bestCombSpanW = Infinity;
 
       for (let absStagger = staggerStep; absStagger <= bh * 0.78; absStagger += staggerStep) {
-        for (const sign of [-1, 1]) {
-          const staggerY = sign * absStagger;
-          const waveH = bh + absStagger;
-          if (waveH > usableH + 1e-3) continue;
+        // Each spacing test requires both signs. A tie keeps the first wave.
+        const staggerY = -absStagger;
+        const waveH = bh + absStagger;
+        if (waveH > usableH + 1e-3) continue;
 
-          let foundStepX = null;
-          const minStepX = Math.max(cutGap + SAFETY_EPS_MM, bw * 0.35);
-          for (let sx = minStepX; sx <= bw - 1.0; sx += 3.0) {
-            if (
-              isPairOffsetValid(rotA, rotA, sx, staggerY) &&
-              isPairOffsetValid(rotA, rotA, sx, -staggerY)
-            ) {
-              let fineSx = sx;
-              for (let f = sx - 0.3; f >= Math.max(minStepX, sx - 3.0); f -= 0.3) {
-                if (
-                  isPairOffsetValid(rotA, rotA, f, staggerY) &&
-                  isPairOffsetValid(rotA, rotA, f, -staggerY)
-                ) {
-                  fineSx = f;
-                } else {
-                  break;
-                }
+        let foundStepX = null;
+        const minStepX = Math.max(cutGap + SAFETY_EPS_MM, bw * 0.35);
+        for (let sx = minStepX; sx <= bw - 1.0; sx += 3.0) {
+          if (
+            isPairOffsetValid(rotA, rotA, sx, staggerY) &&
+            isPairOffsetValid(rotA, rotA, sx, -staggerY)
+          ) {
+            let fineSx = sx;
+            for (let f = sx - 0.3; f >= Math.max(minStepX, sx - 3.0); f -= 0.3) {
+              if (
+                isPairOffsetValid(rotA, rotA, f, staggerY) &&
+                isPairOffsetValid(rotA, rotA, f, -staggerY)
+              ) {
+                fineSx = f;
+              } else {
+                break;
               }
-              if (2 * fineSx + bw <= usableW + 1e-3 && !isPairOffsetValid(rotA, rotA, 2 * fineSx, 0)) {
-                const minEven2 = findTightestPositiveDx(rotA, rotA, 0, 2 * fineSx, 2 * maxNonOverlapX, 1.5);
-                if (minEven2 !== null) {
-                  fineSx = Math.max(fineSx, minEven2 * 0.5);
-                } else {
-                  continue;
-                }
-              }
-              foundStepX = r4(fineSx);
-              break;
             }
+            if (2 * fineSx + bw <= usableW + 1e-3 && !isPairOffsetValid(rotA, rotA, 2 * fineSx, 0)) {
+              const minEven2 = findTightestPositiveDx(rotA, rotA, 0, 2 * fineSx, 2 * maxNonOverlapX, 1.5);
+              if (minEven2 !== null) {
+                fineSx = Math.max(fineSx, minEven2 * 0.5);
+              } else {
+                continue;
+              }
+            }
+            foundStepX = r4(fineSx);
+            break;
           }
+        }
 
-          if (foundStepX === null) continue;
-          const kFit = Math.floor((usableW - bw + 1e-3) / foundStepX) + 1;
-          if (kFit < 2) continue;
-          const spanW = (kFit - 1) * foundStepX + bw;
-          if (kFit > bestCombCount || (kFit === bestCombCount && spanW + waveH * 0.5 < bestCombSpanW)) {
-            bestCombCount = kFit;
-            bestCombSpanW = spanW + waveH * 0.5;
-            bestCombWave = { stepX: foundStepX, staggerY, kFit };
-          }
+        if (foundStepX === null) continue;
+        const kFit = Math.floor((usableW - bw + 1e-3) / foundStepX) + 1;
+        if (kFit < 2) continue;
+        const spanW = (kFit - 1) * foundStepX + bw;
+        if (kFit > bestCombCount || (kFit === bestCombCount && spanW + waveH * 0.5 < bestCombSpanW)) {
+          bestCombCount = kFit;
+          bestCombSpanW = spanW + waveH * 0.5;
+          bestCombWave = { stepX: foundStepX, staggerY, kFit };
         }
       }
 
@@ -1935,51 +1934,50 @@ export function packTrueShapeInterlock({
       let bestVSpanH = Infinity;
 
       for (let absStagger = staggerStep; absStagger <= bw * 0.78; absStagger += staggerStep) {
-        for (const sign of [-1, 1]) {
-          const staggerX = sign * absStagger;
-          const waveW = bw + absStagger;
-          if (waveW > usableW + 1e-3) continue;
+        // Each spacing test requires both signs. A tie keeps the first wave.
+        const staggerX = -absStagger;
+        const waveW = bw + absStagger;
+        if (waveW > usableW + 1e-3) continue;
 
-          let foundStepY = null;
-          const minStepY = Math.max(cutGap + SAFETY_EPS_MM, bh * 0.35);
-          for (let sy = minStepY; sy <= bh - 1.0; sy += 3.0) {
-            if (
-              isPairOffsetValid(rotA, rotA, staggerX, sy) &&
-              isPairOffsetValid(rotA, rotA, -staggerX, sy)
-            ) {
-              let fineSy = sy;
-              for (let f = sy - 0.3; f >= Math.max(minStepY, sy - 3.0); f -= 0.3) {
-                if (
-                  isPairOffsetValid(rotA, rotA, staggerX, f) &&
-                  isPairOffsetValid(rotA, rotA, -staggerX, f)
-                ) {
-                  fineSy = f;
-                } else {
-                  break;
-                }
+        let foundStepY = null;
+        const minStepY = Math.max(cutGap + SAFETY_EPS_MM, bh * 0.35);
+        for (let sy = minStepY; sy <= bh - 1.0; sy += 3.0) {
+          if (
+            isPairOffsetValid(rotA, rotA, staggerX, sy) &&
+            isPairOffsetValid(rotA, rotA, -staggerX, sy)
+          ) {
+            let fineSy = sy;
+            for (let f = sy - 0.3; f >= Math.max(minStepY, sy - 3.0); f -= 0.3) {
+              if (
+                isPairOffsetValid(rotA, rotA, staggerX, f) &&
+                isPairOffsetValid(rotA, rotA, -staggerX, f)
+              ) {
+                fineSy = f;
+              } else {
+                break;
               }
-              if (2 * fineSy + bh <= usableH + 1e-3 && !isPairOffsetValid(rotA, rotA, 0, 2 * fineSy)) {
-                const minEven2 = findTightestPositiveDy(rotA, rotA, 0, 2 * fineSy, 2 * maxNonOverlapY, 1.5);
-                if (minEven2 !== null) {
-                  fineSy = Math.max(fineSy, minEven2 * 0.5);
-                } else {
-                  continue;
-                }
-              }
-              foundStepY = r4(fineSy);
-              break;
             }
+            if (2 * fineSy + bh <= usableH + 1e-3 && !isPairOffsetValid(rotA, rotA, 0, 2 * fineSy)) {
+              const minEven2 = findTightestPositiveDy(rotA, rotA, 0, 2 * fineSy, 2 * maxNonOverlapY, 1.5);
+              if (minEven2 !== null) {
+                fineSy = Math.max(fineSy, minEven2 * 0.5);
+              } else {
+                continue;
+              }
+            }
+            foundStepY = r4(fineSy);
+            break;
           }
+        }
 
-          if (foundStepY === null) continue;
-          const kFit = Math.floor((usableH - bh + 1e-3) / foundStepY) + 1;
-          if (kFit < 2) continue;
-          const spanH = (kFit - 1) * foundStepY + bh;
-          if (kFit > bestVCount || (kFit === bestVCount && spanH + waveW * 0.5 < bestVSpanH)) {
-            bestVCount = kFit;
-            bestVSpanH = spanH + waveW * 0.5;
-            bestVComb = { stepY: foundStepY, staggerX, kFit };
-          }
+        if (foundStepY === null) continue;
+        const kFit = Math.floor((usableH - bh + 1e-3) / foundStepY) + 1;
+        if (kFit < 2) continue;
+        const spanH = (kFit - 1) * foundStepY + bh;
+        if (kFit > bestVCount || (kFit === bestVCount && spanH + waveW * 0.5 < bestVSpanH)) {
+          bestVCount = kFit;
+          bestVSpanH = spanH + waveW * 0.5;
+          bestVComb = { stepY: foundStepY, staggerX, kFit };
         }
       }
 
@@ -2086,7 +2084,9 @@ export function packTrueShapeInterlock({
   // =========================================================================
   // STRATEGY C: Monkey Orthogonal Valley / Waist Tuck
   // =========================================================================
-  {
+  // Both orthogonal seeds have exactly three items and are only retained
+  // when strictly better than the baseline, before any greedy fill.
+  if (baselineGridCount < 3) {
     const vw = boxByRot[90].w;
     const vh = boxByRot[90].h;
     const hw = boxByRot[0].w;

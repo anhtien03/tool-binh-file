@@ -128,7 +128,7 @@ pub fn scan(d: &[f64], w: &[u32]) -> Vec<f64> {
 pub fn mask(d: &[f64]) -> Vec<f64> {
     let [w, h, pad, cell, dilate] = *d.first_chunk::<5>().unwrap();
     let (w, h) = (w as usize, h as usize);
-    let poly: Vec<_> = d[5..].chunks_exact(2).map(crate::pt).collect();
+    let poly: Vec<_> = d[5..].chunks_exact(2).map(super::pt).collect();
     let mut raw = vec![0.; w * h];
     if poly.len() < 3 {
         return raw;

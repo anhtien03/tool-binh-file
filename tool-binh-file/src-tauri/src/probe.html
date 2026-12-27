@@ -1,0 +1,20 @@
+<!doctype html><title>PrintKit</title><script>
+function probe(url){
+ const packet=new Float64Array(9);
+ new Uint32Array(packet.buffer).set([1,8]);
+ packet.set([0,0,1,2],1);
+ const req=new XMLHttpRequest();
+ req.open('POST',url,false);
+ req.setRequestHeader('X-PrintKit','53');
+ req.send(packet);
+ const v=JSON.parse(req.responseText);
+ if(req.status!==200||v.length!==2||v[0]!==1||v[1]!==2)throw Error();
+}
+const url=location.origin+'/compute.bin';
+try{
+ probe(url);
+ const worker=new Worker(URL.createObjectURL(new Blob(['('+probe.toString()+')('+JSON.stringify(url)+');postMessage(true)'],{type:'text/javascript'})));
+ worker.onmessage=()=>document.title='native-ok';
+ worker.onerror=()=>document.title='native-worker-error';
+}catch{document.title='native-main-error'}
+</script>

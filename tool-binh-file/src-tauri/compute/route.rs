@@ -1,8 +1,19 @@
 use super::{pt, Pt};
+#[cfg(target_arch = "wasm32")]
 #[link(wasm_import_module = "env")]
 extern "C" {
     fn clock_ms() -> f64;
 }
+#[cfg(not(target_arch = "wasm32"))]
+fn now() -> f64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs_f64()
+        * 1000.
+}
+#[cfg(target_arch = "wasm32")]
 fn now() -> f64 {
     unsafe { clock_ms() }
 }
