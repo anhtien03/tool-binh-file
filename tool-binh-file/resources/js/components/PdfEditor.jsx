@@ -12,6 +12,7 @@ const FilePrepStudio = React.lazy(() => import('./FilePrepStudio'));
 const PrepressToolsStudio = React.lazy(() => import('./PrepressToolsStudio'));
 const TemplateLibrary = React.lazy(() => import('./TemplateLibrary'));
 const BleedAndContourStudio = React.lazy(() => import('./BleedAndContourStudio'));
+const QuickGuideStudio = React.lazy(() => import('./QuickGuideStudio'));
 import {
   FlowPatternPicker,
   BookBindingPicker,
@@ -4150,7 +4151,7 @@ export default function PdfEditor() {
             </button>
           )}
 
-          {activeStudio !== 'viewer' && activeStudio !== 'library' && !isFocusMode && (
+          {activeStudio !== 'viewer' && activeStudio !== 'library' && activeStudio !== 'guide' && !isFocusMode && (
             <button
               onClick={() => setShowSettingsPanel((v) => !v)}
               title={showSettingsPanel ? 'Thu gọn bảng thông số' : 'Mở bảng thông số'}
@@ -4178,6 +4179,23 @@ export default function PdfEditor() {
             <span className="hidden 2xl:inline whitespace-nowrap">
               {isFocusMode ? 'Thoát toàn màn hình' : 'Toàn màn hình'}
             </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveStudio((prev) => (prev === 'guide' ? 'viewer' : 'guide'));
+              setShowSettingsPanel(false);
+            }}
+            title="Hướng dẫn nhanh sử dụng PrintKit trong 5 bước"
+            className={`h-8 px-2.5 rounded-md border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors shrink-0 ${
+              activeStudio === 'guide'
+                ? 'bg-[#DDF5EC] border-[#087F5B] text-[#064E3B] shadow-2xs'
+                : 'bg-white border-[#E2E8F0] text-[#475569] hover:bg-[#F3F5F7] hover:text-[#087F5B]'
+            }`}
+          >
+            <PkIcon name="book" className="w-3.5 h-3.5 shrink-0 text-[#087F5B]" />
+            <span className="hidden lg:inline whitespace-nowrap">Hướng dẫn</span>
           </button>
 
           <button
@@ -4246,6 +4264,16 @@ export default function PdfEditor() {
       {/* EDGE-TO-EDGE 4-ZONE DESKTOP SHELL: [LEFT PAGES] | [CENTER WORKSPACE] | [RIGHT SETTINGS] | [FAR-RIGHT TOOLS] */}
       <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden bg-[#F3F5F7]">
         <React.Suspense fallback={<StudioSuspenseFallback />}>
+        {activeStudio === 'guide' && (
+          <QuickGuideStudio
+            onOpenStudio={(studioId) => {
+              setActiveStudio(studioId);
+              setShowSettingsPanel(studioId !== 'viewer' && studioId !== 'library' && studioId !== 'guide');
+              setCurrentSheetIndex(0);
+            }}
+          />
+        )}
+
         {activeStudio === 'library' && (
           <div className="flex-1 min-w-0 h-full overflow-y-auto p-4">
             <TemplateLibrary
@@ -10166,6 +10194,13 @@ export default function PdfEditor() {
                   icon: 'eye',
                   badge: 'Gốc',
                   tip: 'Kiểm tra từng trang PDF gốc, kích thước và TrimBox',
+                },
+                {
+                  id: 'guide',
+                  label: 'Hướng dẫn nhanh',
+                  icon: 'book',
+                  badge: '5 bước',
+                  tip: 'Hướng dẫn sử dụng PrintKit nhanh trong 5 bước cho từng khu làm việc',
                 },
               ],
             },
