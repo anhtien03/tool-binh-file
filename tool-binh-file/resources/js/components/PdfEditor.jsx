@@ -10364,6 +10364,19 @@ export default function PdfEditor() {
                       onFix={handlePrintKitAutoFix}
                     />
                   )}
+                  {mode === 'sticker' && (
+                    <button
+                      type="button"
+                      data-testid="export-cut-ai-btn"
+                      onClick={() => handleDownload('ai_cut_only')}
+                      disabled={!isExportSynced}
+                      title="Xuất File BẾ (.AI) đường cắt chuẩn vector Spot CutContour + Boong (không artwork, không nét bleed)"
+                      className="w-full py-2 px-3 rounded-lg bg-white hover:bg-[#FDF2F8] border border-[#DB2777] text-[#9D174D] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shadow-2xs"
+                    >
+                      <PkIcon name="blade" className="w-3.5 h-3.5 shrink-0 text-[#DB2777]" />
+                      <span>Xuất File BẾ (.AI)</span>
+                    </button>
+                  )}
 
                   {/* Compact 3-line Print Color Mode (RGB/PNG -> DeviceCMYK + K100) */}
                   <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-2 flex flex-col gap-1.5">
@@ -10454,7 +10467,7 @@ export default function PdfEditor() {
                             {
                               id: 'sop_pair_export',
                               label: 'Xuất cả cặp (File In .PDF + File Bế .AI)',
-                              disabled: !isExportSynced,
+                              disabled: !isExportSynced || !isV1StickerActive,
                               onClick: handleExportSopPair,
                             },
                             {
