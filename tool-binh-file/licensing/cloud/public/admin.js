@@ -6,8 +6,8 @@ document.querySelectorAll('[data-icon]').forEach(el=>el.innerHTML=icon(el.datase
 const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const date=t=>new Date(t*1000).toLocaleDateString('vi-VN',{day:'2-digit',month:'2-digit',year:'numeric'});
 const code=id=>'PK-'+String(id).padStart(4,'0');
-const actions={offlinePolicy:'Lưu hạn offline',topup:'Nạp Credit',reissue:'Cấp lại key',create:'Tạo key',edit:'Sửa thông tin',renew:'Gia hạn',lock:'Khóa key',unlock:'Mở khóa',reset:'Reset máy',rotate:'Reset và đổi key'};
-let policies={};
+const actions={offlinePolicy:'Lưu hạn offline',permissions:'Quyền xuất file',quoteOwner:'Lưu key chính',reissue:'Cấp lại key',create:'Tạo key',edit:'Sửa thông tin',renew:'Gia hạn',lock:'Khóa key',unlock:'Mở khóa',reset:'Reset máy',rotate:'Reset và đổi key'};
+let policies={},permissions={},quoteOwner=null;
 let view='keys',page=1,rows=[],events=[],timer;
 const dialog=$('dialog');
 async function api(data){
@@ -17,7 +17,7 @@ async function api(data){
 }
 function notice(s){clearTimeout(timer);$('#toast').textContent=s;$('#toast').hidden=false;timer=setTimeout(()=>$('#toast').hidden=true,4500)}
 async function refresh(){
- try{({rows,events,policies={}}=await api({action:'list'}));render()}
+ try{({rows,events,policies={},permissions={},quoteOwner=null}=await api({action:'list'}));render()}
  catch(e){$('#subtitle').textContent=e.message;notice(e.message)}
 }
 function copyControl(value,label,mask=''){
@@ -43,7 +43,7 @@ function render(){
  if(log)return '<tr><td>'+date(r.at)+'</td><td>'+new Date(r.at*1000).toLocaleTimeString('vi-VN')+'</td><td>'+(r.license?code(r.license):'Toàn gói')+'</td><td>'+esc(r.name||'—')+'</td><td>'+esc(actions[r.action]||r.action)+'</td></tr>';
  const name=r.name||'Chưa gán khách hàng',initials=name.split(/\s+/).slice(-2).map(w=>w[0]).join('').toUpperCase();
  const key=copyControl(code(r.id),'Sao chép mã khách')+
-  (r.plan?'<div class="muted">'+esc(r.plan)+' · '+r.credits+' Credit</div>':'')+
+  (r.plan?'<div class="muted">'+esc(r.plan==='credit'?'Free (bảo lưu)':r.plan)+(quoteOwner===r.id?' · Báo giá':'')+'</div>':'')+
   (r.suffix?'<div class="muted">'+copyControl(r.suffix.slice(-6),'Sao chép 6 ký tự cuối','•••• ')+'</div>':'');
  const color={'Đã khóa':'red','Đang dùng':'green','Chưa dùng':'gray','Hết hạn':'gold'}[state(r)];
  const info=people?[esc(r.email||'—'),key,esc(r.note?.slice(0,30)||'—')]:[key,r.used+' / '+r.seats,date(r.expiry)+(soon(r)?'<div class="muted">Còn '+Math.ceil((r.expiry-now)/86400)+' ngày</div>':''),'<span class="pill '+color+'">'+state(r)+'</span>'];
@@ -59,21 +59,20 @@ $('#close').onclick=$('#cancel').onclick=()=>dialog.close();
 function show(action,r={}){
  const manage=action==='manage',create=action==='create';
  $('h2').textContent=(manage?'Quản lý':actions[action])+(r.id?' · '+code(r.id):'');
- $('#error').textContent='';$('#save').hidden=manage;$('#save').style.display=manage?'none':'flex';$('#save').textContent=action==='edit'?'Lưu thay đổi':actions[action]||'';
+ $('#error').textContent='';$('#save').hidden=manage;$('#save').style.display=manage?'none':'flex';$('#save').textContent=action==='permissions'?'Lưu quyền':action==='edit'?'Lưu thay đổi':actions[action]||'';
  $('#cancel').textContent=manage?'Đóng':'Hủy';
  const days='<label>Số ngày<input name="days" type="number" min="1" max="36500" value="30" required></label>';
  let html='<p>'+esc(r.name||'Chưa gán khách hàng')+' · '+r.used+'/'+r.seats+' máy · Hết hạn '+date(r.expiry)+'</p>';
- if(manage)html+=['edit','topup',...(r.plan==='trial'?[]:['renew']),r.revoked?'unlock':'lock','reset'].map(a=>'<button type="button" data-act="'+a+'">'+actions[a]+'</button>').join('');
+ if(manage)html+=['edit','permissions',...(r.plan==='trial'?[]:['renew']),r.revoked?'unlock':'lock','reset'].map(a=>'<button type="button" data-act="'+a+'">'+actions[a]+'</button>').join('');
  if(create||action==='edit')html='<label>Tên khách hàng<input name="name" required maxlength="120" value="'+esc(r.name)+'"></label><div class="pair"><label>Số điện thoại<input name="phone" maxlength="40" value="'+esc(r.phone)+'"></label><label>Email<input name="email" type="email" maxlength="160" value="'+esc(r.email)+'"></label></div><label>Ghi chú<textarea name="note" maxlength="800">'+esc(r.note)+'</textarea></label>'+(create?'<div class="pair">'+days+'<label>Số máy<input name="seats" type="number" value="1" min="1" max="999" required></label></div>':'');
  if(action==='renew')html+=days+'<p>Cộng từ ngày hết hạn hoặc từ hôm nay nếu đã hết hạn. Gia hạn giữ nguyên trạng thái khóa.</p>';
  if(action==='reissue')html+='<p>Đang cấp lại key…</p>';
  if(action==='reset')html+='<p>Gỡ tất cả máy. Nếu giữ nguyên key, máy cũ có thể tự kích hoạt lại. Giấy phép ngoại tuyến còn hiệu lực đến hạn offline đã cấp.</p><label><input type="checkbox" name="rotate" checked> Cấp key mới và vô hiệu hóa key cũ</label>';
  if(action==='lock')html+='<p>Ngừng cấp quyền cho tất cả máy khi xác thực lại. Máy ngoại tuyến có thể tiếp tục dùng đến hạn offline đã cấp.</p>';
  if(action==='unlock')html+='<p>Cho phép kích hoạt lại nếu key còn hạn.</p>';
- const paymentId=crypto.randomUUID().replaceAll('-','');
- if(action==='topup')html+='<label>Gói nạp · Số dư '+r.credits+' Credit<select name="amount">'+[20,55,120,250,650].map((v,i)=>'<option value="'+v+'">'+[20,50,100,200,500][i]+'.000đ · '+v+' Credit</option>').join('')+'</select></label><p>Chỉ nạp sau khi nhận tiền. Chọn gói Credit trong Sửa thông tin để dùng số dư.</p>';
  if(create||action==='edit'){
   const labels={modules:'Mua lẻ theo chức năng',free:'Free',trial:'Dùng thử Pro · 7 ngày · 5 lượt/ngày',credit:'Credit',standard:'Standard',pro:'Pro',business:'Business · 3 máy'};
+  if(r.plan!=='credit')delete labels.credit;else labels.credit='Free (bảo lưu số dư)';
   if(r.plan==='legacy')labels.legacy='Key cũ';
   if(!create&&r.plan!=='trial')delete labels.trial;
   html+='<label>Gói sử dụng<select name="plan">'+Object.entries(labels).map(([v,l])=>'<option value="'+v+'" '+(v===(r.plan||'trial')?'selected':'')+'>'+l+'</option>').join('')+'</select></label>';
@@ -96,26 +95,49 @@ function show(action,r={}){
  }
  if(action==='offlinePolicy'){
    $('h2').textContent='Hạn offline theo gói';
-   const labels={trial:'Dùng thử',free:'Free',credit:'Credit',standard:'Standard',pro:'Pro',business:'Business',modules:'Mua lẻ',legacy:'Key cũ'};
+   const labels={trial:'Dùng thử',free:'Free',credit:'Free (bảo lưu)',standard:'Standard',pro:'Pro',business:'Business',modules:'Mua lẻ',legacy:'Key cũ'};
    html='<label>Gói sử dụng<select name="plan">'+Object.entries(labels).map(([v,l])=>'<option value="'+v+'">'+l+'</option>').join('')+'</select></label>'+
     '<label>Số ngày offline<input type="number" name="days" min="0" max="30" step="1" required></label>'+
-    '<p>0 yêu cầu kết nối mạng. Mặc định 7 ngày, tối đa 30 ngày và không vượt hạn key. Bản trước V5.4 chỉ nhận đến hạn offline đã cấp.</p><p>Áp dụng cho tất cả key của gói khi xác thực lại. Quy định xuất file bằng Credit và dùng thử vẫn giữ nguyên.</p>';
+    '<p>0 yêu cầu kết nối mạng. Mặc định 7 ngày, tối đa 30 ngày và không vượt hạn key. Bản trước V5.4 chỉ nhận đến hạn offline đã cấp.</p><p>Áp dụng cho tất cả key của gói khi xác thực lại. Gói dùng thử cần kết nối khi xuất.</p>';
    queueMicrotask(()=>{
      const menu=$('#fields select[name=plan]');
      menu.onchange=()=>{$('#fields input[name=days]').value=policies[menu.value]??7};
      menu.onchange();
    });
  }
+ if(action==='quoteOwner'){
+   $('h2').textContent='Key chính cho Báo giá';
+   html='<label>Chỉ một key được phép tính giá<select name="owner"><option value="">Khóa cho tất cả</option>'+
+    rows.filter(x=>!x.revoked&&x.expiry>Date.now()/1000).map(x=>'<option value="'+x.id+'" '+(x.id===quoteOwner?'selected':'')+'>'+code(x.id)+' · '+esc(x.name)+' · '+esc(x.suffix)+'</option>').join('')+
+    '</select></label><p>Thay key sẽ thu hồi quyền của key cũ. Sau khi cấp lại key, hãy chọn lại tại đây. Báo giá cần kết nối Internet.</p>';
+ }
+ if(action==='permissions'){
+   const labels={free:'Free',trial:'Dùng thử',standard:'Standard',pro:'Pro',business:'Business',modules:'Mua lẻ',legacy:'Key cũ'};
+   const features={basic:'Xuất cơ bản',contour:'CutContour',mixed:'Nhiều kích thước',split:'Tách nhiều mẫu',individual:'Tách từng tem',nest:'True-Nest',sets:'Nhân bộ',quantity:'Số lượng từng mẫu',duplex:'Hai mặt',vector:'Vector',knife:'Đường dao',route:'Lộ trình dao',vdp:'Số nhảy',stack:'Cut & Stack',png2k:'Ảnh 2K',png4k:'Ảnh 4K',dieline:'Khuôn hộp',model:'Mô hình 3D'};
+   $('h2').textContent=r.id?'Quyền riêng · '+code(r.id):'Quyền xuất theo gói';
+   html=(r.id?'<strong>'+esc(r.name)+'</strong>':'<label>Gói<select name="plan">'+Object.entries(labels).map(([v,l])=>'<option value="'+v+'">'+l+'</option>').join('')+'</select></label>')+
+    '<p>Quyền riêng ưu tiên hơn gói. Hạn mức dùng thử vẫn áp dụng. Lưu trước khi đổi gói.</p><div id="rules" style="max-height:45vh;overflow:auto"></div>';
+   queueMicrotask(()=>{
+    const menu=$('#fields select[name=plan]');
+    const renderRules=()=>{
+     const rules=permissions[r.id?'key:'+r.id:menu.value]||{};
+     $('#rules').innerHTML=Object.entries(features).map(([k,v])=>'<label style="display:grid;grid-template-columns:1fr 140px;align-items:center;padding:4px">'+v+'<select name="'+k+'"><option value="">'+(r.id?'Theo gói':'Mặc định')+'</option><option value="allow" '+(rules[k]==='allow'?'selected':'')+'>Cho phép</option><option value="deny" '+(rules[k]==='deny'?'selected':'')+'>Khóa</option></select></label>').join('');
+    };
+    if(menu)menu.onchange=renderRules;
+    renderRules();
+   });
+ }
+
  $('#fields').innerHTML=html;
  $('#fields').onclick=e=>{if(e.target.dataset.act)show(e.target.dataset.act,r)};
  if(!dialog.open)dialog.showModal();
  $('dialog form').onsubmit=async e=>{
  e.preventDefault();if(manage||$('#save').disabled)return;
  const d=Object.fromEntries(new FormData(e.target));
- if(d.plan==='modules')d.modules=new FormData(e.target).getAll('modules'); if(action==='topup')d.ref=paymentId; for(const k of ['days','seats','amount'])if(k in d)d[k]=Number(d[k]);
+ if(action!=='permissions'&&d.plan==='modules')d.modules=new FormData(e.target).getAll('modules'); for(const k of ['days','seats','amount'])if(k in d)d[k]=Number(d[k]);
  $('#save').disabled=$('#cancel').disabled=$('#close').disabled=true;dialog.oncancel=e=>e.preventDefault();
  try{
- const result=await api(action==='reissue'?{action:'reset',id:r.id,rotate:true}:{...d,action,id:r.id,rotate:!!d.rotate});
+ const result=await api(action==='quoteOwner'?{action,id:Number(d.owner)||null}:action==='permissions'?{action,id:r.id,plan:d.plan,rules:Object.fromEntries(Object.entries(d).filter(([k,v])=>k!=='plan'&&v))}:action==='reissue'?{action:'reset',id:r.id,rotate:true}:{...d,action,id:r.id,rotate:!!d.rotate});
  if(result.key){
  $('h2').textContent='Key mới · '+code(result.id);
  $('#fields').innerHTML='<p>Chỉ hiển thị một lần. Hãy sao chép và lưu key trước khi đóng.</p><input id="secret" readonly aria-label="Key mới"><button type="button" id="copy">Sao chép key</button>';
@@ -123,7 +145,7 @@ function show(action,r={}){
  $('#secret').value=result.key;
  $('#copy').onclick=async()=>{try{await navigator.clipboard.writeText(result.key);$('#copy').textContent='Đã sao chép'}catch{$('#secret').select();$('#copy').textContent='Nhấn Ctrl+C để sao chép'}};
  $('#save').style.display='none';$('#cancel').textContent='Đóng';$('dialog form').onsubmit=e=>e.preventDefault();
- }else{dialog.close();notice(actions[action]+' thành công')}
+ }else{dialog.close();notice((action==='permissions'?'Lưu quyền':actions[action])+' thành công')}
  await refresh();
  }catch(e){$('#error').textContent=e.message}
  finally{$('#save').disabled=$('#cancel').disabled=$('#close').disabled=false;dialog.oncancel=null}
@@ -145,7 +167,7 @@ $('tbody').onclick=async e=>{
   dialog.querySelector('form').requestSubmit();
  }else show(view==='people'?'edit':'manage',row);
 };
-$('#offline').onclick=()=>show('offlinePolicy');
+$('#features').onclick=()=>show('permissions');$('#owner').onclick=()=>show('quoteOwner');$('#offline').onclick=()=>show('offlinePolicy');
 $('#new').onclick=()=>show('create');
 
 $('#logout').onclick=()=>location.reload();
@@ -153,7 +175,7 @@ $('#login').onsubmit=async event=>{
  event.preventDefault();
  token=$('#login input').value.trim();
  try{
-  ({rows,events,policies={}}=await api({action:'list'}));
+  ({rows,events,policies={},permissions={},quoteOwner=null}=await api({action:'list'}));
   $('#login input').value='';
   $('#login').hidden=true;
   $('main').hidden=$('nav').hidden=$('#logout').hidden=false;

@@ -214,6 +214,7 @@ pub fn request(
     }
     let mut account = a.clone();
     if account.is_object() {
+        if account["plan"] == "credit" { account["plan"] = json!("free"); }
         account["online"] = json!(online);
         account["verifiedAt"] = json!(issued);
         account["offlineUntil"] = json!(until);

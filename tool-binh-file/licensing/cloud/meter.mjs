@@ -7,6 +7,7 @@ const rates=new Map(Object.entries({
  nest:3, sets:3, quantity:3, duplex:3, vector:3, knife:3, route:3,
  vdp:3, stack:3, png4k:3, dieline:5, model:5
 }));
+export const featureCodes=[...rates.keys()];
 export async function meter(rows,r,d,now){
  const day=Math.floor((now+25200)/86400);
  const {operation='status',feature,ref,device}=d;
@@ -22,11 +23,14 @@ export async function meter(rows,r,d,now){
  if(job&&(job.device!==device||job.feature!==feature))throw Error('invalid');
  if(operation==='reserve'){
   if(job)return snapshot('Mã xuất đã sử dụng.');
-  const features=feature.split('+');
-  const rate=Math.max(...features.map(f=>rates.get(f)));
+  const requested=feature.split('+');
+  if(requested.some(f=>r.permissions?.[f]==='deny'))return snapshot('Chức năng này đã bị khóa cho tài khoản của bạn.');
+  // Grants extend access, without changing credit rates or daily trial limits.
+  const features=requested.filter(f=>r.permissions?.[f]!=='allow');
+  const rate=Math.max(...requested.map(f=>rates.get(f)));
   if(r.plan==='modules'&&features.some(f=>rates.get(f)>0&&!r.modules.includes(access[f])))return snapshot('Gói mua lẻ chưa có quyền cho bài này.');
   const cost=r.plan==='credit'?rate:0;
-  if(rate && (r.plan==='free'||(r.plan==='standard'&&features.some(f=>!['basic','contour'].includes(f)))))return snapshot('Chức năng này cần Pro hoặc Credit.');
+  if(features.some(f=>rates.get(f)>0) && (r.plan==='free'||(r.plan==='standard'&&features.some(f=>!['basic','contour'].includes(f)))))return snapshot('Chức năng này cần nâng cấp gói hoặc cấp quyền riêng.');
   const s=await snapshot();
   if(trial&&!s.left)return snapshot('Đã dùng đủ 5 lượt hôm nay. Hạn mức đặt lại lúc 0 giờ Việt Nam.');
   if(cost>s.available)return snapshot('Không đủ Credit. Cần '+cost+' Credit.');

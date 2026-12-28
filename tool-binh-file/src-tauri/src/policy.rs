@@ -27,6 +27,11 @@ pub fn authorize(a: &Value, code: &str) -> Res<i64> {
     let mut cost = 0;
     for f in code.split('+') {
         let (rate, module) = rule(f)?;
+        match a["permissions"][f].as_str() {
+            Some("deny") => return Err("Admin đã khóa chức năng này cho key của bạn.".into()),
+            Some("allow") if plan != "trial" => continue,
+            _ => {}
+        }
         cost = cost.max(rate);
         match plan {
             "pro" | "business" | "legacy" => {}
@@ -34,9 +39,9 @@ pub fn authorize(a: &Value, code: &str) -> Res<i64> {
             "free" if rate == 0 => {}
             "standard" | "free" => {
                 return Err(if f == "mixed" {
-                    "Hãy tách tờ theo kích thước hoặc dùng Pro / Credit."
+                    "Hãy tách tờ theo kích thước hoặc dùng Pro."
                 } else {
-                    "Cần gói Pro hoặc Credit để xuất chức năng này."
+                    "Cần gói Pro hoặc quyền riêng để xuất chức năng này."
                 }
                 .into())
             }
@@ -77,9 +82,10 @@ pub fn rights(a: &Value) -> Value {
                     return json!([name, "Miễn phí", 0]);
                 };
                 let state = match (a["plan"].as_str(), code.as_str()) {
+                    _ if a["permissions"][&code] == "deny" => "Đã khóa",
+                    _ if authorize(a, &code).is_ok() => "Được dùng",
                     (Some("standard"), "split") => "1 mẫu/lần",
                     (Some("standard"), "mixed") => "Tách tờ",
-                    _ if authorize(a, &code).is_ok() => "Được dùng",
                     (Some("credit"), _) => "Thiếu Credit",
                     (Some("trial"), _) => "Hết lượt",
                     _ => "Ngoài gói",
@@ -440,4 +446,11 @@ mod tests {
         );
         assert!(authorize(&json!({"plan":"modules","modules":["bleed"]}), "split+nest").is_err());
     }
+}
+
+#[test]
+fn overrides() {
+    assert!(authorize(&json!({"plan":"pro","permissions":{"nest":"deny"}}),"basic+nest").is_err());
+    assert_eq!(authorize(&json!({"plan":"free","permissions":{"nest":"allow"}}),"basic+nest"),Ok(0));
+    assert!(authorize(&json!({"plan":"trial","left":0,"permissions":{"nest":"allow"}}),"nest").is_err());
 }

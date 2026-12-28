@@ -3,7 +3,32 @@ const native=typeof window!=='undefined'&&window.__TAURI_INTERNALS__;
 export const desktop=Boolean(native);
 let busy=false;
 import {licenseSummary} from './licenseSummary.js';
+let licenseId;
+export function accessDialog(message){
+ const dialog=document.createElement('dialog');
+ dialog.style.cssText='margin:auto;border:1px solid #ddd;border-radius:16px;padding:24px;max-width:min(390px,90vw);box-shadow:0 18px 64px #0003;color:#17212f';
+ const title=document.createElement('strong'), body=document.createElement('p'), close=document.createElement('button');
+ const upgrade=/gói|quyền|Admin|Pro/.test(message)&&!message.includes('Báo giá');
+ title.textContent=message.includes('lượt')?'Đã hết lượt xuất hôm nay':message.includes('Báo giá')?'Báo giá nội bộ':upgrade?'Yêu cầu nâng cấp':'Chưa thể xuất file';
+ body.style.cssText='margin:12px 0 20px;font-size:14px';
+ body.textContent=message+(upgrade?' Liên hệ Admin để mở thêm quyền.':'');
+ close.textContent='Đóng';
+ close.style.cssText='background:#047857;color:white;padding:8px 16px;border-radius:8px;cursor:pointer';
+ close.onclick=()=>dialog.close();
+ dialog.append(title,body,close);
+ if(upgrade&&licenseId){
+  const copy=document.createElement('button');
+  copy.style.cssText='margin-left:12px;color:#047857;cursor:pointer';
+  copy.textContent='Sao chép yêu cầu';
+  copy.onclick=async()=>{const request='PK-'+String(licenseId).padStart(4,'0')+' · '+message;
+   try{await navigator.clipboard.writeText(request);copy.textContent='Đã sao chép'}catch{body.textContent=request}};
+  dialog.append(copy);
+ }
+ dialog.onclose=()=>dialog.remove();
+ document.body.append(dialog);dialog.showModal();
+}
 const show=a=>{
+ if(a?.licenseId)licenseId=a.licenseId;
  let badge=document.getElementById('printkit-license-status');
  if(!badge){
   badge=document.createElement('button');
@@ -19,7 +44,7 @@ const show=a=>{
  badge.style.maxWidth='min(94vw,560px)';
  badge.setAttribute('aria-live','polite');
  const exp=info?' · '+info.status+' · '+info.key+'\n'+info.offline+(info.warning?'\n⚠ '+info.warning:''):'';
- badge.textContent=typeof a==='string'?a:({trial:'Dùng thử · còn '+a.left+'/5 lượt',modules:'Mua lẻ · '+a.modules?.length+' mục',credit:a.available+' Credit khả dụng',legacy:'Bản quyền cũ',free:'Free',pro:'Pro',standard:'Standard',business:'Business'})[a.plan]+exp;
+ badge.textContent=typeof a==='string'?a:({trial:'Dùng thử · còn '+a.left+'/5 lượt',modules:'Mua lẻ · '+a.modules?.length+' mục',credit:'Free',legacy:'Bản quyền cũ',free:'Free',pro:'Pro',standard:'Standard',business:'Business'})[a.plan]+exp;
 };
 async function refresh(){
  try{const a=await native.invoke('account');show(a);return a}catch(e){show(String(e))}
@@ -28,15 +53,15 @@ function showRights(account){
  const dialog=document.createElement('dialog');
  dialog.id='printkit-rights';
  dialog.style='margin:auto;background:white;color:#17212f;width:min(700px,95vw);max-height:80vh;border:0;border-radius:14px;padding:0;font:14px system-ui;overflow:auto';
- dialog.innerHTML='<div style="position:sticky;top:0;padding:16px;background:#064e40;color:white"><button style="float:right;cursor:pointer">Đóng ×</button><strong>Quyền sử dụng và phí xuất</strong><p style="margin-top:6px;font-size:12px">Mỗi lần lưu thành công tính mức cao nhất. Xem trước không tốn lượt.</p></div><table style="width:100%;text-align:left;border-collapse:collapse"><thead><tr><th>Chức năng</th><th>Gói hiện tại</th><th>Giá lẻ</th></tr></thead><tbody></tbody></table>';
+ dialog.innerHTML='<div style="position:sticky;top:0;padding:16px;background:#064e40;color:white"><button style="float:right;cursor:pointer">Đóng ×</button><strong>Quyền sử dụng</strong><p style="margin-top:6px;font-size:12px">Xem trước không tốn lượt.</p></div><table style="width:100%;text-align:left;border-collapse:collapse"><thead><tr><th>Chức năng</th><th>Gói hiện tại</th></tr></thead><tbody></tbody></table>';
  const details=document.createElement('div');
  details.style='padding:12px 16px;white-space:pre-line;line-height:1.65;background:#f1f5f9';
  const info=licenseSummary(account);
  details.textContent=[info.status,info.key,info.offline,info.last,info.warning].filter(Boolean).join('\n');
  dialog.querySelector('table').before(details);
- for(const [label,state,cost] of account.rights){
+ for(const [label,state] of account.rights){
   const row=dialog.querySelector('tbody').insertRow();
-  for(const value of [label,state,cost?cost+' Credit':'Miễn phí'])row.insertCell().textContent=value;
+  for(const value of [label,state])row.insertCell().textContent=value;
  }
  for(const cell of dialog.querySelectorAll('td,th'))cell.style='border-bottom:1px solid #e1e9ee;padding:9px 14px';
  dialog.querySelector('button').onclick=()=>dialog.close();
@@ -54,14 +79,14 @@ export async function saveFile(name,bytes,feature){
   const data=await buildExportFrame(meta,bytes);
   const {token,cost,account}=await native.invoke('quote_export',data);
   show(account);
-  if(cost&&!window.confirm('Xuất '+name+' · '+cost+' Credit. Sau khi lưu thành công còn '+(account.available-cost)+' Credit.')){
+  if(cost){
    await native.invoke('cancel_export',{token});
    throw Error('Đã hủy.');
   }
   show(await native.invoke('save_export',{token}));
  }catch(e){
   const err=e instanceof Error?e:new Error(String(e));
-  window.alert(err.message);
+  if(!/đã hủy/i.test(err.message))accessDialog(err.message);
   throw err;
  }finally{busy=false}
 }

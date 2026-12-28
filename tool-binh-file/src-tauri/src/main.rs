@@ -68,6 +68,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             activate,
             export::account,
+            export::calculate_quote,
             export::quote_export,
             export::cancel_export,
             export::save_export

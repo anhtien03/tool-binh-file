@@ -1,6 +1,6 @@
 import { archiveStickerPages, restoreStickerPages } from '../engine/projectStickerPages.js';
 import { useWorkspaceFocus } from '../hooks/useWorkspaceFocus.js';
-import { desktop, saveAnchor, saveBatch, saveFile } from '../engine/desktopExport.js';
+import { accessDialog, desktop, saveAnchor, saveBatch, saveFile } from '../engine/desktopExport.js';
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import PdfCanvasPreview from './PdfCanvasPreview';
 import StickerPreflightPanel from './StickerPreflightPanel';
@@ -191,7 +191,16 @@ function StudioSuspenseFallback() {
 
 export default function PdfEditor() {
   // --- Top-Level Navigation ('viewer' | 'library' | 'dieline' | 'namecard' | 'sticker' | 'booklet' | 'bleed' | 'resize' | 'organizer' | 'crop' | 'trimShift' | 'overlay' | 'headerFooter' | 'split' | 'insertPages' | 'pdfOverlay' | 'flipShuffle') ---
-  const [activeStudio, setActiveStudio] = useState('viewer');
+  const [activeStudio, selectStudio] = useState('viewer');
+  const studioRequest = useRef(0);
+  const setActiveStudio = useCallback(async target => {
+    const request = ++studioRequest.current;
+    if (target !== 'quote') return selectStudio(target);
+    const a = desktop && await window.__TAURI_INTERNALS__.invoke('account').catch(() => null);
+    if (request !== studioRequest.current) return;
+    if (a?.online && a.quoteOwner) selectStudio(target);
+    else accessDialog('Báo giá chỉ mở trên PrintKit Desktop với key chính đang trực tuyến.');
+  }, []);
   const lastNonGuideStudioRef = useRef('viewer');
   useEffect(() => {
     if (activeStudio && activeStudio !== 'guide') {
@@ -10738,7 +10747,7 @@ export default function PdfEditor() {
                   id: 'quote',
                   label: 'Báo giá & Giá thành',
                   icon: 'calculator',
-                  badge: 'PRO',
+                  badge: 'Nội bộ',
                   tip: 'Tính nhanh giá vốn & báo giá in dựa trên số tờ bình',
                 },
               ],

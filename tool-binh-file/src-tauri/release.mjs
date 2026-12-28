@@ -15,8 +15,8 @@ execFileSync('cargo',['build','--release','--offline','--locked','--quiet'],{std
 const bytes=readFileSync('target/release/printkit-desktop.exe');
 const signed=Buffer.concat([bytes,sign(null,bytes,privateKey)]);
 mkdirSync('../release',{recursive:true});
-const file='../release/PrintKit-Desktop-V5.4.exe';
+const file='../release/PrintKit-Desktop-V5.5.exe';
 writeFileSync(file,signed);
 execFileSync(file,['--verify-release'],{windowsHide:true});
-writeFileSync(file+'.sha256',createHash('sha256').update(signed).digest('hex')+'  PrintKit-Desktop-V5.4.exe\n');
+writeFileSync(file+'.sha256',createHash('sha256').update(signed).digest('hex')+'  PrintKit-Desktop-V5.5.exe\n');
 console.log('Verified',file, pin);

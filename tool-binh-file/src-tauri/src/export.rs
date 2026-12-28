@@ -290,3 +290,20 @@ fn lab_catalog_exports() {
     fs::remove_file(dir.join("license.bin")).unwrap();
     fs::remove_dir(dir).unwrap();
 }
+
+#[tauri::command]
+pub async fn calculate_quote(app: tauri::AppHandle, values: [f64;9]) -> Res<Value> {
+    let a = account(app).await?;
+    if a["online"] != true || a["quoteOwner"] != true {
+        return Err("Báo giá chỉ dành cho key chính đang trực tuyến.".into());
+    }
+    let [qty,items,waste,paper,sides,print,lam,finish,profit] = values;
+    let net = (qty.max(1.) / items.max(1.)).ceil();
+    let sheets = (net * (1. + waste.max(0.) / 100.)).ceil();
+    let base = sheets*paper + sheets*sides*print + sheets*lam + finish;
+    let sell = (base * (1. + profit.max(0.) / 100.)).round();
+    if !sell.is_finite() { return Err("Giá trị quá lớn.".into()); }
+    Ok(json!({"netSheets":net,"totalSheetsWithWaste":sheets,"totalPaperCost":sheets*paper,
+        "totalPrintCost":sheets*sides*print,"totalLamCost":sheets*lam,"baseCost":base,
+        "sellPrice":sell,"unitSellPrice":(sell/qty.max(1.)).round()}))
+}

@@ -1537,14 +1537,24 @@ export default function PrepressToolsStudio({
 
   // Quote math
   const itemsPerSheet = Math.max(1, imposeSummary?.itemsPerSheet || 20);
-  const netSheets = Math.ceil(Math.max(1, quoteQty) / itemsPerSheet);
-  const totalSheetsWithWaste = Math.ceil(netSheets * (1 + Math.max(0, wastePct) / 100));
-  const totalPaperCost = totalSheetsWithWaste * paperCostPerSheet;
-  const totalPrintCost = totalSheetsWithWaste * duplexSides * printCostPerSide;
-  const totalLamCost = laminationType === 'none' ? 0 : totalSheetsWithWaste * lamCostPerSheet;
-  const baseCost = totalPaperCost + totalPrintCost + totalLamCost + finishingCost;
-  const sellPrice = Math.round(baseCost * (1 + Math.max(0, profitPct) / 100));
-  const unitSellPrice = Math.round(sellPrice / Math.max(1, quoteQty));
+  const quoteInput = JSON.stringify([quoteQty,itemsPerSheet,wastePct,paperCostPerSheet,duplexSides,printCostPerSide,laminationType==='none'?0:lamCostPerSheet,finishingCost,profitPct].map(Number));
+  const [calculation, setCalculation] = useState(null);
+  useEffect(() => {
+    setCalculation(null);
+    if (activeTool !== 'quote') return;
+    let valid = true;
+    const timer = setTimeout(async () => {
+      try {
+        const data = await window.__TAURI_INTERNALS__.invoke('calculate_quote',{values:JSON.parse(quoteInput)});
+        if (valid) setCalculation({quoteInput,data});
+      } catch {
+        if (valid) setCalculation({quoteInput,error:'Kiểm tra kết nối và quyền Báo giá của key chính.'});
+      }
+    },350);
+    return () => { valid=false; clearTimeout(timer); };
+  },[quoteInput,activeTool]);
+  const resultQuote = calculation?.quoteInput===quoteInput ? calculation.data : null;
+  const {netSheets,totalSheetsWithWaste,totalPaperCost,totalPrintCost,totalLamCost,baseCost,sellPrice,unitSellPrice} = resultQuote || {};
 
   const formatVnd = (n) => `${Math.round(n).toLocaleString('vi-VN')} đ`;
 
@@ -1796,7 +1806,7 @@ export default function PrepressToolsStudio({
             </div>
           )}
 
-          {activeTool === 'quote' ? (
+          {activeTool === 'quote' ? !resultQuote ? <p className="p-6">{calculation?.error || 'Đang tính báo giá…'}</p> : (
             /* PRINT QUOTE DASHBOARD CARD ON PASTEBOARD */
             <div className="m-auto w-full max-w-2xl bg-white rounded-xl border border-[#E2E8F0] shadow-2xl p-6 flex flex-col gap-5 shrink-0">
               <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3">
@@ -3475,7 +3485,7 @@ export default function PrepressToolsStudio({
             </div>
 
             <div className="mt-auto pt-3 border-t border-[#E2E8F0]">
-              <button
+              <button disabled={!resultQuote}
                 onClick={() => {
                   const msg = `BÁO GIÁ IN ẤN (PrintKit)\n- Số lượng: ${quoteQty.toLocaleString('vi-VN')} sp (${itemsPerSheet} con/tờ)\n- Tổng tiền: ${formatVnd(sellPrice)} (${formatVnd(unitSellPrice)}/sp)`;
                   navigator.clipboard?.writeText(msg);
