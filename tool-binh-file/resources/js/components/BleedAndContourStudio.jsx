@@ -3895,15 +3895,6 @@ export default function BleedAndContourStudio({
           <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
-              onClick={handleExportPdf}
-              disabled={!renderedCanvas || loading}
-              title="Lưu / Xuất nhanh PDF"
-              className="w-7 h-7 rounded-md hover:bg-[#DDF5EC] text-[#64748B] hover:text-[#087F5B] disabled:opacity-30 flex items-center justify-center cursor-pointer transition-colors"
-            >
-              <PkIcon name="save" className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
               onClick={() => {
                 if (handleUndoLastEdit()) return;
                 const isValidVecPdf = sourceType === 'pdf' && vectorImportResult?.status === 'OK';
@@ -6180,123 +6171,6 @@ export default function BleedAndContourStudio({
                 </button>
               )}
             </div>
-          )}
-        </div>
-
-        {/* Sticky Bottom Export Bar (always reachable regardless of panel scroll) */}
-        <div className="shrink-0 bg-[#F8FAFC] border-t border-[#E2E8F0] p-3 flex flex-col gap-2">
-          {subMode === 'contour' ? (
-            <div className="flex flex-col gap-2">
-              {prepressQaReport && (() => {
-                // Hide routine missing-pHYs notice (already shown calmly in Size box) and avoid repeating
-                // contour geometry / crowded-sheet bleed messages already handled in the main status card above.
-                const hasMainGeomAlert =
-                  contoursMm.validation &&
-                  (contoursMm.validation.geometryValid === false || contoursMm.validation.valid === false);
-                const visibleWarnings = (prepressQaReport.warnings || []).filter(
-                  (w) =>
-                    w?.code !== 'MISSING_EMBEDDED_DPI' &&
-                    !(contoursMm.length > 1 && /Bleed|bù xén|tràn nền/i.test(w?.message || ''))
-                );
-                const visibleIssues = hasMainGeomAlert
-                  ? []
-                  : (prepressQaReport.issues || []).filter(
-                    (it) => !(contoursMm.length > 1 && /Bleed\s+không\s+đủ|BLEED_DEFICIT/i.test(`${it?.code || ''} ${it?.message || ''}`))
-                  );
-                const itemsToShow = visibleIssues.length > 0 ? visibleIssues : visibleWarnings;
-                if (itemsToShow.length === 0) return null;
-                return (
-                  <div className={`p-1.5 rounded-md border text-[10px] leading-snug ${visibleIssues.length > 0
-                    ? 'bg-rose-50 border-rose-200 text-rose-800'
-                    : 'bg-amber-50 border-amber-200 text-amber-900'
-                    }`}>
-                    <div className="font-bold">
-                      {visibleIssues.length > 0 ? '⚠️ Lưu ý trước khi xuất file:' : '💡 Gợi ý chất lượng in:'}
-                    </div>
-                    {itemsToShow.slice(0, 2).map((item, idx) => {
-                      const friendly = humanizeContourValidationIssue(item.message);
-                      const displayMsg = friendly.matched ? friendly.text : friendly.text || item.message;
-                      return (
-                        <div key={idx} className="leading-snug">
-                          • {displayMsg}
-                        </div>
-                      );
-                    })}
-                  </div>
-                );
-              })()}
-              <div className="flex items-center justify-between gap-1.5 text-[10px]">
-                <select
-                  value={cutSpotPreset}
-                  onChange={(e) => setCutSpotPreset(e.target.value)}
-                  className="h-7 flex-1 bg-white border border-[#CBD5E1] rounded px-1.5 text-[10px] font-semibold text-[#17212F]"
-                  title="Cấu hình tên Spot Color đường cắt theo máy cắt / phần mềm RIP"
-                >
-                  {CUT_SPOT_COLOR_PRESETS.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      Spot: {p.spotName}
-                    </option>
-                  ))}
-                  <option value="CUSTOM">Spot: Tùy chỉnh tên...</option>
-                </select>
-                {cutSpotPreset === 'CUSTOM' && (
-                  <input
-                    type="text"
-                    value={customSpotName}
-                    onChange={(e) => setCustomSpotName(e.target.value)}
-                    placeholder="Tên Spot RIP"
-                    className="h-7 w-24 bg-white border border-[#CBD5E1] rounded px-1.5 text-[10px] font-mono"
-                  />
-                )}
-                <label className="flex items-center gap-1 text-[10px] font-semibold text-[#475569] cursor-pointer shrink-0">
-                  <input
-                    type="checkbox"
-                    checked={includeRegMarksOnExport}
-                    onChange={(e) => setIncludeRegMarksOnExport(e.target.checked)}
-                    className="accent-[#087F5B]"
-                  />
-                  <span>Boong</span>
-                </label>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleExportStandalonePrintOrCut('PRINT_PDF')}
-                  disabled={loading || !renderedCanvas || contoursMm.length === 0}
-                  className={`h-9 px-2.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${loading || !renderedCanvas || contoursMm.length === 0
-                    ? 'bg-[#E2E8F0] text-[#94A3B8] cursor-not-allowed'
-                    : 'bg-[#087F5B] hover:bg-[#064E3B] text-white shadow-xs'
-                    }`}
-                  title="File in PDF sạch: chỉ có Artwork + Bleed tràn nền, không có nét đứt xanh bleed và đường cắt"
-                >
-                  <PkIcon name="download" className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">{loading ? 'Đang xử lý...' : 'Tải File IN (.PDF)'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleExportStandalonePrintOrCut('CUT_AI')}
-                  disabled={loading || !renderedCanvas || contoursMm.length === 0}
-                  className="h-9 px-2.5 rounded-lg bg-white hover:bg-[#FDF2F8] border border-[#DB2777] text-[#9D174D] text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                  title="File bế .AI thuần vector đường cắt chuẩn Spot Color (khớp 1:1 mm với File In)"
-                >
-                  <PkIcon name="blade" className="w-3.5 h-3.5 shrink-0 text-[#DB2777]" />
-                  <span className="truncate">Tải File BẾ (.AI)</span>
-                </button>
-              </div>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={handleExportPdf}
-              disabled={loading || !renderedCanvas}
-              className={`h-9 px-2.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${loading || !renderedCanvas
-                ? 'bg-[#E2E8F0] text-[#94A3B8] cursor-not-allowed'
-                : 'bg-[#087F5B] hover:bg-[#064E3B] text-white shadow-xs'
-                }`}
-            >
-              <PkIcon name="download" className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{loading ? 'Đang xử lý...' : 'Tải File IN (.PDF)'}</span>
-            </button>
           )}
         </div>
       </aside>

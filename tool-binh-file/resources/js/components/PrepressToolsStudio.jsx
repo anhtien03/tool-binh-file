@@ -289,7 +289,14 @@ function createTemplateLoader(outDoc, srcPages) {
       270: [0, 1, -1, 0, box.top, -x],
     }[angle];
     if (!matrix) throw new RangeError(`Trang ${pageIndex + 1} có góc xoay PDF không hợp lệ.`);
-    const embedded = await outDoc.embedPage(page, box, matrix);
+    let embedded = null;
+    if (page.node?.Contents?.()) {
+      try {
+        embedded = await outDoc.embedPage(page, box, matrix);
+      } catch (err) {
+        if (!/missing Contents/i.test(String(err?.message || ''))) throw err;
+      }
+    }
     const swap = angle === 90 || angle === 270;
     const entry = { embedded, pageIndex, width: swap ? height : width, height: swap ? width : height };
     cache.set(pageIndex, entry);
@@ -351,7 +358,7 @@ async function drawCutAndStack({
         const { embedded } = await getTemplate(entry.item);
         const x = left + (slot % cols) * (width + gap);
         const y = bottom + (rows - 1 - Math.floor(slot / cols)) * (height + gap);
-        page.drawPage(embedded, { x, y });
+        if (embedded) page.drawPage(embedded, { x, y });
         drawOverlay(page, entry, width, height, x, y);
         printed++;
         if (printed % 100 === 0) {
@@ -1187,7 +1194,7 @@ export default function PrepressToolsStudio({
             }
 
             const pg = outDoc.addPage([meta.width, meta.height]);
-            pg.drawPage(meta.embedded);
+            if (meta.embedded) pg.drawPage(meta.embedded);
             drawBatchRecordOverlay(pg, font, rec, meta.width, meta.height, 0, 0);
 
             if ((i + 1) % 80 === 0 && i + 1 < totalTickets) {
@@ -1402,7 +1409,7 @@ export default function PrepressToolsStudio({
           }
 
           const pg = outDoc.addPage([meta.width, meta.height]);
-          pg.drawPage(meta.embedded);
+          if (meta.embedded) pg.drawPage(meta.embedded);
           drawVdpRowFields(pg, entry.item, entry.logicalIndex, 0, 0, meta.height);
 
           if ((i + 1) % CHUNK_SIZE === 0 && i + 1 < totalExpanded) {

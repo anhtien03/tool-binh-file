@@ -254,8 +254,6 @@ test('STV1-02: Giảm 3% 99-sticker PDF vector -> Sticker Tab V1 (320×330, 99 s
 
 test('STV1-03: Unsupported UI options explicitly report & block (ZERO silent legacy fallback)', async () => {
   for (const bad of [
-    { stickerLayout: 'honeycomb' },
-    { stickerLayout: 'nesting' },
     { clusterSplit: 'split2H' },
     { stickerTrimMarks: 'japanese_unsupported' },
     { stickerShape: 'circle' },

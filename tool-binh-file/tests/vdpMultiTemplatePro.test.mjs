@@ -163,7 +163,8 @@ async function main() {
     } else {
       const synth = await PDFDocument.create();
       for (let i = 0; i < 4; i++) {
-        synth.addPage([155 * MM_TO_PT, 75 * MM_TO_PT]);
+        const p = synth.addPage([155 * MM_TO_PT, 75 * MM_TO_PT]);
+        p.drawRectangle({ x: 2, y: 2, width: 10, height: 10 });
       }
       srcBytes = await synth.save();
     }
