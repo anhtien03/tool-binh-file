@@ -2837,10 +2837,85 @@ export default function PdfEditor() {
 
   const handleExportSopPair = async () => {
     if (stickerPreflight?.blocking) return;
-    if (!isV1StickerActive || !v1PlanState?.supported || !v1PlanState?.checkpoint) {
+    if (!isV1StickerActive) {
+      if (sourceFiles.length === 0 || plan.sheets.length === 0) {
+        setError('Vui lòng chọn ít nhất 1 file PDF trước khi xuất cặp File In (.PDF) + File Bế (.AI).');
+        return;
+      }
+      setLoading(true);
+      setError(null);
+      setSuccess(false);
+      try {
+        const baseName = sourceFiles.length > 1 ? `GangRun_${sourceFiles.length}files` : sourceFiles[0].file.name.replace(/\.pdf$/i, '');
+        let printBytes = await exportStickerPdf(sourceFiles, plan, legacyConfig, 'print');
+        let printFileName = `FileIn_${baseName}.pdf`;
+        if (stickerDuplexMirror) {
+          const duplexRes = await buildDuplexMirrorStickerPdf({
+            frontPdfBytes: printBytes,
+            mirrorAxis: stickerMirrorAxis,
+          });
+          printBytes = duplexRes.pdfBytes;
+          printFileName = `FileIn_2MatLatGuong_${baseName}.pdf`;
+        }
+        if (exportColorMode !== COLOR_TARGET_MODES.KEEP && printBytes) {
+          const colorRes = await convertPdfColorAndImages(printBytes, {
+            targetMode: exportColorMode,
+            profileId: exportCmykProfile,
+            preservePureBlackK100: exportPreserveK100,
+          });
+          if (colorRes?.pdfBytes) printBytes = colorRes.pdfBytes;
+        }
+        const cutBytes = await exportStickerPdf(sourceFiles, plan, legacyConfig, 'ai_cut_only');
+        const cutFileName = `FileBe_${baseName}.ai`;
+        const pairItems = [
+          { fileName: printFileName, role: 'print', bytes: printBytes },
+          { fileName: cutFileName, role: 'cut', bytes: cutBytes },
+        ];
+        const outcome = desktop
+          ? await runSequentialFileExports(
+              pairItems,
+              async (_it, idx) => {
+                if (idx === 0) await saveBatch(pairItems, exportFeature('pair'));
+              },
+              { requiredRoles: ['print', 'cut'], abortOnMissingRole: true }
+            )
+          : await runSequentialFileExports(
+              pairItems,
+              async (it, idx) => {
+                const blob = new Blob([it.bytes], { type: 'application/pdf' });
+                const url = window.URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = it.fileName;
+                a.rel = 'noopener';
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => window.URL.revokeObjectURL(url), 5000);
+                if (idx < pairItems.length - 1) {
+                  await new Promise((r) => setTimeout(r, 320));
+                }
+              },
+              { requiredRoles: ['print', 'cut'], abortOnMissingRole: true }
+            );
+        if (!outcome.complete) {
+          setSuccess(false);
+          setError(outcome.summaryMessage);
+        } else {
+          setSuccess(true);
+        }
+      } catch (err) {
+        console.error(err);
+        setError(err?.message || 'Xuất cặp File In (.PDF) + File Bế (.AI) thất bại.');
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+    if (!v1PlanState?.supported || !v1PlanState?.checkpoint) {
       setError(
         v1PlanState?.unsupportedReasons?.[0] ||
-          'Cần trích xuất đường bế (tại công cụ Bù xén & Tạo đường cắt) trước khi xuất cặp File In .PDF giữ layer + Khuôn Bế .AI.'
+          'Kế hoạch bình tem chưa hợp lệ — không thể xuất cặp File In (.PDF) + Khuôn Bế (.AI).'
       );
       return;
     }
@@ -2885,6 +2960,14 @@ export default function PdfEditor() {
           pontType,
         });
         printPdfBytes = duplexRes.pdfBytes;
+      }
+      if (exportColorMode !== COLOR_TARGET_MODES.KEEP && printPdfBytes) {
+        const colorRes = await convertPdfColorAndImages(printPdfBytes, {
+          targetMode: exportColorMode,
+          profileId: exportCmykProfile,
+          preservePureBlackK100: exportPreserveK100,
+        });
+        if (colorRes?.pdfBytes) printPdfBytes = colorRes.pdfBytes;
       }
 
       const pairRes = await exportSopPrintAndCutPair({
@@ -10281,19 +10364,6 @@ export default function PdfEditor() {
                       onFix={handlePrintKitAutoFix}
                     />
                   )}
-                  {mode === 'sticker' && (
-                    <button
-                      type="button"
-                      data-testid="export-cut-ai-btn"
-                      onClick={() => handleDownload('ai_cut_only')}
-                      disabled={!isExportSynced}
-                      title="Xuất File BẾ (.AI) đường cắt chuẩn vector Spot CutContour + Boong (không artwork, không nét bleed)"
-                      className="w-full py-2 px-3 rounded-lg bg-white hover:bg-[#FDF2F8] border border-[#DB2777] text-[#9D174D] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shadow-2xs"
-                    >
-                      <PkIcon name="blade" className="w-3.5 h-3.5 shrink-0 text-[#DB2777]" />
-                      <span>Xuất File BẾ (.AI)</span>
-                    </button>
-                  )}
 
                   {/* Compact 3-line Print Color Mode (RGB/PNG -> DeviceCMYK + K100) */}
                   <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-2 flex flex-col gap-1.5">
@@ -10384,7 +10454,7 @@ export default function PdfEditor() {
                             {
                               id: 'sop_pair_export',
                               label: 'Xuất cả cặp (File In .PDF + File Bế .AI)',
-                              disabled: !isExportSynced || !isV1StickerActive,
+                              disabled: !isExportSynced,
                               onClick: handleExportSopPair,
                             },
                             {
