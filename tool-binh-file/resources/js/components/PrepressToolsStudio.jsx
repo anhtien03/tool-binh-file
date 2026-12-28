@@ -1,5 +1,6 @@
 import { desktop, saveBatch } from '../engine/desktopExport.js';
 import { numberingFeature } from '../engine/exportPolicy.mjs';
+import { formatBleedMetadataNotice } from '../engine/phase11UxHelpers.js';
 import { planRanges, detectBlankPairs, sampleInk, templatePage, stackGrid } from '../engine/vdpRanges';
 import { embedReference, readNumberReference } from '../engine/vdpReference';
 import VdpRangePanel from './VdpRangePanel';
@@ -1805,10 +1806,26 @@ export default function PrepressToolsStudio({
                       <div className="font-bold">{preflightReport.sizeMismatchCount === 0 ? 'Đạt' : 'Cảnh báo'}</div>
                       <div className="text-[11px] mt-0.5">Đồng nhất khổ ({preflightReport.sizeMismatchCount} lệch)</div>
                     </div>
-                    <div className={`p-3 rounded-lg border ${preflightReport.missingTrimCount > 0 ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-[#DDF5EC] border-[#087F5B]/30 text-[#064E3B]'}`}>
-                      <div className="font-bold">{preflightReport.missingTrimCount === 0 ? 'Đạt' : 'Thiếu TrimBox'}</div>
-                      <div className="text-[11px] mt-0.5">{preflightReport.missingTrimCount}/{preflightReport.totalPages} trang chưa có Bleed</div>
-                    </div>
+                    {(() => {
+                      const missingTrimPages = (preflightReport.pageResults || [])
+                        .filter((pr) => !pr.hasTrim)
+                        .map((pr) => pr.pageNum);
+                      const bleedNote = formatBleedMetadataNotice({
+                        missingPageNums: missingTrimPages,
+                        missingCount: preflightReport.missingTrimCount,
+                        totalPages: preflightReport.totalPages,
+                      });
+                      return (
+                        <div className={`p-3 rounded-lg border ${preflightReport.missingTrimCount > 0 ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-[#DDF5EC] border-[#087F5B]/30 text-[#064E3B]'}`}>
+                          <div className="font-bold">{preflightReport.missingTrimCount === 0 ? 'Đạt' : 'Chưa khai báo TrimBox'}</div>
+                          <div className="text-[11px] mt-0.5">
+                            {preflightReport.missingTrimCount === 0
+                              ? 'Đủ thông tin khung cắt'
+                              : bleedNote.message}
+                          </div>
+                        </div>
+                      );
+                    })()}
                     <div className={`p-3 rounded-lg border ${preflightReport.hasRgb ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-[#DDF5EC] border-[#087F5B]/30 text-[#064E3B]'}`}>
                       <div className="font-bold">{preflightReport.hasRgb ? 'Có hệ màu RGB' : 'Chưa phát hiện RGB vector'}</div>
                       <div className="text-[11px] mt-0.5">{preflightReport.hasRgb ? 'Nên kiểm tra lại màu in' : 'Không phát hiện RGB vector'}</div>

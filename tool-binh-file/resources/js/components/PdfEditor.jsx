@@ -7,6 +7,12 @@ import StickerPreflightPanel from './StickerPreflightPanel';
 import StickerSampleIntake from './StickerSampleIntake';
 import OptimizationProgressCard from './OptimizationProgressCard';
 import { buildStickerPreflightReport } from '../engine/stickerSheetPreflight.js';
+import {
+  describeTwoPagePdfChoice,
+  captureStickerReturnSnapshot,
+  resolveStickerReturnRestoration,
+  formatBleedMetadataNotice,
+} from '../engine/phase11UxHelpers.js';
 
 const DielineStudio = React.lazy(() => import('./DielineStudio'));
 const Book3DViewer = React.lazy(() => import('./Book3DViewer'));
@@ -323,6 +329,7 @@ export default function PdfEditor() {
   const [v1ComputeCanceledMsg, setV1ComputeCanceledMsg] = useState(null);
   const v1ComputeAbortRef = useRef(null);
   const v1ComputeReqIdRef = useRef(0);
+  const stickerReturnSnapshotRef = useRef(null);
   const keepCanceledMsgOnceRef = useRef(false);
   const [v1LastExport, setV1LastExport] = useState(null);
   const [v1BleedPolicy, setV1BleedPolicy] = useState('strict');
@@ -4364,14 +4371,49 @@ export default function PdfEditor() {
               cancelActiveComputeWorker();
               v1PipelineCacheRef.current = createStickerPipelineCache();
               setSelectedImpositionOptionId(null);
+              const restoration = resolveStickerReturnRestoration(stickerReturnSnapshotRef.current, payload);
+              stickerReturnSnapshotRef.current = null;
               setV1StickerPayload(payload);
-              setAwaitingStickerLayout(Boolean(payload.samplePdf));
+              setAwaitingStickerLayout(restoration.shouldRestore ? false : Boolean(payload.samplePdf));
               setV1PlanState(null);
               setZoom(1);
               setFocusRectMm(null);
+              setV1LastExport(null);
+              if (restoration.shouldRestore) {
+                const s = restoration.settings;
+                setV1PageRunCounts(restoration.restoredRunCounts);
+                setV1DisabledPageNums(restoration.restoredDisabled);
+                setShowStickerQtyTable(Object.keys(restoration.restoredRunCounts).length > 1);
+                if (s.paperSizeKey) setPaperSizeKey(s.paperSizeKey);
+                if (s.customPaperWidth != null) setCustomPaperWidth(s.customPaperWidth);
+                if (s.customPaperHeight != null) setCustomPaperHeight(s.customPaperHeight);
+                if (s.orientation) setOrientation(s.orientation);
+                if (s.marginTop != null) setMarginTop(s.marginTop);
+                if (s.marginBottom != null) setMarginBottom(s.marginBottom);
+                if (s.marginLeft != null) setMarginLeft(s.marginLeft);
+                if (s.marginRight != null) setMarginRight(s.marginRight);
+                if (s.gutterX != null) setGutterX(s.gutterX);
+                if (s.gutterY != null) setGutterY(s.gutterY);
+                if (s.pontMarginMm != null) setPontMarginMm(s.pontMarginMm);
+                if (s.pontSizeMm != null) setPontSizeMm(s.pontSizeMm);
+                if (s.sopMachineId) setSopMachineId(s.sopMachineId);
+                if (s.stickerCutMode) setStickerCutMode(s.stickerCutMode);
+                if (s.stickerDuplexMode) setStickerDuplexMode(s.stickerDuplexMode);
+                if (s.v1BleedPolicy) setV1BleedPolicy(s.v1BleedPolicy);
+                setV1BleedOverlapConfirmed(Boolean(s.v1BleedOverlapConfirmed));
+                setV1BleedOverlapJustification(s.v1BleedOverlapJustification || '');
+                setV1RepeatCompleteSets(Boolean(s.v1RepeatCompleteSets));
+                setStickerAutoFillSheet(Boolean(s.stickerAutoFillSheet));
+                if (s.collation) setCollation(s.collation);
+                setStickerQtyInput(s.stickerQtyInput || '');
+                setActiveStudio('sticker');
+                setShowSettingsPanel(true);
+                setInspectedPageIndex(null);
+                setCurrentSheetIndex(s.activeSheetIndex || 0);
+                return;
+              }
               setV1DisabledPageNums({});
               setV1RepeatCompleteSets(false);
-              setV1LastExport(null);
               const pagesList =
                 Array.isArray(payload?.pages) && payload.pages.length > 0
                   ? payload.pages
@@ -4660,6 +4702,34 @@ export default function PdfEditor() {
                     <button
                       type="button"
                       onClick={() => {
+                        stickerReturnSnapshotRef.current = captureStickerReturnSnapshot({
+                          sourceFileName: v1StickerPayload?.sourceFileName,
+                          paperSizeKey,
+                          customPaperWidth,
+                          customPaperHeight,
+                          orientation,
+                          marginTop,
+                          marginBottom,
+                          marginLeft,
+                          marginRight,
+                          gutterX,
+                          gutterY,
+                          pontMarginMm,
+                          pontSizeMm,
+                          sopMachineId,
+                          stickerCutMode,
+                          stickerDuplexMode,
+                          v1BleedPolicy,
+                          v1BleedOverlapConfirmed,
+                          v1BleedOverlapJustification,
+                          v1RepeatCompleteSets,
+                          stickerAutoFillSheet,
+                          collation,
+                          stickerQtyInput,
+                          v1PageRunCounts,
+                          v1DisabledPageNums,
+                          activeSheetIndex: currentSheetIndex,
+                        });
                         setActiveStudio('bleed');
                         setShowSettingsPanel(true);
                       }}
@@ -5822,7 +5892,25 @@ export default function PdfEditor() {
               )}
 
               {/* Kiểm tra nguồn thông minh: PDF 2 trang, CutContour hoặc PDF chưa rõ mục đích */}
-              {pdfPages.length > 0 && !isV1StickerActive && (
+              {pdfPages.length > 0 && !isV1StickerActive && (() => {
+                const missingBleedPages = pdfPages
+                  .filter((p) => !p.hasExplicitTrimBox && !p.hasCutContour)
+                  .map((p) => p.pageNum);
+                const bleedNotice = formatBleedMetadataNotice({
+                  missingPageNums: missingBleedPages,
+                  missingCount: pdfBleedAssessment.missingBleedCount,
+                  totalPages: pdfPages.length,
+                });
+                const twoPageInfo =
+                  pdfPages.length === 2
+                    ? describeTwoPagePdfChoice({
+                        gangItems,
+                        totalSheets: plan?.totalSheets || 0,
+                        itemsPerSheet: plan?.stats?.pagesPerSheet || 0,
+                        duplexMode,
+                      })
+                    : null;
+                return (
                 <div
                   data-testid="source-inspection-card"
                   className="rounded-lg border border-slate-200 bg-white p-2 flex flex-col gap-1.5 text-[10.5px]"
@@ -5833,18 +5921,24 @@ export default function PdfEditor() {
                       className={`px-1.5 py-0.5 rounded font-bold text-[9.5px] ${
                         pdfPages.some((p) => p.hasCutContour)
                           ? 'bg-emerald-100 text-emerald-800'
-                          : pdfBleedAssessment.missingBleedCount > 0
+                          : bleedNotice.hasNotice
                             ? 'bg-amber-100 text-amber-800'
                             : 'bg-slate-100 text-slate-700'
                       }`}
                     >
                       {pdfPages.some((p) => p.hasCutContour)
                         ? 'Có CutContour vector'
-                        : pdfBleedAssessment.missingBleedCount > 0
-                          ? `Thiếu bleed (${pdfBleedAssessment.missingBleedCount}/${pdfPages.length} trang)`
+                        : bleedNotice.hasNotice
+                          ? bleedNotice.badge
                           : 'PDF chuẩn sẵn sàng'}
                     </span>
                   </div>
+
+                  {!pdfPages.some((p) => p.hasCutContour) && bleedNotice.hasNotice && (
+                    <div className="text-[10px] leading-snug text-amber-900 bg-amber-50/90 border border-amber-200 rounded px-2 py-1">
+                      {bleedNotice.message}
+                    </div>
+                  )}
 
                   {pdfPages.length === 2 && (
                     <div className="flex flex-col gap-1 pt-1 border-t border-slate-100">
@@ -5887,6 +5981,12 @@ export default function PdfEditor() {
                           Ghép mặt trước/sau
                         </button>
                       </div>
+                      {twoPageInfo && (
+                        <div className="text-[10px] leading-snug text-slate-600 bg-slate-50 border border-slate-200/80 rounded px-2 py-1">
+                          <div className="font-semibold text-slate-800">{twoPageInfo.headline}</div>
+                          <div className="mt-0.5">{twoPageInfo.detail}</div>
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -5930,7 +6030,8 @@ export default function PdfEditor() {
                     </div>
                   )}
                 </div>
-              )}
+                );
+              })()}
 
               {pdfPages.length > 0 && (
                 <div className="flex flex-col gap-1.5 bg-slate-50 border border-slate-200 rounded-xl p-2">
