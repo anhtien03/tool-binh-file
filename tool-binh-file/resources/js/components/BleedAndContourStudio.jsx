@@ -2,6 +2,10 @@ import { saveAnchor } from '../engine/desktopExport.js';
 import { contourFeature } from '../engine/exportPolicy.mjs';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
+import {
+  applyCmykSoftProofToCanvas,
+  upscaleAndSharpenCanvas2x,
+} from '../engine/rasterCmykAndEnhanceEngine.js';
 import { PkIcon } from './PrintKitUI';
 import OptimizationProgressCard from './OptimizationProgressCard';
 import {
@@ -133,6 +137,8 @@ export default function BleedAndContourStudio({
   const [sizeDraft, setSizeDraft] = useState({ w: null, h: null });
   const [lockSizeAspect, setLockSizeAspect] = useState(true);
   const [actualDpi, setActualDpi] = useState(TARGET_PRINT_DPI);
+  const [softProofCmyk, setSoftProofCmyk] = useState(false);
+  const [isUpscaling2x, setIsUpscaling2x] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadPct, setLoadPct] = useState(0);
   const [loadStage, setLoadStage] = useState('');
@@ -2173,6 +2179,10 @@ export default function BleedAndContourStudio({
         }
       }
 
+      if (softProofCmyk) {
+        applyCmykSoftProofToCanvas(canvas, { profileId: 'FOGRA39' });
+      }
+
       const drawContourLoop = (poly, strokeColor, lineW, dashed = false) => {
         if (!poly || poly.length < 2) return;
         ctx.save();
@@ -2613,7 +2623,7 @@ export default function BleedAndContourStudio({
         }
       }
     }
-  }, [renderedCanvas, printArtworkCanvas, transparentArtworkCanvas, effectiveTransparentArtworkCanvas, subMode, sizeMm, offsetMm, bleedOffsetMm, showBleedContour, contourBleedFillMode, contourBleedColorHex, resolvedPerStickerColors, contoursMm, bleedAllMm, bleedEdges, fillMode, solidColorHex, zoom, selectedStickerIdx, manualEditTool, selectedStickerIndices, isBrushToolActive, brushStrokeCount, previewLayers, includeRegMarksOnExport, bezierDraft, spanReplaceDraft, regionBoolDraft, vectorSplitDraft]);
+  }, [renderedCanvas, printArtworkCanvas, transparentArtworkCanvas, effectiveTransparentArtworkCanvas, subMode, sizeMm, offsetMm, bleedOffsetMm, showBleedContour, contourBleedFillMode, contourBleedColorHex, resolvedPerStickerColors, contoursMm, bleedAllMm, bleedEdges, fillMode, solidColorHex, zoom, selectedStickerIdx, manualEditTool, selectedStickerIndices, isBrushToolActive, brushStrokeCount, previewLayers, includeRegMarksOnExport, bezierDraft, spanReplaceDraft, regionBoolDraft, vectorSplitDraft, softProofCmyk]);
 
   // Direct Mouse Wheel Zoom (up to 1000%)
   useEffect(() => {
@@ -3661,6 +3671,21 @@ export default function BleedAndContourStudio({
           </div>
 
           <div className="flex items-center gap-1.5">
+            {renderedCanvas && (
+              <button
+                type="button"
+                onClick={() => setSoftProofCmyk((v) => !v)}
+                title="Mô phỏng màu in CMYK (FOGRA39) trực tiếp trên bàn vẽ để kiểm tra độ dịu màu trước khi in"
+                className={`h-7 px-2 rounded-md border text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+                  softProofCmyk
+                    ? 'bg-[#DDF5EC] border-[#087F5B] text-[#064E3B] shadow-2xs'
+                    : 'bg-white border-[#E2E8F0] text-[#475569] hover:bg-[#F3F5F7] hover:text-[#087F5B]'
+                }`}
+              >
+                <PkIcon name="eye" className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden xl:inline">Soi CMYK</span>
+              </button>
+            )}
             <div className="flex items-center gap-1 bg-white border border-[#E2E8F0] rounded-md px-1.5 py-0.5 text-xs font-mono text-[#64748B]">
               <button onClick={() => setZoom(1.0)} className="px-1.5 hover:text-[#087F5B] font-sans font-semibold cursor-pointer">
                 Vừa khung
@@ -5279,6 +5304,45 @@ export default function BleedAndContourStudio({
                           ? `✓ Đang tính theo ${actualDpi} DPI (${Number(sizeMm.w).toFixed(1)}×${Number(sizeMm.h).toFixed(1)} mm)`
                           : `Đang tính khổ mặc định ${Number(sizeMm.w).toFixed(1)}×${Number(sizeMm.h).toFixed(1)} mm (${actualDpi} DPI) — đổi Rộng/Cao bên dưới nếu muốn in cỡ khác`}
                     </div>
+                    {sourceType === 'image' && renderedCanvas && actualDpi < 200 && Math.max(renderedCanvas.width, renderedCanvas.height) <= 2400 && (
+                      <div className="mt-1 p-1.5 rounded-md bg-amber-50 border border-amber-200 flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-semibold text-amber-900 leading-tight">
+                          ⚠️ {actualDpi} DPI — dễ vỡ nét khi in
+                        </span>
+                        <button
+                          type="button"
+                          disabled={isUpscaling2x || loading}
+                          onClick={() => {
+                            if (!renderedCanvas || isUpscaling2x) return;
+                            setIsUpscaling2x(true);
+                            requestAnimationFrame(() => {
+                              try {
+                                const enhanced = upscaleAndSharpenCanvas2x(renderedCanvas, {
+                                  sharpenAmount: 0.72,
+                                  threshold: 5,
+                                });
+                                if (enhanced && enhanced !== renderedCanvas) {
+                                  const nextDpi = Math.round(actualDpi * 2);
+                                  setRenderedCanvas(enhanced);
+                                  setActualDpi(nextDpi);
+                                  setDpiReport((prev) => ({
+                                    ...(prev || {}),
+                                    dpiX: nextDpi,
+                                    dpiY: nextDpi,
+                                    dpiSource: 'user_explicit',
+                                  }));
+                                }
+                              } finally {
+                                setIsUpscaling2x(false);
+                              }
+                            });
+                          }}
+                          className="px-2 py-1 rounded bg-[#087F5B] hover:bg-[#064E3B] text-white text-[10px] font-bold shrink-0 cursor-pointer disabled:opacity-50"
+                        >
+                          {isUpscaling2x ? 'Đang làm nét...' : 'Làm nét 2×'}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
                 <div className="grid grid-cols-2 gap-2">

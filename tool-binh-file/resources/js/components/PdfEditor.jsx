@@ -29,6 +29,11 @@ import {
 } from './VisualControls';
 import { PkIcon, PkShortcutsModal } from './PrintKitUI';
 import { humanizePrintKitMessage } from '../engine/humanizePrintKitError';
+import { COLOR_TARGET_MODES } from '../engine/pdfColorEngine';
+import {
+  CMYK_PROFILES,
+  convertPdfColorAndImages,
+} from '../engine/rasterCmykAndEnhanceEngine';
 import {
   clearWorkspaceDocumentCache,
   evictWorkspaceDocumentCacheExcept,
@@ -221,6 +226,11 @@ export default function PdfEditor() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isFocusMode, toggleFocusMode]);
+
+  const [exportColorMode, setExportColorMode] = useState(COLOR_TARGET_MODES.CMYK);
+  const [exportCmykProfile, setExportCmykProfile] = useState('FOGRA39');
+  const [exportPreserveK100, setExportPreserveK100] = useState(true);
+  const [showAdvancedColor, setShowAdvancedColor] = useState(false);
 
   // Global Ctrl+K / Cmd+K shortcut for Studio Switcher Menu
   useEffect(() => {
@@ -3106,6 +3116,14 @@ export default function PdfEditor() {
             finalPrintBytes = duplexRes.pdfBytes;
             printFileName = `PrintKitV1_FileIn_2Mat_${base}.pdf`;
           }
+          if (exportColorMode !== COLOR_TARGET_MODES.KEEP) {
+            const colorRes = await convertPdfColorAndImages(finalPrintBytes, {
+              targetMode: exportColorMode,
+              profileId: exportCmykProfile,
+              preservePureBlackK100: exportPreserveK100,
+            });
+            if (colorRes?.pdfBytes) finalPrintBytes = colorRes.pdfBytes;
+          }
           const blob = new Blob([finalPrintBytes], { type: 'application/pdf' });
           const url = window.URL.createObjectURL(blob);
           const a = document.createElement('a');
@@ -3182,6 +3200,14 @@ export default function PdfEditor() {
             });
             pdfBytesOutput = duplexRes.pdfBytes;
             outName = `FileIn_2MatLatGuong_${baseName}`;
+          }
+          if (stickerRole === 'print' && exportColorMode !== COLOR_TARGET_MODES.KEEP) {
+            const colorRes = await convertPdfColorAndImages(pdfBytesOutput, {
+              targetMode: exportColorMode,
+              profileId: exportCmykProfile,
+              preservePureBlackK100: exportPreserveK100,
+            });
+            if (colorRes?.pdfBytes) pdfBytesOutput = colorRes.pdfBytes;
           }
           const blob = new Blob([pdfBytesOutput], { type: 'application/pdf' });
           const url = window.URL.createObjectURL(blob);
@@ -3275,6 +3301,14 @@ export default function PdfEditor() {
           pdfBytesOutput = extRes instanceof Uint8Array ? extRes : extRes?.pdfBytes;
         } else {
           pdfBytesOutput = await exportImposedPdf(exportSources, plan, effectiveConfig);
+        }
+        if (exportColorMode !== COLOR_TARGET_MODES.KEEP && pdfBytesOutput) {
+          const colorRes = await convertPdfColorAndImages(pdfBytesOutput, {
+            targetMode: exportColorMode,
+            profileId: exportCmykProfile,
+            preservePureBlackK100: exportPreserveK100,
+          });
+          if (colorRes?.pdfBytes) pdfBytesOutput = colorRes.pdfBytes;
         }
         if (mode === 'grid' && cutSlipSheetEvery > 0) {
           const stemForSlip = baseName.replace(/\.pdf$/i, '');
@@ -10065,6 +10099,73 @@ export default function PdfEditor() {
                       <span>Xuất File BẾ (.AI)</span>
                     </button>
                   )}
+
+                  {/* Compact 3-line Print Color Mode (RGB/PNG -> DeviceCMYK + K100) */}
+                  <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-2 flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
+                        Hệ màu in PDF
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowAdvancedColor((v) => !v)}
+                        className="text-[10px] font-semibold text-[#087F5B] hover:underline cursor-pointer"
+                      >
+                        {showAdvancedColor ? 'Ẩn cấu hình ▴' : 'Cấu hình ▾'}
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1 p-0.5 rounded-md bg-white border border-[#E2E8F0]">
+                      {[
+                        { id: COLOR_TARGET_MODES.KEEP, label: 'Màu gốc' },
+                        { id: COLOR_TARGET_MODES.CMYK, label: 'CMYK chuẩn' },
+                        { id: COLOR_TARGET_MODES.GRAYSCALE, label: 'Đen trắng' },
+                      ].map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setExportColorMode(opt.id)}
+                          className={`py-1 px-1.5 rounded text-[10.5px] font-bold transition-colors cursor-pointer ${
+                            exportColorMode === opt.id
+                              ? 'bg-[#087F5B] text-white shadow-2xs'
+                              : 'text-[#475569] hover:bg-[#F1F5F9]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    {exportColorMode !== COLOR_TARGET_MODES.KEEP && (
+                      <div className="flex items-center justify-between gap-2 text-[10px]">
+                        <label className="flex items-center gap-1.5 font-semibold text-[#334155] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={exportPreserveK100}
+                            onChange={(e) => setExportPreserveK100(e.target.checked)}
+                            className="accent-[#087F5B]"
+                          />
+                          <span>Ép đen thuần K=100%</span>
+                        </label>
+                        <span className="font-mono text-[9.5px] text-[#087F5B] font-bold shrink-0">
+                          {exportColorMode === COLOR_TARGET_MODES.GRAYSCALE
+                            ? 'Gray K100'
+                            : `${exportCmykProfile} · ≤300%`}
+                        </span>
+                      </div>
+                    )}
+                    {showAdvancedColor && exportColorMode === COLOR_TARGET_MODES.CMYK && (
+                      <select
+                        value={exportCmykProfile}
+                        onChange={(e) => setExportCmykProfile(e.target.value)}
+                        className="w-full h-7 bg-white border border-[#CBD5E1] rounded px-2 text-[10.5px] font-semibold text-[#17212F]"
+                      >
+                        {Object.values(CMYK_PROFILES).map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.label}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
 
                   {/* UX-2 Unified Export Split Button (1 Primary #087F5B CTA + Compact Drop-Up Menu) */}
                   <ExportSplitButton
