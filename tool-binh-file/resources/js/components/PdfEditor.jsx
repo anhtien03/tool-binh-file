@@ -450,27 +450,27 @@ export default function PdfEditor() {
   const [cameraCutIncludeSvg, setCameraCutIncludeSvg] = useState(true);
   const [cameraCutIncludeDxf, setCameraCutIncludeDxf] = useState(true);
   const [illustratorIncludeJsx, setIllustratorIncludeJsx] = useState(false);
-  const [activeMachineChoice, setActiveMachineChoice] = useState('graphtec'); // 'graphtec' | 'avitech' | 'cameracut'
+  const [activeMachineChoice, setActiveMachineChoice] = useState('avitech'); // 'graphtec' | 'avitech' | 'cameracut'
 
   // --- Sticker Die-Cut Settings ('sticker' mode) ---
   const [stickerUnit, setStickerUnit] = useState('single'); // 'single' (Từng tem) | 'sheet' (Nguyên tấm decal)
   const [stickerShape, setStickerShape] = useState('rect'); // 'rect' | 'circle' | 'oval' | 'pdfContour'
   const [cornerRadiusMm, setCornerRadiusMm] = useState(3);
   const [stickerLayout, setStickerLayout] = useState('optimal'); // 'optimal' | 'nesting' | 'honeycomb' | 'simple'
-  const [pontType, setPontType] = useState('circle5mm'); // 'circle5mm' | 'circleHollow' | 'square' | 'graphtec' | 'graphtecType2' | 'none'
-  const [machineProfileId, setMachineProfileId] = useState('cn_circle'); // 'cn_circle' | 'cn_square' | 'sheet_l_inward' | 'graphtec_arms_t2' | 'custom'
+  const [pontType, setPontType] = useState('graphtec'); // 'circle5mm' | 'circleHollow' | 'square' | 'graphtec' | 'graphtecType2' | 'none'
+  const [machineProfileId, setMachineProfileId] = useState('sheet_l_inward'); // 'cn_circle' | 'cn_square' | 'sheet_l_inward' | 'graphtec_arms_t2' | 'custom'
   const [markColorMode, setMarkColorMode] = useState(MARK_COLOR_MODES.STANDARD_K100);
-  const [safeZoneCornerStyle, setSafeZoneCornerStyle] = useState(SAFE_ZONE_CORNER_STYLES.CHAMFER_45);
-  const [graphtecMarginPreset, setGraphtecMarginPreset] = useState(GRAPHTEC_MARGIN_PRESETS.STANDARD_SAFE);
+  const [safeZoneCornerStyle, setSafeZoneCornerStyle] = useState(SAFE_ZONE_CORNER_STYLES.NOTCH_90);
+  const [graphtecMarginPreset, setGraphtecMarginPreset] = useState(GRAPHTEC_MARGIN_PRESETS.COMPACT_ECONOMY);
   const [showSafeZoneOverlay, setShowSafeZoneOverlay] = useState(true);
   const [requireSpotCutContour, setRequireSpotCutContour] = useState(true);
-  const [pontMarginMm, setPontMarginMm] = useState(10);
+  const [pontMarginMm, setPontMarginMm] = useState(8);
   const [pontSizeMm, setPontSizeMm] = useState(5);
   const [avoidCornerMarks, setAvoidCornerMarks] = useState(true);
   const [singleCut1Dao, setSingleCut1Dao] = useState(false);
   const [straightGridCutlines1Dao, setStraightGridCutlines1Dao] = useState(false);
   // --- Chuẩn Xưởng Bế KTS (Graphtec / Avitech SOP) State ---
-  const [sopMachineId, setSopMachineId] = useState('custom'); // 'graphtec_sop' | 'avitech_sop' | 'custom'
+  const [sopMachineId, setSopMachineId] = useState('avitech_sop'); // 'graphtec_sop' | 'avitech_sop' | 'custom'
   const [decalSubstrateId, setDecalSubstrateId] = useState('decal_giay');
   const [sopSameBgOrWhiteBg, setSopSameBgOrWhiteBg] = useState(true);
   const [sopHasBorderNearCut, setSopHasBorderNearCut] = useState(false);
@@ -1946,6 +1946,29 @@ export default function PdfEditor() {
     },
     [decalSubstrateId, activeSheetW, activeSheetH]
   );
+
+  const applyGraphtecMarginLevel = useCallback((level) => {
+    if (level === 'tight') {
+      setGraphtecMarginPreset(GRAPHTEC_MARGIN_PRESETS.COMPACT_ECONOMY);
+      setMarginTop(12);
+      setMarginBottom(20);
+      setMarginLeft(12);
+      setMarginRight(12);
+    } else if (level === 'safe') {
+      setGraphtecMarginPreset(GRAPHTEC_MARGIN_PRESETS.STANDARD_SAFE);
+      setMarginTop(22);
+      setMarginBottom(32);
+      setMarginLeft(20);
+      setMarginRight(20);
+    } else {
+      // 'standard' — Chuẩn xưởng Graphtec (15/15/15/25mm)
+      setGraphtecMarginPreset(GRAPHTEC_MARGIN_PRESETS.COMPACT_ECONOMY);
+      setMarginTop(15);
+      setMarginBottom(25);
+      setMarginLeft(15);
+      setMarginRight(15);
+    }
+  }, []);
 
   const applyMachineChoice = useCallback(
     (choice) => {
@@ -7002,8 +7025,34 @@ export default function PdfEditor() {
                     )}
                   </div>
 
-                  {/* 2 Nút Chọn Hệ Máy: Graphtec | Máy KTS (Avitech / CameraCut) */}
+                  {/* 2 Nút Chọn Hệ Máy: Máy KTS (lợi tem) | Máy Graphtec (chừa kẹp đáy 25mm) */}
                   <div className="grid grid-cols-1 gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="sop-btn-avitech"
+                      onClick={() => applyMachineChoice('avitech')}
+                      className={`w-full px-2.5 py-1.5 rounded-lg border text-left transition-all cursor-pointer flex items-center justify-between gap-1.5 ${
+                        sopMachineId === 'avitech_sop'
+                          ? 'bg-[#087F5B] text-white border-[#087F5B] shadow-2xs'
+                          : 'bg-white hover:bg-[#DDF5EC]/60 text-slate-800 border-slate-200 hover:border-[#087F5B]/50'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-bold leading-tight">Máy KTS (Lợi tem)</div>
+                        <div className={`text-[9.5px] leading-tight mt-0.5 ${sopMachineId === 'avitech_sop' ? 'text-white/85' : 'text-slate-500'}`}>
+                          Lề 8/8/8/8mm · Vùng in {Math.max(0, Math.round(activeSheetW - 16))}×{Math.max(0, Math.round(activeSheetH - 16))}mm
+                        </div>
+                      </div>
+                      <span
+                        className={`text-[9.5px] font-mono px-1.5 py-0.5 rounded whitespace-nowrap shrink-0 ${
+                          sopMachineId === 'avitech_sop'
+                            ? 'bg-white/20 text-white'
+                            : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        Khoét 90°
+                      </span>
+                    </button>
                     <button
                       type="button"
                       data-testid="sop-btn-graphtec"
@@ -7015,9 +7064,9 @@ export default function PdfEditor() {
                       }`}
                     >
                       <div className="min-w-0">
-                        <div className="text-[11px] font-bold leading-tight">Máy Graphtec</div>
+                        <div className="text-[11px] font-bold leading-tight">Máy Graphtec (ARMS)</div>
                         <div className={`text-[9.5px] leading-tight mt-0.5 ${sopMachineId === 'graphtec_sop' ? 'text-white/85' : 'text-slate-500'}`}>
-                          Lề 15/15/15/25mm · Vát 45°
+                          Lề 15/15/15/25mm · Vùng in {Math.max(0, Math.round(activeSheetW - 30))}×{Math.max(0, Math.round(activeSheetH - 40))}mm
                         </div>
                       </div>
                       <span
@@ -7030,33 +7079,46 @@ export default function PdfEditor() {
                         5 layer
                       </span>
                     </button>
-                    <button
-                      type="button"
-                      data-testid="sop-btn-avitech"
-                      onClick={() => applyMachineChoice('avitech')}
-                      className={`w-full px-2.5 py-1.5 rounded-lg border text-left transition-all cursor-pointer flex items-center justify-between gap-1.5 ${
-                        sopMachineId === 'avitech_sop'
-                          ? 'bg-[#087F5B] text-white border-[#087F5B] shadow-2xs'
-                          : 'bg-white hover:bg-[#DDF5EC]/60 text-slate-800 border-slate-200 hover:border-[#087F5B]/50'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="text-[11px] font-bold leading-tight">Máy KTS</div>
-                        <div className={`text-[9.5px] leading-tight mt-0.5 ${sopMachineId === 'avitech_sop' ? 'text-white/85' : 'text-slate-500'}`}>
-                          Bế KTS · Khoét 90°
-                        </div>
-                      </div>
-                      <span
-                        className={`text-[9.5px] font-mono px-1.5 py-0.5 rounded whitespace-nowrap shrink-0 ${
-                          sopMachineId === 'avitech_sop'
-                            ? 'bg-white/20 text-white'
-                            : 'bg-slate-100 text-slate-600'
-                        }`}
-                      >
-                        ≥ {SOP_CONSTANTS.AVITECH_MIN_AREA_CM2} cm²
-                      </span>
-                    </button>
                   </div>
+
+                  {/* Mức lề nhanh cho Máy Graphtec (đồng bộ trực tiếp 4 ô lề giấy) */}
+                  {sopMachineId === 'graphtec_sop' && (
+                    <div
+                      data-testid="graphtec-margin-level-pills"
+                      className="flex flex-col gap-1 bg-white/90 border border-[#087F5B]/20 rounded-lg px-2 py-1.5"
+                    >
+                      <span className="text-[10px] font-bold text-slate-600">Mức lề Graphtec (Trên/Đáy):</span>
+                      <div className="grid grid-cols-3 gap-1">
+                        {[
+                          { id: 'tight', top: 12, bottom: 20, label: 'Gọn 12/20' },
+                          { id: 'standard', top: 15, bottom: 25, label: 'Chuẩn 15/25' },
+                          { id: 'safe', top: 22, bottom: 32, label: 'An toàn 22/32' },
+                        ].map((lv) => {
+                          const isLvActive =
+                            Math.abs(Number(marginTop) - lv.top) < 0.5 &&
+                            Math.abs(Number(marginBottom) - lv.bottom) < 0.5;
+                          return (
+                            <button
+                              key={lv.id}
+                              type="button"
+                              data-testid={`graphtec-margin-pill-${lv.id}`}
+                              onClick={() => applyGraphtecMarginLevel(lv.id)}
+                              className={`px-1 py-1 rounded text-[9.5px] font-mono font-bold whitespace-nowrap text-center border transition-colors cursor-pointer ${
+                                isLvActive
+                                  ? 'bg-[#087F5B] text-white border-[#087F5B]'
+                                  : 'bg-white hover:bg-[#DDF5EC]/70 text-slate-700 border-slate-200 hover:border-[#087F5B]/50'
+                              }`}
+                            >
+                              {lv.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="text-[9.5px] leading-snug text-amber-800 bg-amber-50/90 border border-amber-200/80 rounded px-1.5 py-1">
+                        Vùng in thực tế: <span className="font-mono font-bold">{Math.max(0, Math.round(activeSheetW - Number(marginLeft) - Number(marginRight)))}×{Math.max(0, Math.round(activeSheetH - Number(marginTop) - Number(marginBottom)))}mm</span> (chừa đáy {marginBottom}mm kẹp bánh tỳ nên ít tem hơn Máy KTS).
+                      </div>
+                    </div>
+                  )}
 
                   {/* Kiểu boong & Inset cho Máy KTS (chỉ khác nhau về boong: L / Tròn / Vuông) */}
                   {sopMachineId === 'avitech_sop' && (
@@ -8288,23 +8350,6 @@ export default function PdfEditor() {
                                 Xuất Spot Color <span className="font-mono font-bold text-rose-700">CutContour</span> trên đường bế
                               </span>
                             </label>
-                          )}
-                          {machineProfileId === 'graphtec_arms_t2' && (
-                            <div className="flex flex-col gap-1">
-                              <label className="text-[10px] font-bold text-slate-500">Mức lề Graphtec</label>
-                              <select
-                                value={graphtecMarginPreset}
-                                onChange={(e) => setGraphtecMarginPreset(e.target.value)}
-                                className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-semibold"
-                              >
-                                <option value={GRAPHTEC_MARGIN_PRESETS.STANDARD_SAFE}>
-                                  Tiêu chuẩn (20/22/32 mm)
-                                </option>
-                                <option value={GRAPHTEC_MARGIN_PRESETS.COMPACT_ECONOMY}>
-                                  Gọn tiết kiệm giấy (15/15/25 mm)
-                                </option>
-                              </select>
-                            </div>
                           )}
                           <div className="flex flex-col gap-1.5">
                             <div className="flex items-center justify-between gap-1">
