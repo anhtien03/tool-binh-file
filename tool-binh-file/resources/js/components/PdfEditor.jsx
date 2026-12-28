@@ -265,7 +265,7 @@ export default function PdfEditor() {
       {
         title: 'Chế bản & Đường cắt',
         items: [
-          { id: 'bleed', label: 'Bù xén & Tạo đường cắt', description: 'Trace 300 DPI, CutContour & Bleed', icon: 'blade' },
+          { id: 'bleed', label: 'Bù xén & Tạo đường cắt', description: 'Ảnh PNG/JPG hoặc PDF: tạo đường bế CutContour & bù tràn lề', icon: 'blade' },
           { id: 'preflight', label: 'Preflight chuẩn in', description: 'Kiểm tra TrimBox, RGB, vùng an toàn', icon: 'preflight' },
         ],
       },
@@ -284,7 +284,7 @@ export default function PdfEditor() {
           { id: 'pdfOverlay', label: 'Chồng lớp PDF (Overlay)', description: 'Chồng nền / mẫu biểu PDF (Background / Stamp)', icon: 'layers' },
           { id: 'flipShuffle', label: 'Đảo mặt & Lật trang', description: 'Đảo ngược thứ tự, trộn Chẵn/Lẻ, lật gương', icon: 'shuffle' },
           { id: 'colorManage', label: 'Quản lý màu & Nét mảnh', description: 'Rich Black → K100, CMYK/Grayscale, thay màu Swatch, nâng nét <0.25pt', icon: 'sliders' },
-          { id: 'splitSheet', label: 'Tách tờ tem gộp (Split Sheet)', description: 'Tách trang bày nhiều mẫu tem thành từng mẫu lẻ vector', icon: 'grid' },
+          { id: 'splitSheet', label: 'Tách tờ tem gộp (PDF vector)', description: 'Chỉ dùng cho PDF vector nhiều mẫu: tách thành từng trang lẻ', icon: 'grid' },
         ],
       },
       {
@@ -7163,471 +7163,58 @@ export default function PdfEditor() {
                   )}
                 </div>
 
-                {/* CHUẨN XƯỞNG BẾ KTS (GRAPHTEC / MÁY KTS) */}
+                {/* Tóm tắt 1 dòng Máy bế & Boong định vị — chỉnh chi tiết trong Nâng cao */}
                 <div
-                  data-testid="diecut-sop-card"
-                  className="rounded-xl border border-[#087F5B]/30 bg-gradient-to-b from-[#DDF5EC]/55 to-white p-2.5 flex flex-col gap-2 shadow-2xs"
+                  data-testid="diecut-sop-summary-card"
+                  className="rounded-xl border border-[#087F5B]/30 bg-gradient-to-r from-[#DDF5EC]/55 to-white px-2.5 py-2 flex items-center justify-between gap-2 shadow-2xs"
                 >
-                  <div className="flex items-center justify-between gap-1.5">
-                    <span className="text-[10.5px] font-extrabold tracking-wide text-[#064E3B] uppercase">
-                      CHỌN MÁY BẾ (GRAPHTEC / MÁY KTS)
-                    </span>
-                    {sopMachineId === 'graphtec_sop' ? (
-                      <span className="px-1.5 py-0.5 rounded bg-[#087F5B] text-white text-[9.5px] font-bold shrink-0">
-                        Graphtec
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] font-extrabold text-[#064E3B] truncate">
+                        {sopMachineId === 'graphtec_sop'
+                          ? 'Máy Graphtec (ARMS)'
+                          : sopMachineId === 'avitech_sop'
+                            ? 'Máy KTS (Lợi tem)'
+                            : 'Máy bế tùy chỉnh'}
                       </span>
-                    ) : sopMachineId === 'avitech_sop' ? (
-                      <span className="px-1.5 py-0.5 rounded bg-[#087F5B] text-white text-[9.5px] font-bold shrink-0">
-                        Máy KTS
-                      </span>
-                    ) : (
-                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9.5px] font-semibold shrink-0">
-                        Tùy chỉnh
-                      </span>
-                    )}
-                  </div>
-
-                  {/* 2 Nút Chọn Hệ Máy: Máy KTS (lợi tem) | Máy Graphtec (chừa kẹp đáy 25mm) */}
-                  <div className="grid grid-cols-1 gap-1.5">
-                    <button
-                      type="button"
-                      data-testid="sop-btn-avitech"
-                      onClick={() => applyMachineChoice('avitech')}
-                      className={`w-full px-2.5 py-1.5 rounded-lg border text-left transition-all cursor-pointer flex items-center justify-between gap-1.5 ${
-                        sopMachineId === 'avitech_sop'
-                          ? 'bg-[#087F5B] text-white border-[#087F5B] shadow-2xs'
-                          : 'bg-white hover:bg-[#DDF5EC]/60 text-slate-800 border-slate-200 hover:border-[#087F5B]/50'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="text-[11px] font-bold leading-tight">Máy KTS (Lợi tem)</div>
-                        <div className={`text-[9.5px] leading-tight mt-0.5 ${sopMachineId === 'avitech_sop' ? 'text-white/85' : 'text-slate-500'}`}>
-                          Lề 8/8/8/8mm · Vùng in {Math.max(0, Math.round(activeSheetW - 16))}×{Math.max(0, Math.round(activeSheetH - 16))}mm
-                        </div>
-                      </div>
-                      <span
-                        className={`text-[9.5px] font-mono px-1.5 py-0.5 rounded whitespace-nowrap shrink-0 ${
-                          sopMachineId === 'avitech_sop'
-                            ? 'bg-white/20 text-white'
-                            : 'bg-slate-100 text-slate-600'
-                        }`}
-                      >
-                        Khoét 90°
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="sop-btn-graphtec"
-                      onClick={() => applyMachineChoice('graphtec')}
-                      className={`w-full px-2.5 py-1.5 rounded-lg border text-left transition-all cursor-pointer flex items-center justify-between gap-1.5 ${
-                        sopMachineId === 'graphtec_sop'
-                          ? 'bg-[#087F5B] text-white border-[#087F5B] shadow-2xs'
-                          : 'bg-white hover:bg-[#DDF5EC]/60 text-slate-800 border-slate-200 hover:border-[#087F5B]/50'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="text-[11px] font-bold leading-tight">Máy Graphtec (ARMS)</div>
-                        <div className={`text-[9.5px] leading-tight mt-0.5 ${sopMachineId === 'graphtec_sop' ? 'text-white/85' : 'text-slate-500'}`}>
-                          Lề 15/15/15/25mm · Vùng in {Math.max(0, Math.round(activeSheetW - 30))}×{Math.max(0, Math.round(activeSheetH - 40))}mm
-                        </div>
-                      </div>
-                      <span
-                        className={`text-[9.5px] font-mono px-1.5 py-0.5 rounded whitespace-nowrap shrink-0 ${
-                          sopMachineId === 'graphtec_sop'
-                            ? 'bg-white/20 text-white'
-                            : 'bg-slate-100 text-slate-600'
-                        }`}
-                      >
-                        5 layer
-                      </span>
-                    </button>
-                  </div>
-
-                  {/* Mức lề nhanh cho Máy Graphtec (đồng bộ trực tiếp 4 ô lề giấy) */}
-                  {sopMachineId === 'graphtec_sop' && (
-                    <div
-                      data-testid="graphtec-margin-level-pills"
-                      className="flex flex-col gap-1 bg-white/90 border border-[#087F5B]/20 rounded-lg px-2 py-1.5"
-                    >
-                      <span className="text-[10px] font-bold text-slate-600">Mức lề Graphtec (Trên/Đáy):</span>
-                      <div className="grid grid-cols-3 gap-1">
-                        {[
-                          { id: 'tight', top: 12, bottom: 20, label: 'Gọn 12/20' },
-                          { id: 'standard', top: 15, bottom: 25, label: 'Chuẩn 15/25' },
-                          { id: 'safe', top: 22, bottom: 32, label: 'An toàn 22/32' },
-                        ].map((lv) => {
-                          const isLvActive =
-                            Math.abs(Number(marginTop) - lv.top) < 0.5 &&
-                            Math.abs(Number(marginBottom) - lv.bottom) < 0.5;
-                          return (
-                            <button
-                              key={lv.id}
-                              type="button"
-                              data-testid={`graphtec-margin-pill-${lv.id}`}
-                              onClick={() => applyGraphtecMarginLevel(lv.id)}
-                              className={`px-1 py-1 rounded text-[9.5px] font-mono font-bold whitespace-nowrap text-center border transition-colors cursor-pointer ${
-                                isLvActive
-                                  ? 'bg-[#087F5B] text-white border-[#087F5B]'
-                                  : 'bg-white hover:bg-[#DDF5EC]/70 text-slate-700 border-slate-200 hover:border-[#087F5B]/50'
-                              }`}
-                            >
-                              {lv.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                      <div className="text-[9.5px] leading-snug text-amber-800 bg-amber-50/90 border border-amber-200/80 rounded px-1.5 py-1">
-                        Vùng in thực tế: <span className="font-mono font-bold">{Math.max(0, Math.round(activeSheetW - Number(marginLeft) - Number(marginRight)))}×{Math.max(0, Math.round(activeSheetH - Number(marginTop) - Number(marginBottom)))}mm</span> (chừa đáy {marginBottom}mm kẹp bánh tỳ nên ít tem hơn Máy KTS).
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Kiểu boong & Inset cho Máy KTS (chỉ khác nhau về boong: L / Tròn / Vuông) */}
-                  {sopMachineId === 'avitech_sop' && (
-                  <div className="flex flex-col gap-1.5">
-                    <div
-                      data-testid="kts-mark-style-pills"
-                      className="flex flex-col gap-1 bg-white/90 border border-[#087F5B]/20 rounded-lg px-2 py-1.5"
-                    >
-                      <span className="text-[10px] font-bold text-slate-600">Kiểu boong Máy KTS:</span>
-                      <div className="grid grid-cols-3 gap-1">
-                        {[
-                          { type: 'graphtec', profile: 'sheet_l_inward', label: 'Bon L 5mm ..┘' },
-                          { type: 'circle5mm', profile: 'cn_circle', label: 'Bon tròn 5mm ●' },
-                          { type: 'square', profile: 'cn_square', label: 'Bon vuông ■' },
-                        ].map((mk) => {
-                          const isMarkActive = pontType === mk.type;
-                          return (
-                            <button
-                              key={mk.type}
-                              type="button"
-                              data-testid={`kts-mark-pill-${mk.type}`}
-                              onClick={() => {
-                                setPontType(mk.type);
-                                setMachineProfileId(mk.profile);
-                                setPontSizeMm(5);
-                              }}
-                              className={`px-1 py-1 rounded text-[9.5px] font-bold whitespace-nowrap text-center border transition-colors cursor-pointer ${
-                                isMarkActive
-                                  ? 'bg-[#087F5B] text-white border-[#087F5B]'
-                                  : 'bg-white hover:bg-[#DDF5EC]/70 text-slate-700 border-slate-200 hover:border-[#087F5B]/50'
-                              }`}
-                            >
-                              {mk.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    <div
-                      data-testid="avitech-inset-pills"
-                      className="flex flex-col gap-1 bg-white/90 border border-[#087F5B]/20 rounded-lg px-2 py-1.5"
-                    >
-                      <span className="text-[10px] font-bold text-slate-600">Inset boong Máy KTS:</span>
-                      <div className="grid grid-cols-3 gap-1">
-                        {[
-                          { mm: 7, label: '7mm (32×33)' },
-                          { mm: 8, label: '8mm' },
-                          { mm: 10, label: '10mm (32×36)' },
-                        ].map((pill) => {
-                          const isActive =
-                            sopMachineId === 'avitech_sop' && Math.abs(Number(pontMarginMm) - pill.mm) < 0.05;
-                          return (
-                            <button
-                              key={pill.mm}
-                              type="button"
-                              data-testid={`avitech-inset-pill-${pill.mm}`}
-                              onClick={() => {
-                                if (sopMachineId !== 'avitech_sop') {
-                                  applySopMachinePreset('avitech_sop');
-                                }
-                                setPontMarginMm(pill.mm);
-                              }}
-                              className={`px-1 py-1 rounded text-[9.5px] font-mono font-bold whitespace-nowrap text-center border transition-colors cursor-pointer ${
-                                isActive
-                                  ? 'bg-[#087F5B] text-white border-[#087F5B]'
-                                  : 'bg-white hover:bg-[#DDF5EC]/70 text-slate-700 border-slate-200 hover:border-[#087F5B]/50'
-                              }`}
-                            >
-                              {pill.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </div>
-                  )}
-
-                  {/* Hộp thu gọn: Thông tin lệnh in (Chất liệu Decal, Checklist 5 điểm, Mã đơn & Slug) */}
-                  <details
-                    data-testid="print-order-info-details"
-                    className="rounded-lg border border-slate-200 bg-white/85 px-2 py-1.5"
-                  >
-                    <summary className="cursor-pointer select-none text-[10.5px] font-bold text-[#064E3B] flex items-center justify-between">
-                      <span>Thông tin lệnh in (Mã đơn, Slug &amp; Checklist)</span>
-                      <span className="text-[9.5px] font-mono text-slate-500">
-                        {sopOrderCode || sopBrandCode ? `${sopOrderCode || ''} ${sopBrandCode || ''}`.trim() : 'Mở rộng'}
-                      </span>
-                    </summary>
-                    <div className="mt-2 flex flex-col gap-2">
-                  {/* Chất liệu Decal + Diện tích nhãn + Checkboxes */}
-                  <div className="flex flex-col gap-1.5 pt-1 border-t border-[#087F5B]/15">
-                    <div className="flex items-center justify-between gap-1.5">
-                      <label className="text-[10.5px] font-bold text-slate-700">Chất liệu Decal</label>
-                      <span
-                        data-testid="sop-label-area-pill"
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${
-                          sopMachineId === 'avitech_sop' &&
-                          sopEvaluation.labelAreaCm2 < SOP_CONSTANTS.AVITECH_MIN_AREA_CM2
-                            ? 'bg-amber-100 text-amber-900 border border-amber-300'
-                            : 'bg-[#DDF5EC] text-[#064E3B]'
-                        }`}
-                      >
-                        Diện tích nhãn: {sopEvaluation.labelAreaCm2} cm²
-                      </span>
-                    </div>
-                    <select
-                      data-testid="sop-decal-select"
-                      value={decalSubstrateId}
-                      onChange={(e) => handleDecalSubstrateChange(e.target.value)}
-                      className="w-full bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs font-semibold text-slate-800"
-                    >
-                      {DECAL_SUBSTRATE_PRESETS.map((dec) => (
-                        <option key={dec.id} value={dec.id}>
-                          {dec.labelVi}
-                        </option>
-                      ))}
-                    </select>
-                    {activeDecalPreset?.requiresWhiteUnderbaseHint && (
-                      <div className="text-[10px] text-sky-900 bg-sky-50 border border-sky-200 rounded-md px-2 py-1">
-                        💡 <strong>{activeDecalPreset.labelVi}:</strong> Lưu ý kiểm tra lớp lót mực trắng (White Underbase) cho vùng thiết kế cần giữ màu chuẩn.
-                      </div>
-                    )}
-                    <label className="flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        className="accent-[#087F5B]"
-                        checked={sopHasBorderNearCut}
-                        onChange={(e) => setSopHasBorderNearCut(e.target.checked)}
-                      />
-                      <span>Nhãn có viền sát đường bế</span>
-                    </label>
-                    {(singleCut1Dao || stickerShape === 'rect') && (
-                      <label className="flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          className="accent-[#087F5B]"
-                          checked={sopSameBgOrWhiteBg}
-                          onChange={(e) => setSopSameBgOrWhiteBg(e.target.checked)}
-                        />
-                        <span>Cùng 1 màu nền / nền trắng</span>
-                      </label>
-                    )}
-                  </div>
-
-                  {/* Live Rule Warnings & 1-Click Auto-Fix Buttons */}
-                  {Array.isArray(sopEvaluation.warnings) && sopEvaluation.warnings.length > 0 && (
-                    <div
-                      data-testid="sop-warnings-box"
-                      className="rounded-lg border border-amber-300 bg-amber-50/95 p-2 flex flex-col gap-1.5 text-[10.5px] text-amber-950"
-                    >
-                      {sopEvaluation.warnings.map((w, wIdx) => {
-                        const msgText =
-                          typeof w === 'string'
-                            ? w
-                            : w?.messageVi || w?.message || w?.detailVi || String(w);
-                        return (
-                          <div key={w?.code || `sop-warn-${wIdx}`} className="flex items-start gap-1.5 leading-snug">
-                            <span className="font-bold text-amber-700 shrink-0">⚠</span>
-                            <span className="font-medium">{msgText}</span>
-                          </div>
-                        );
-                      })}
-                      <div className="flex flex-wrap gap-1.5 pt-0.5">
-                        {sopMachineId === 'avitech_sop' &&
-                          (sopEvaluation.labelAreaCm2 < SOP_CONSTANTS.AVITECH_MIN_AREA_CM2 ||
-                            sopHasBorderNearCut ||
-                            sopEvaluation.mustForceGraphtec) && (
-                            <button
-                              type="button"
-                              data-testid="sop-autofix-graphtec-btn"
-                              onClick={() => {
-                                applySopMachinePreset('graphtec_sop');
-                                if (sopEvaluation.mustForceHighContrastMark) {
-                                  setMarkColorMode(MARK_COLOR_MODES.HIGH_CONTRAST_RED_ON_BLACK);
-                                }
-                              }}
-                              className="px-2.5 py-1 rounded-md bg-[#087F5B] hover:bg-[#064E3B] text-white text-[10.5px] font-bold cursor-pointer shadow-2xs transition-colors"
-                            >
-                              Chuyển sang Máy Graphtec
-                            </button>
-                          )}
-                        {sopEvaluation.mustForceHighContrastMark &&
-                          markColorMode !== MARK_COLOR_MODES.HIGH_CONTRAST_RED_ON_BLACK && (
-                            <button
-                              type="button"
-                              onClick={() => setMarkColorMode(MARK_COLOR_MODES.HIGH_CONTRAST_RED_ON_BLACK)}
-                              className="px-2.5 py-1 rounded-md bg-[#087F5B] hover:bg-[#064E3B] text-white text-[10.5px] font-bold cursor-pointer shadow-2xs transition-colors"
-                            >
-                              Bật Nền đen – Boong đỏ
-                            </button>
-                          )}
-                        {!singleCut1Dao &&
-                          Math.min(Number(gutterX) || 0, Number(gutterY) || 0) <
-                            SOP_CONSTANTS.MIN_TWO_KNIFE_GUTTER_MM && (
-                            <button
-                              type="button"
-                              data-testid="sop-autofix-gutter-btn"
-                              onClick={() => {
-                                setGutterX(SOP_CONSTANTS.MIN_TWO_KNIFE_GUTTER_MM);
-                                setGutterY(SOP_CONSTANTS.MIN_TWO_KNIFE_GUTTER_MM);
-                              }}
-                              className="px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-[10.5px] font-bold cursor-pointer shadow-2xs transition-colors"
-                            >
-                              Đặt khe 2 dao = 2 mm
-                            </button>
-                          )}
-                        {decalSubstrateId === 'decal_vo' && !effectiveSingleCut1Dao && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (stickerLayout === 'honeycomb' || stickerLayout === 'nesting') {
-                                handleStickerLayoutChange('optimal');
-                              }
-                              setSingleCut1Dao(true);
-                              setStraightGridCutlines1Dao(true);
-                              setGutterX(0);
-                              setGutterY(0);
-                            }}
-                            className="px-2.5 py-1 rounded-md bg-[#087F5B] hover:bg-[#064E3B] text-white text-[10.5px] font-bold cursor-pointer shadow-2xs transition-colors"
-                          >
-                            Bật bế 1 dao (khe 0 mm)
-                          </button>
-                        )}
-                        {effectiveSingleCut1Dao && !sopSameBgOrWhiteBg && decalSubstrateId !== 'decal_vo' && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSingleCut1Dao(false);
-                              setStraightGridCutlines1Dao(false);
-                              setGutterX(SOP_CONSTANTS.MIN_TWO_KNIFE_GUTTER_MM);
-                              setGutterY(SOP_CONSTANTS.MIN_TWO_KNIFE_GUTTER_MM);
-                            }}
-                            className="px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-[10.5px] font-bold cursor-pointer shadow-2xs transition-colors"
-                          >
-                            Chuyển sang 2 dao (khe 2 mm)
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Checklist 5 Điểm Chuẩn Bế KTS */}
-                  {Array.isArray(sopEvaluation.checklist) && sopEvaluation.checklist.length > 0 && (
-                    <div
-                      data-testid="sop-5point-checklist"
-                      className="rounded-lg border border-slate-200 bg-white/95 p-2 flex flex-col gap-1"
-                    >
-                      <div className="text-[10px] font-extrabold text-slate-600 uppercase tracking-wide">
-                        Checklist 5 Điểm Chuẩn Bế KTS
-                      </div>
-                      {sopEvaluation.checklist.map((item) => {
-                        const icon =
-                          item.status === 'pass' ? '✓' : item.status === 'fail' ? '✕' : '⚠';
-                        const toneCls =
-                          item.status === 'pass'
-                            ? 'text-[#087F5B] bg-[#DDF5EC]'
-                            : item.status === 'fail'
-                              ? 'text-rose-700 bg-rose-100'
-                              : 'text-amber-700 bg-amber-100';
-                        return (
-                          <div
-                            key={item.id}
-                            title={item.detailVi || ''}
-                            className="flex items-center justify-between gap-1.5 text-[10.5px] py-0.5"
-                          >
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <span
-                                className={`w-4 h-4 rounded-full font-extrabold text-[9.5px] flex items-center justify-center shrink-0 ${toneCls}`}
-                              >
-                                {icon}
-                              </span>
-                              <span className="text-slate-700 font-medium truncate">
-                                {item.labelVi}
-                              </span>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {/* Mã đơn & Slug chuẩn xưởng */}
-                  <div
-                    data-testid="sop-order-slug-box"
-                    className="rounded-lg border border-slate-200 bg-white/95 p-2 flex flex-col gap-1.5"
-                  >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-[10px] font-extrabold text-[#064E3B] uppercase tracking-wide">
-                        Mã đơn &amp; Slug chuẩn xưởng
-                      </span>
-                      {customSlugText && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSopOrderCode('');
-                            setSopBrandCode('');
-                            setCustomSlugText('');
-                            setIsCustomSlugManual(false);
-                          }}
-                          className="text-[9.5px] font-semibold text-slate-400 hover:text-rose-600 cursor-pointer"
-                        >
-                          Xóa
-                        </button>
+                      {Array.isArray(sopEvaluation.warnings) && sopEvaluation.warnings.length > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9.5px] font-bold shrink-0">
+                          ⚠ {sopEvaluation.warnings.length}
+                        </span>
                       )}
                     </div>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <input
-                        type="text"
-                        data-testid="sop-order-code-input"
-                        value={sopOrderCode}
-                        onChange={(e) => setSopOrderCode(e.target.value)}
-                        placeholder="Mã đơn (VD: L2809.036)"
-                        className="bg-white border border-slate-200 rounded-md px-2 py-1 text-[11px] font-mono text-slate-800 focus:outline-none focus:border-[#087F5B]"
-                      />
-                      <input
-                        type="text"
-                        data-testid="sop-brand-code-input"
-                        value={sopBrandCode}
-                        onChange={(e) => setSopBrandCode(e.target.value)}
-                        placeholder="Mã KH (VD: NMST)"
-                        className="bg-white border border-slate-200 rounded-md px-2 py-1 text-[11px] font-mono text-slate-800 focus:outline-none focus:border-[#087F5B]"
-                      />
+                    <div className="text-[10px] text-slate-600 truncate mt-0.5">
+                      {pontType === 'none'
+                        ? 'Không boong'
+                        : pontType === 'circle5mm'
+                          ? 'Boong tròn'
+                          : pontType === 'circleHollow'
+                            ? 'Boong rỗng'
+                            : pontType === 'square'
+                              ? 'Boong vuông'
+                              : pontType === 'graphtecType2'
+                                ? 'Boong L ngược'
+                                : 'Boong L ôm trong'}
+                      {pontType !== 'none' ? ` ${pontSizeMm}mm · Lùi ${pontMarginMm}mm` : ''}
+                      {' · '}
+                      {safeZoneCornerStyle === SAFE_ZONE_CORNER_STYLES.CHAMFER_45
+                        ? 'Vát 45°'
+                        : safeZoneCornerStyle === SAFE_ZONE_CORNER_STYLES.NOTCH_90
+                          ? 'Khoét 90°'
+                          : 'Chữ nhật'}
                     </div>
-                    <input
-                      type="text"
-                      data-testid="sop-print-spec-input"
-                      value={sopPrintSpec}
-                      onChange={(e) => setSopPrintSpec(e.target.value)}
-                      placeholder="Quy cách in (4m1s - ktp - 01 copy)"
-                      className="bg-white border border-slate-200 rounded-md px-2 py-1 text-[11px] font-mono text-slate-700 focus:outline-none focus:border-[#087F5B]"
-                    />
-                    <input
-                      type="text"
-                      data-testid="sop-custom-slug-input"
-                      value={customSlugText}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setCustomSlugText(val);
-                        setIsCustomSlugManual(Boolean(val.trim()));
-                      }}
-                      placeholder="Slug in trên tờ (tự điền theo Mã đơn / Mã KH)..."
-                      className="bg-[#F8FAFC] border border-slate-200 rounded-md px-2 py-1 text-[10.5px] font-mono text-[#087F5B] font-semibold focus:bg-white focus:outline-none focus:border-[#087F5B]"
-                    />
                   </div>
-                    </div>
-                  </details>
+                  <button
+                    type="button"
+                    data-testid="open-advanced-machine-btn"
+                    onClick={() => {
+                      setInspectorTab('advanced');
+                      setOpenStickerSubSection('pont');
+                    }}
+                    className="px-2 py-1 rounded-lg bg-white hover:bg-[#DDF5EC] border border-[#087F5B]/40 text-[10.5px] font-bold text-[#087F5B] whitespace-nowrap cursor-pointer shrink-0 transition-colors"
+                  >
+                    Chỉnh →
+                  </button>
                 </div>
 
                 {/* ĐƠN VỊ BÌNH: Từng tem vs Nguyên tấm decal */}
@@ -8407,21 +7994,111 @@ export default function PdfEditor() {
                 {/* Tab Nâng cao — hiển thị trực tiếp 3 nhóm chuyên sâu (không lồng thêm nút mở rộng thừa) */}
                 {inspectorTab === 'advanced' && (
                   <div className="flex flex-col gap-2.5 bg-slate-50/70 border border-slate-200/90 rounded-xl p-2.5">
-                    {/* Sub-accordion 1: 🎯 ĐỊNH VỊ & CẮT */}
-                    <div className="bg-white border border-slate-200 rounded-xl p-2 flex flex-col gap-2">
+                    {/* Sub-accordion 1: 🎯 MÁY BẾ & BOONG ĐỊNH VỊ (1 luồng duy nhất) */}
+                    <div data-testid="diecut-sop-card" className="bg-white border border-slate-200 rounded-xl p-2 flex flex-col gap-2">
                       <button
                         onClick={() =>
                           setOpenStickerSubSection((s) => (s === 'pont' ? null : 'pont'))
                         }
                         className="w-full flex items-center justify-between text-[11px] font-extrabold text-indigo-900 cursor-pointer"
                       >
-                        <span>🎯 ĐỊNH VỊ &amp; CẮT</span>
+                        <span>🎯 MÁY BẾ &amp; BOONG ĐỊNH VỊ</span>
                         <span>{openStickerSubSection === 'pont' ? '⌄' : '›'}</span>
                       </button>
                       {openStickerSubSection === 'pont' && (
-                        <div className="flex flex-col gap-2 pt-1 border-t border-slate-100">
+                        <div className="flex flex-col gap-2.5 pt-1.5 border-t border-slate-100">
+                          {/* Bước 1: Chọn hệ máy bế */}
                           <div className="flex flex-col gap-1.5">
-                            <label className="text-[10px] font-bold text-slate-500">BOONG ĐỊNH VỊ</label>
+                            <div className="flex items-center justify-between gap-1.5">
+                              <label className="text-[10px] font-bold text-slate-500 uppercase">1. Hệ máy bế</label>
+                              <span className="px-1.5 py-0.5 rounded bg-[#DDF5EC] text-[#064E3B] text-[9.5px] font-bold">
+                                {sopMachineId === 'graphtec_sop' ? 'Graphtec' : sopMachineId === 'avitech_sop' ? 'Máy KTS' : 'Tùy chỉnh'}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-1 gap-1.5">
+                              <button
+                                type="button"
+                                data-testid="sop-btn-avitech"
+                                onClick={() => applyMachineChoice('avitech')}
+                                className={`w-full px-2.5 py-1.5 rounded-lg border text-left transition-all cursor-pointer flex items-center justify-between gap-1.5 ${
+                                  sopMachineId === 'avitech_sop'
+                                    ? 'bg-[#087F5B] text-white border-[#087F5B] shadow-2xs'
+                                    : 'bg-white hover:bg-[#DDF5EC]/60 text-slate-800 border-slate-200 hover:border-[#087F5B]/50'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-[11px] font-bold leading-tight">Máy KTS (Lợi tem)</div>
+                                  <div className={`text-[9.5px] leading-tight mt-0.5 ${sopMachineId === 'avitech_sop' ? 'text-white/85' : 'text-slate-500'}`}>
+                                    Lề 8/8/8/8mm · Vùng in {Math.max(0, Math.round(activeSheetW - 16))}×{Math.max(0, Math.round(activeSheetH - 16))}mm
+                                  </div>
+                                </div>
+                                <span className={`text-[9.5px] font-mono px-1.5 py-0.5 rounded whitespace-nowrap shrink-0 ${sopMachineId === 'avitech_sop' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'}`}>
+                                  Khoét 90°
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="sop-btn-graphtec"
+                                onClick={() => applyMachineChoice('graphtec')}
+                                className={`w-full px-2.5 py-1.5 rounded-lg border text-left transition-all cursor-pointer flex items-center justify-between gap-1.5 ${
+                                  sopMachineId === 'graphtec_sop'
+                                    ? 'bg-[#087F5B] text-white border-[#087F5B] shadow-2xs'
+                                    : 'bg-white hover:bg-[#DDF5EC]/60 text-slate-800 border-slate-200 hover:border-[#087F5B]/50'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-[11px] font-bold leading-tight">Máy Graphtec (ARMS)</div>
+                                  <div className={`text-[9.5px] leading-tight mt-0.5 ${sopMachineId === 'graphtec_sop' ? 'text-white/85' : 'text-slate-500'}`}>
+                                    Lề 15/15/15/25mm · Vùng in {Math.max(0, Math.round(activeSheetW - 30))}×{Math.max(0, Math.round(activeSheetH - 40))}mm
+                                  </div>
+                                </div>
+                                <span className={`text-[9.5px] font-mono px-1.5 py-0.5 rounded whitespace-nowrap shrink-0 ${sopMachineId === 'graphtec_sop' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'}`}>
+                                  5 layer
+                                </span>
+                              </button>
+                            </div>
+                            {sopMachineId === 'graphtec_sop' && (
+                              <div
+                                data-testid="graphtec-margin-level-pills"
+                                className="flex flex-col gap-1 bg-slate-50 border border-[#087F5B]/20 rounded-lg px-2 py-1.5"
+                              >
+                                <span className="text-[10px] font-bold text-slate-600">Mức lề Graphtec (Trên/Đáy):</span>
+                                <div className="grid grid-cols-3 gap-1">
+                                  {[
+                                    { id: 'tight', top: 12, bottom: 20, label: 'Gọn 12/20' },
+                                    { id: 'standard', top: 15, bottom: 25, label: 'Chuẩn 15/25' },
+                                    { id: 'safe', top: 22, bottom: 32, label: 'An toàn 22/32' },
+                                  ].map((lv) => {
+                                    const isLvActive =
+                                      Math.abs(Number(marginTop) - lv.top) < 0.5 &&
+                                      Math.abs(Number(marginBottom) - lv.bottom) < 0.5;
+                                    return (
+                                      <button
+                                        key={lv.id}
+                                        type="button"
+                                        data-testid={`graphtec-margin-pill-${lv.id}`}
+                                        onClick={() => applyGraphtecMarginLevel(lv.id)}
+                                        className={`px-1 py-1 rounded text-[9.5px] font-mono font-bold whitespace-nowrap text-center border transition-colors cursor-pointer ${
+                                          isLvActive
+                                            ? 'bg-[#087F5B] text-white border-[#087F5B]'
+                                            : 'bg-white hover:bg-[#DDF5EC]/70 text-slate-700 border-slate-200 hover:border-[#087F5B]/50'
+                                        }`}
+                                      >
+                                        {lv.label}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                                <div className="text-[9.5px] leading-snug text-amber-800 bg-amber-50/90 border border-amber-200/80 rounded px-1.5 py-1">
+                                  Vùng in thực tế: <span className="font-mono font-bold">{Math.max(0, Math.round(activeSheetW - Number(marginLeft) - Number(marginRight)))}×{Math.max(0, Math.round(activeSheetH - Number(marginTop) - Number(marginBottom)))}mm</span> (chừa đáy {marginBottom}mm kẹp bánh tỳ).
+                                </div>
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Bước 2: Boong định vị (1 nơi chỉnh duy nhất) */}
+                          <div className="flex flex-col gap-1.5 pt-1 border-t border-slate-100">
+                            <label className="text-[10px] font-bold text-slate-500 uppercase">2. Boong định vị</label>
                             <MarkShapePicker
                               value={pontType}
                               onChange={(nextPont) => {
@@ -8573,6 +8250,38 @@ export default function PdfEditor() {
                               </div>
                             </div>
                           )}
+                          {sopMachineId === 'avitech_sop' && (
+                            <div
+                              data-testid="avitech-inset-pills"
+                              className="flex flex-col gap-1 bg-slate-50 border border-[#087F5B]/20 rounded-lg px-2 py-1.5"
+                            >
+                              <span className="text-[10px] font-bold text-slate-600">Chọn nhanh lùi boong Máy KTS:</span>
+                              <div className="grid grid-cols-3 gap-1">
+                                {[
+                                  { mm: 7, label: '7mm (32×33)' },
+                                  { mm: 8, label: '8mm' },
+                                  { mm: 10, label: '10mm (32×36)' },
+                                ].map((pill) => {
+                                  const isActive = Math.abs(Number(pontMarginMm) - pill.mm) < 0.05;
+                                  return (
+                                    <button
+                                      key={pill.mm}
+                                      type="button"
+                                      data-testid={`avitech-inset-pill-${pill.mm}`}
+                                      onClick={() => setPontMarginMm(pill.mm)}
+                                      className={`px-1 py-1 rounded text-[9.5px] font-mono font-bold whitespace-nowrap text-center border transition-colors cursor-pointer ${
+                                        isActive
+                                          ? 'bg-[#087F5B] text-white border-[#087F5B]'
+                                          : 'bg-white hover:bg-[#DDF5EC]/70 text-slate-700 border-slate-200 hover:border-[#087F5B]/50'
+                                      }`}
+                                    >
+                                      {pill.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
                           <div className="grid grid-cols-2 gap-2">
                             <div className="flex flex-col gap-0.5">
                               <label className="text-[10px] text-slate-500">Lề đặt boong (mm)</label>
@@ -8645,19 +8354,19 @@ export default function PdfEditor() {
                       )}
                     </div>
 
-                    {/* Sub-accordion 2: 🏷️ THÔNG TIN SẢN PHẨM (REPORT) */}
-                    <div className="bg-white border border-slate-200 rounded-xl p-2 flex flex-col gap-2">
+                    {/* Sub-accordion 2: 🏷️ THÔNG TIN LỆNH IN & SLUG (gộp Slug, Thanh canh giấy, Chất liệu Decal, Checklist & Mã đơn) */}
+                    <div data-testid="print-order-info-details" className="bg-white border border-slate-200 rounded-xl p-2 flex flex-col gap-2">
                       <button
                         onClick={() =>
                           setOpenStickerSubSection((s) => (s === 'report' ? null : 'report'))
                         }
                         className="w-full flex items-center justify-between text-[11px] font-extrabold text-indigo-900 cursor-pointer"
                       >
-                        <span>🏷️ THÔNG TIN SẢN PHẨM (REPORT)</span>
+                        <span>🏷️ THÔNG TIN LỆNH IN &amp; SLUG</span>
                         <span>{openStickerSubSection === 'report' ? '⌄' : '›'}</span>
                       </button>
                       {openStickerSubSection === 'report' && (
-                        <div className="flex flex-col gap-1.5 pt-1 border-t border-slate-100 text-[11px] text-slate-600">
+                        <div className="flex flex-col gap-2 pt-1.5 border-t border-slate-100 text-[11px] text-slate-600">
                           <label className="flex items-center gap-2 cursor-pointer">
                             <input
                               type="checkbox"
@@ -8678,6 +8387,257 @@ export default function PdfEditor() {
                               Thanh canh giấy (Paper Guides) ở 4 mép tờ
                             </label>
                           )}
+                          <div className="flex flex-col gap-1.5 pt-1.5 border-t border-slate-100">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <label className="text-[10.5px] font-bold text-slate-700">Chất liệu Decal</label>
+                              <span
+                                data-testid="sop-label-area-pill"
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${
+                                  sopMachineId === 'avitech_sop' &&
+                                  sopEvaluation.labelAreaCm2 < SOP_CONSTANTS.AVITECH_MIN_AREA_CM2
+                                    ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                                    : 'bg-[#DDF5EC] text-[#064E3B]'
+                                }`}
+                              >
+                                Diện tích nhãn: {sopEvaluation.labelAreaCm2} cm²
+                              </span>
+                            </div>
+                            <select
+                              data-testid="sop-decal-select"
+                              value={decalSubstrateId}
+                              onChange={(e) => handleDecalSubstrateChange(e.target.value)}
+                              className="w-full bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs font-semibold text-slate-800"
+                            >
+                              {DECAL_SUBSTRATE_PRESETS.map((dec) => (
+                                <option key={dec.id} value={dec.id}>
+                                  {dec.labelVi}
+                                </option>
+                              ))}
+                            </select>
+                            {activeDecalPreset?.requiresWhiteUnderbaseHint && (
+                              <div className="text-[10px] text-sky-900 bg-sky-50 border border-sky-200 rounded-md px-2 py-1">
+                                💡 <strong>{activeDecalPreset.labelVi}:</strong> Lưu ý kiểm tra lớp lót mực trắng (White Underbase) cho vùng thiết kế cần giữ màu chuẩn.
+                              </div>
+                            )}
+                            <label className="flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                className="accent-[#087F5B]"
+                                checked={sopHasBorderNearCut}
+                                onChange={(e) => setSopHasBorderNearCut(e.target.checked)}
+                              />
+                              <span>Nhãn có viền sát đường bế</span>
+                            </label>
+                            {(singleCut1Dao || stickerShape === 'rect') && (
+                              <label className="flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  className="accent-[#087F5B]"
+                                  checked={sopSameBgOrWhiteBg}
+                                  onChange={(e) => setSopSameBgOrWhiteBg(e.target.checked)}
+                                />
+                                <span>Cùng 1 màu nền / nền trắng</span>
+                              </label>
+                            )}
+                          </div>
+
+                          {Array.isArray(sopEvaluation.warnings) && sopEvaluation.warnings.length > 0 && (
+                            <div
+                              data-testid="sop-warnings-box"
+                              className="rounded-lg border border-amber-300 bg-amber-50/95 p-2 flex flex-col gap-1.5 text-[10.5px] text-amber-950"
+                            >
+                              {sopEvaluation.warnings.map((w, wIdx) => {
+                                const msgText =
+                                  typeof w === 'string'
+                                    ? w
+                                    : w?.messageVi || w?.message || w?.detailVi || String(w);
+                                return (
+                                  <div key={w?.code || `sop-warn-${wIdx}`} className="flex items-start gap-1.5 leading-snug">
+                                    <span className="font-bold text-amber-700 shrink-0">⚠</span>
+                                    <span className="font-medium">{msgText}</span>
+                                  </div>
+                                );
+                              })}
+                              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                                {sopMachineId === 'avitech_sop' &&
+                                  (sopEvaluation.labelAreaCm2 < SOP_CONSTANTS.AVITECH_MIN_AREA_CM2 ||
+                                    sopHasBorderNearCut ||
+                                    sopEvaluation.mustForceGraphtec) && (
+                                    <button
+                                      type="button"
+                                      data-testid="sop-autofix-graphtec-btn"
+                                      onClick={() => {
+                                        applySopMachinePreset('graphtec_sop');
+                                        if (sopEvaluation.mustForceHighContrastMark) {
+                                          setMarkColorMode(MARK_COLOR_MODES.HIGH_CONTRAST_RED_ON_BLACK);
+                                        }
+                                      }}
+                                      className="px-2.5 py-1 rounded-md bg-[#087F5B] hover:bg-[#064E3B] text-white text-[10.5px] font-bold cursor-pointer shadow-2xs transition-colors"
+                                    >
+                                      Chuyển sang Máy Graphtec
+                                    </button>
+                                  )}
+                                {sopEvaluation.mustForceHighContrastMark &&
+                                  markColorMode !== MARK_COLOR_MODES.HIGH_CONTRAST_RED_ON_BLACK && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setMarkColorMode(MARK_COLOR_MODES.HIGH_CONTRAST_RED_ON_BLACK)}
+                                      className="px-2.5 py-1 rounded-md bg-[#087F5B] hover:bg-[#064E3B] text-white text-[10.5px] font-bold cursor-pointer shadow-2xs transition-colors"
+                                    >
+                                      Bật Nền đen – Boong đỏ
+                                    </button>
+                                  )}
+                                {!singleCut1Dao &&
+                                  Math.min(Number(gutterX) || 0, Number(gutterY) || 0) <
+                                    SOP_CONSTANTS.MIN_TWO_KNIFE_GUTTER_MM && (
+                                    <button
+                                      type="button"
+                                      data-testid="sop-autofix-gutter-btn"
+                                      onClick={() => {
+                                        setGutterX(SOP_CONSTANTS.MIN_TWO_KNIFE_GUTTER_MM);
+                                        setGutterY(SOP_CONSTANTS.MIN_TWO_KNIFE_GUTTER_MM);
+                                      }}
+                                      className="px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-[10.5px] font-bold cursor-pointer shadow-2xs transition-colors"
+                                    >
+                                      Đặt khe 2 dao = 2 mm
+                                    </button>
+                                  )}
+                                {decalSubstrateId === 'decal_vo' && !effectiveSingleCut1Dao && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (stickerLayout === 'honeycomb' || stickerLayout === 'nesting') {
+                                        handleStickerLayoutChange('optimal');
+                                      }
+                                      setSingleCut1Dao(true);
+                                      setStraightGridCutlines1Dao(true);
+                                      setGutterX(0);
+                                      setGutterY(0);
+                                    }}
+                                    className="px-2.5 py-1 rounded-md bg-[#087F5B] hover:bg-[#064E3B] text-white text-[10.5px] font-bold cursor-pointer shadow-2xs transition-colors"
+                                  >
+                                    Bật bế 1 dao (khe 0 mm)
+                                  </button>
+                                )}
+                                {effectiveSingleCut1Dao && !sopSameBgOrWhiteBg && decalSubstrateId !== 'decal_vo' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSingleCut1Dao(false);
+                                      setStraightGridCutlines1Dao(false);
+                                      setGutterX(SOP_CONSTANTS.MIN_TWO_KNIFE_GUTTER_MM);
+                                      setGutterY(SOP_CONSTANTS.MIN_TWO_KNIFE_GUTTER_MM);
+                                    }}
+                                    className="px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-[10.5px] font-bold cursor-pointer shadow-2xs transition-colors"
+                                  >
+                                    Chuyển sang 2 dao (khe 2 mm)
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          )}
+
+                          {Array.isArray(sopEvaluation.checklist) && sopEvaluation.checklist.length > 0 && (
+                            <div
+                              data-testid="sop-5point-checklist"
+                              className="rounded-lg border border-slate-200 bg-slate-50/80 p-2 flex flex-col gap-1"
+                            >
+                              <div className="text-[10px] font-extrabold text-slate-600 uppercase tracking-wide">
+                                Checklist 5 Điểm Chuẩn Bế KTS
+                              </div>
+                              {sopEvaluation.checklist.map((item) => {
+                                const icon =
+                                  item.status === 'pass' ? '✓' : item.status === 'fail' ? '✕' : '⚠';
+                                const toneCls =
+                                  item.status === 'pass'
+                                    ? 'text-[#087F5B] bg-[#DDF5EC]'
+                                    : item.status === 'fail'
+                                      ? 'text-rose-700 bg-rose-100'
+                                      : 'text-amber-700 bg-amber-100';
+                                return (
+                                  <div
+                                    key={item.id}
+                                    title={item.detailVi || ''}
+                                    className="flex items-center justify-between gap-1.5 text-[10.5px] py-0.5"
+                                  >
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <span
+                                        className={`w-4 h-4 rounded-full font-extrabold text-[9.5px] flex items-center justify-center shrink-0 ${toneCls}`}
+                                      >
+                                        {icon}
+                                      </span>
+                                      <span className="text-slate-700 font-medium truncate">
+                                        {item.labelVi}
+                                      </span>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          <div
+                            data-testid="sop-order-slug-box"
+                            className="rounded-lg border border-slate-200 bg-slate-50/80 p-2 flex flex-col gap-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[10px] font-extrabold text-[#064E3B] uppercase tracking-wide">
+                                Mã đơn &amp; Slug chuẩn xưởng
+                              </span>
+                              {customSlugText && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSopOrderCode('');
+                                    setSopBrandCode('');
+                                    setCustomSlugText('');
+                                    setIsCustomSlugManual(false);
+                                  }}
+                                  className="text-[9.5px] font-semibold text-slate-400 hover:text-rose-600 cursor-pointer"
+                                >
+                                  Xóa
+                                </button>
+                              )}
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <input
+                                type="text"
+                                data-testid="sop-order-code-input"
+                                value={sopOrderCode}
+                                onChange={(e) => setSopOrderCode(e.target.value)}
+                                placeholder="Mã đơn (VD: L2809.036)"
+                                className="bg-white border border-slate-200 rounded-md px-2 py-1 text-[11px] font-mono text-slate-800 focus:outline-none focus:border-[#087F5B]"
+                              />
+                              <input
+                                type="text"
+                                data-testid="sop-brand-code-input"
+                                value={sopBrandCode}
+                                onChange={(e) => setSopBrandCode(e.target.value)}
+                                placeholder="Mã KH (VD: NMST)"
+                                className="bg-white border border-slate-200 rounded-md px-2 py-1 text-[11px] font-mono text-slate-800 focus:outline-none focus:border-[#087F5B]"
+                              />
+                            </div>
+                            <input
+                              type="text"
+                              data-testid="sop-print-spec-input"
+                              value={sopPrintSpec}
+                              onChange={(e) => setSopPrintSpec(e.target.value)}
+                              placeholder="Quy cách in (4m1s - ktp - 01 copy)"
+                              className="bg-white border border-slate-200 rounded-md px-2 py-1 text-[11px] font-mono text-slate-700 focus:outline-none focus:border-[#087F5B]"
+                            />
+                            <input
+                              type="text"
+                              data-testid="sop-custom-slug-input"
+                              value={customSlugText}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setCustomSlugText(val);
+                                setIsCustomSlugManual(Boolean(val.trim()));
+                              }}
+                              placeholder="Slug in trên tờ (tự điền theo Mã đơn / Mã KH)..."
+                              className="bg-white border border-slate-200 rounded-md px-2 py-1 text-[10.5px] font-mono text-[#087F5B] font-semibold focus:outline-none focus:border-[#087F5B]"
+                            />
+                          </div>
                         </div>
                       )}
                     </div>

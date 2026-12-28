@@ -90,8 +90,8 @@ const FILEPREP_SUBTABS = [
     id: 'splitSheet',
     shortLabel: 'Tách tờ tem',
     badge: 'TÁCH TỜ TEM GỘP (SPLIT STICKER SHEET)',
-    title: 'TÁCH TỜ TEM GỘP (SPLIT SHEET)',
-    subtitle: 'Tự nhận diện & tách trang bày nhiều mẫu tem thành từng trang vector lẻ',
+    title: 'TÁCH TỜ TEM GỘP (PDF VECTOR)',
+    subtitle: 'Tách PDF vector nhiều mẫu thành từng trang lẻ (dùng Bù xén & Tạo đường cắt nếu là ảnh PNG/JPG hoặc cần tạo đường bế)',
   },
   {
     id: 'trimShift',
