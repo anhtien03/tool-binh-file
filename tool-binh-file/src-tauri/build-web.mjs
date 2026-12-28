@@ -26,13 +26,23 @@ renameSync(outDir+'/index.html',outDir+'/app.html');
 cpSync('src-tauri/activate.html',outDir+'/index.html');
 appendFileSync(outDir+'/app.html',`<script>
 const invokeLicense=key=>window.__TAURI_INTERNALS__.invoke('activate',{key});
-async function renew(){
+let renewalTimer, pendingRenewal, recovery;
+function renew(key=''){
+  if(!pendingRenewal) pendingRenewal=syncLicense(key).finally(()=>{pendingRenewal=null});
+  return pendingRenewal;
+}
+async function syncLicense(key){
+  clearTimeout(renewalTimer);
   try {
-    const {until,account,now}=await invokeLicense('');
+    const {until,account,now}=await invokeLicense(key);
+    recovery?.close(); recovery=null;
     window.dispatchEvent(new CustomEvent('printkit-license',{detail:account}));
-    setTimeout(renew,Math.max(1000,Math.min(account?.offlineDays===0?120000:3600000,(until-now)*1000)));
+    renewalTimer=setTimeout(renew,Math.max(1000,Math.min(account?.offlineDays===0?120000:300000,(until-now)*1000)));
+    return account;
   } catch(error) {
-    const dialog=document.createElement('dialog');
+    if(recovery){recovery.querySelector('p').textContent=String(error);return}
+    const dialog=recovery=document.createElement('dialog');
+    dialog.onclose=()=>dialog.remove();
     dialog.style='border:0;border-radius:16px;padding:32px;max-width:420px';
     dialog.innerHTML='<form><h2>Kích hoạt lại PrintKit</h2><p></p><input type="password" placeholder="PKT-…" aria-label="Key bản quyền"><button>Thử lại</button></form>';
     const note=dialog.querySelector('p');
@@ -40,11 +50,12 @@ async function renew(){
     dialog.oncancel=e=>e.preventDefault();
     dialog.querySelector('form').onsubmit=async e=>{
       e.preventDefault();
-      try{await invokeLicense(dialog.querySelector('input').value.trim());dialog.close();dialog.remove();renew()}
-      catch(err){note.textContent=String(err)}
+      await renew(dialog.querySelector('input').value.trim());
     };
     document.body.append(dialog);dialog.showModal();
   }
 }
-setTimeout(renew,30000);
+window.syncPrintKitLicense=renew;
+window.addEventListener('online',()=>renew());
+window.addEventListener('load',()=>renew(),{once:true});
 </script>`);

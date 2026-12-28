@@ -49,8 +49,9 @@ async fn activate(app: tauri::AppHandle, key: String) -> Result<serde_json::Valu
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = LOCK.lock().map_err(|_| "Vui lòng khởi động lại.")?;
 
-        let (until, account) = license::request(&dir, key, "status", "", "")
+        let (until, mut account) = license::request(&dir, key, "status", "", "")
             .inspect_err(|_| UNTIL.store(0, Ordering::Release))?;
+        account["rights"] = policy::rights(&account);
         UNTIL.store(until, Ordering::Release);
         Ok::<_, String>(serde_json::json!({"until":until,"account":account,"now":license::now()}))
     })

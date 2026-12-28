@@ -75,7 +75,21 @@ try{
  console.log('PASS Admin V5.5');
  const app=await browser.newPage();
  app.on('pageerror',err=>console.log(err.message));
- await app.addInitScript(()=>{window.__TAURI_INTERNALS__={invoke:async()=>({plan:'trial',left:5,online:false,expiry:Date.now()/1000+172800,offlineUntil:Date.now()/1000+36000,verifiedAt:Date.now()/1000-86400,rights:[]})}});
+ await app.addInitScript(()=>{
+  const schedule=window.setTimeout.bind(window);
+  window.setTimeout=(fn,ms,...args)=>{
+   if(ms===300000 && fn.name==='renew')window.tickLicense=fn;
+   return schedule(fn,ms,...args);
+  };
+  window.calls=0;
+  window.__TAURI_INTERNALS__={invoke:async cmd=>{
+   const now=Math.floor(Date.now()/1000);
+   const account={licenseId:1,plan:'standard',online:!!window.connected,expiry:now+172800,offlineUntil:now+36000,verifiedAt:now-86400,rights:[['True-Nest',window.granted?'Được dùng':'Ngoài gói']]};
+   if(cmd!=='activate')return account;
+   window.calls++;
+   return {account,now,until:account.offlineUntil};
+  }};
+ });
  await app.route('http://localhost/**',route=>{
  const p=new URL(route.request().url()).pathname;
  try{return route.fulfill({path:'../../src-tauri/web'+p})}catch{return route.abort()}
@@ -89,6 +103,24 @@ try{
  assert.match(await app.innerText('#printkit-rights'),/Xác thực gần nhất/);
  await app.screenshot({path:'../../release/App-Offline-V54.png'});
  console.log('PASS expiry alerts and status');
+ await app.click('#printkit-sync');
+ await app.waitForSelector('#printkit-sync:text("Đang offline")');
+ const before=await app.evaluate(()=>window.calls);
+ await app.evaluate(()=>{window.connected=window.granted=true;window.dispatchEvent(new Event('online'))});
+ await app.waitForSelector('#printkit-grants');
+ assert.match(await app.innerText('#printkit-grants'),/True-Nest/);
+ assert.equal(await app.innerText('#printkit-sync'),'Đồng bộ bản quyền');
+ assert.match(await app.innerText('#printkit-rights tbody'),/Được dùng/);
+ assert.equal(await app.evaluate(()=>window.calls),before+1);
+ await app.click('#printkit-sync');
+ await app.waitForSelector('#printkit-sync:text("Đã đồng bộ")');
+ await app.screenshot({path:'../../release/App-Sync-V551.png'});
+ await app.evaluate(async()=>{document.querySelector('#printkit-grants').remove();await window.tickLicense()});
+ assert.equal(await app.evaluate(()=>window.calls),before+3);
+ assert.equal(await app.locator('#printkit-grants').count(),0);
+ await app.evaluate(async()=>{window.granted=false;await window.tickLicense()});
+ assert.match(await app.innerText('#printkit-rights tbody'),/Ngoài gói/);
+ console.log('PASS offline, reconnect, grants, manual sync, 5-minute timer and revocation');
  console.log((await app.innerText('body')).slice(0,120));
  await app.screenshot({path:'../../release/App-V5.png'});
 }finally{await browser.close()}

@@ -210,10 +210,9 @@ fn save_bound(
     if cost != quoted || expected.is_some_and(|v| v != a["licenseId"]) {
         return Err("Gói đã thay đổi. Hãy xuất lại để xác nhận phí.".into());
     }
-    let plan = a["plan"].as_str().unwrap_or("");
-    let online = !matches!(plan, "pro" | "business" | "legacy")
-        && !(plan == "standard" && matches!(feature, "basic" | "contour"))
-        && !(matches!(plan, "free" | "credit" | "modules") && feature == "basic");
+    // The signed status already authorizes every component of the export.
+    // Only metered plans require a server reservation.
+    let online = requires_reservation(&a);
     if online {
         let held = call(dir, "reserve", &id, feature)?;
         if held["plan"] != a["plan"] {
@@ -306,4 +305,23 @@ pub async fn calculate_quote(app: tauri::AppHandle, values: [f64;9]) -> Res<Valu
     Ok(json!({"netSheets":net,"totalSheetsWithWaste":sheets,"totalPaperCost":sheets*paper,
         "totalPrintCost":sheets*sides*print,"totalLamCost":sheets*lam,"baseCost":base,
         "sellPrice":sell,"unitSellPrice":(sell/qty.max(1.)).round()}))
+}
+
+fn requires_reservation(account: &Value) -> bool {
+    !matches!(
+        account["plan"].as_str(),
+        Some("free" | "standard" | "modules" | "pro" | "business" | "legacy")
+    )
+}
+
+#[test]
+fn offline_grants() {
+    for plan in ["free", "standard", "modules"] {
+        let a = json!({"plan":plan,"online":false,"permissions":{"nest":"allow","stack":"deny"}});
+        assert_eq!(crate::policy::authorize(&a, "basic+nest"), Ok(0));
+        assert!(!requires_reservation(&a));
+        assert!(crate::policy::authorize(&a, "nest+stack").is_err());
+    }
+    assert!(requires_reservation(&json!({"plan":"trial","permissions":{"nest":"allow"}})));
+    assert!(requires_reservation(&json!({"plan":"credit"})));
 }
