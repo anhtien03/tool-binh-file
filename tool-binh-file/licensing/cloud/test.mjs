@@ -127,4 +127,21 @@ await call('reset',{id:owner.id,rotate:true});
 assert.equal((await call('list')).data.quoteOwner,null);
 console.log('PASS V5.5 overrides, credit pause, owner transfer and rotation');
 }
+{
+const pilot=await create('pro'),other=await create('standard');
+const setting={version:'5.10.0',minimum:'5.7.0',notes:'Test',enabled:true,pilot:pilot.id};
+const check=async (x,v='5.6.0')=>JSON.parse((await call('activate',{appVersion:v,key:x.key,device:'a'.repeat(64),nonce:'b'.repeat(64),operation:'status'},'')).data.body).account.release;
+assert.equal((await call('release',setting,'bad')).status,403);
+await assert.rejects(call('release',{...setting,minimum:'7.0.0'}),/invalid/);
+await call('release',setting);
+assert.deepEqual(await check(pilot),setting);
+assert.equal(await check(other),undefined);
+assert.equal(await check(pilot,'5.10.0'),undefined);
+await call('release',{...setting,pilot:null});
+assert.equal((await check(other)).version,setting.version);
+assert.equal((await list()).versions,'5.6.0');
+await call('release',{...setting,enabled:false});
+assert.equal(await check(pilot),undefined);
+console.log('PASS pilot, version, minimum, rollout, pause');
+}
 await db.close();console.log('PASS Admin, activation, signature, seats, renew, lock, unlock, edit, reset');

@@ -73,6 +73,16 @@ try{
  await page.waitForSelector('dialog',{state:'hidden'});
  assert.deepEqual(post,{action:'quoteOwner',id:3});
  console.log('PASS Admin V5.5');
+ await page.click('#versions');
+ await page.fill('[name=version]','5.6.1');
+ await page.fill('[name=notes]','Cải thiện hiệu năng bình tem');
+ await page.selectOption('[name=pilot]','2');
+ await page.check('[name=enabled]');
+ await page.waitForSelector('#toast',{state:'hidden',timeout:7000});
+ await page.screenshot({path:'../../release/Admin-V56.png'});
+ await page.click('#save');
+ await page.waitForSelector('dialog',{state:'hidden'});
+ assert.deepEqual(post,{action:'release',version:'5.6.1',minimum:'',notes:'Cải thiện hiệu năng bình tem',pilot:2,enabled:true});
  const app=await browser.newPage();
  app.on('pageerror',err=>console.log(err.message));
  await app.addInitScript(()=>{
@@ -84,8 +94,8 @@ try{
   window.calls=0;
   window.__TAURI_INTERNALS__={invoke:async cmd=>{
    const now=Math.floor(Date.now()/1000);
-   const account={licenseId:1,plan:'standard',online:!!window.connected,expiry:now+172800,offlineUntil:now+36000,verifiedAt:now-86400,rights:[['True-Nest',window.granted?'Được dùng':'Ngoài gói']]};
-   if(cmd!=='activate')return account;
+   const account={version:'5.6.0',release:window.release,licenseId:1,plan:'standard',online:!!window.connected,expiry:now+172800,offlineUntil:now+36000,verifiedAt:now-86400,rights:[['True-Nest',window.granted?'Được dùng':'Ngoài gói']]};
+   if(cmd==='install_update')throw 'Tải bị gián đoạn';if(cmd!=='activate')return account;
    window.calls++;
    return {account,now,until:account.offlineUntil};
   }};
@@ -96,15 +106,15 @@ try{
  });
  await app.goto('http://localhost/app.html');
  await app.waitForSelector('#printkit-license-status',{timeout:5500});
- const badge=await app.innerText('#printkit-license-status');
- for(const value of ['Hạn key','Hạn offline','3 ngày','24 giờ'])assert.ok(badge.includes(value),badge);
  await app.click('#printkit-license-status');
  await app.waitForSelector('#printkit-rights');
+ const badge=await app.innerText('#printkit-rights');
+ for(const value of ['Hạn key','Hạn offline','3 ngày','24 giờ'])assert.ok(badge.includes(value),badge);
  assert.match(await app.innerText('#printkit-rights'),/Xác thực gần nhất/);
- await app.screenshot({path:'../../release/App-Offline-V54.png'});
+ await app.screenshot({path:'../../release/App-Offline-V56.png'});
  console.log('PASS expiry alerts and status');
  await app.click('#printkit-sync');
- await app.waitForSelector('#printkit-sync:text("Đang offline")');
+ await app.waitForSelector('#printkit-rights p:text("Đang offline")');
  const before=await app.evaluate(()=>window.calls);
  await app.evaluate(()=>{window.connected=window.granted=true;window.dispatchEvent(new Event('online'))});
  await app.waitForSelector('#printkit-grants');
@@ -113,14 +123,22 @@ try{
  assert.match(await app.innerText('#printkit-rights tbody'),/Được dùng/);
  assert.equal(await app.evaluate(()=>window.calls),before+1);
  await app.click('#printkit-sync');
- await app.waitForSelector('#printkit-sync:text("Đã đồng bộ")');
- await app.screenshot({path:'../../release/App-Sync-V551.png'});
- await app.evaluate(async()=>{document.querySelector('#printkit-grants').remove();await window.tickLicense()});
+ await app.waitForSelector('#printkit-rights p:text("Đã đồng bộ")');
+ await app.screenshot({path:'../../release/App-Sync-V56.png'});
+ await app.evaluate(async()=>{await window.tickLicense()});
  assert.equal(await app.evaluate(()=>window.calls),before+3);
- assert.equal(await app.locator('#printkit-grants').count(),0);
+ await app.waitForSelector('#printkit-grants',{state:'hidden',timeout:6500});
  await app.evaluate(async()=>{window.granted=false;await window.tickLicense()});
- assert.match(await app.innerText('#printkit-rights tbody'),/Ngoài gói/);
+ await app.waitForSelector('#printkit-rights td:text("Ngoài gói")');
  console.log('PASS offline, reconnect, grants, manual sync, 5-minute timer and revocation');
  console.log((await app.innerText('body')).slice(0,120));
- await app.screenshot({path:'../../release/App-V5.png'});
+ await app.evaluate(()=>{window.release={version:'5.6.1',notes:'Cải thiện hiệu năng bình tem'}});
+ await app.click('button:text("Kiểm tra cập nhật")');
+ await app.waitForSelector('button:text("Cập nhật ngay")');
+ await app.waitForSelector('#printkit-grants',{state:'hidden',timeout:6500});
+ await app.screenshot({path:'../../release/App-V56.png'});
+ await app.click('button:text("Cập nhật ngay")');
+ await app.click('button:text("Đã lưu")');
+ await app.waitForSelector('p:text("Tải bị gián đoạn")');
+ console.log('PASS update confirmation and error');
 }finally{await browser.close()}

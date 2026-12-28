@@ -3,10 +3,14 @@ import {spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {createHash} from 'node:crypto';
+import {verify,createPublicKey,createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
-const exe=fileURLToPath(new URL('../release/PrintKit-Desktop-V5.5.1.exe',import.meta.url));
+const exe=fileURLToPath(new URL('../release/PrintKit-Desktop-V5.6.0.exe',import.meta.url));
 const bytes=readFileSync(exe);
+const pin=readFileSync(new URL('../src-tauri/release-public.txt',import.meta.url),'utf8').trim();
+const key=createPublicKey({key:Buffer.from('302a300506032b6570032100'+pin,'hex'),type:'spki',format:'der'});
+assert.ok(verify(null,bytes.subarray(0,-64),key,bytes.subarray(-64)));
+assert.ok(bytes.subarray(-100,-64).toString().endsWith('PrintKit-Desktop/5.6.0\n'));
 assert.equal(createHash('sha256').update(bytes).digest('hex'),readFileSync(exe+'.sha256','utf8').split(' ')[0]);
 function check(path,flag,expected){
  const result=spawnSync(path,[flag],{windowsHide:true,timeout:30000});

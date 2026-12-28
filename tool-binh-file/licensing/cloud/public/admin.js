@@ -6,8 +6,8 @@ document.querySelectorAll('[data-icon]').forEach(el=>el.innerHTML=icon(el.datase
 const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const date=t=>new Date(t*1000).toLocaleDateString('vi-VN',{day:'2-digit',month:'2-digit',year:'numeric'});
 const code=id=>'PK-'+String(id).padStart(4,'0');
-const actions={offlinePolicy:'Lưu hạn offline',permissions:'Quyền xuất file',quoteOwner:'Lưu key chính',reissue:'Cấp lại key',create:'Tạo key',edit:'Sửa thông tin',renew:'Gia hạn',lock:'Khóa key',unlock:'Mở khóa',reset:'Reset máy',rotate:'Reset và đổi key'};
-let policies={},permissions={},quoteOwner=null;
+const actions={release:'Lưu phiên bản',offlinePolicy:'Lưu hạn offline',permissions:'Quyền xuất file',quoteOwner:'Lưu key chính',reissue:'Cấp lại key',create:'Tạo key',edit:'Sửa thông tin',renew:'Gia hạn',lock:'Khóa key',unlock:'Mở khóa',reset:'Reset máy',rotate:'Reset và đổi key'};
+let policies={},permissions={},rollout={},quoteOwner=null;
 let view='keys',page=1,rows=[],events=[],timer;
 const dialog=$('dialog');
 async function api(data){
@@ -17,7 +17,7 @@ async function api(data){
 }
 function notice(s){clearTimeout(timer);$('#toast').textContent=s;$('#toast').hidden=false;timer=setTimeout(()=>$('#toast').hidden=true,4500)}
 async function refresh(){
- try{({rows,events,policies={},permissions={},quoteOwner=null}=await api({action:'list'}));render()}
+ try{({rows,events,policies={},permissions={},rollout={},quoteOwner=null}=await api({action:'list'}));render()}
  catch(e){$('#subtitle').textContent=e.message;notice(e.message)}
 }
 function copyControl(value,label,mask=''){
@@ -43,7 +43,7 @@ function render(){
  if(log)return '<tr><td>'+date(r.at)+'</td><td>'+new Date(r.at*1000).toLocaleTimeString('vi-VN')+'</td><td>'+(r.license?code(r.license):'Toàn gói')+'</td><td>'+esc(r.name||'—')+'</td><td>'+esc(actions[r.action]||r.action)+'</td></tr>';
  const name=r.name||'Chưa gán khách hàng',initials=name.split(/\s+/).slice(-2).map(w=>w[0]).join('').toUpperCase();
  const key=copyControl(code(r.id),'Sao chép mã khách')+
-  (r.plan?'<div class="muted">'+esc(r.plan==='credit'?'Free (bảo lưu)':r.plan)+(quoteOwner===r.id?' · Báo giá':'')+'</div>':'')+
+  (r.plan?'<div class="muted">'+esc(r.plan==='credit'?'Free (bảo lưu)':r.plan)+(r.versions?' · v'+esc(r.versions):'')+(quoteOwner===r.id?' · Báo giá':'')+'</div>':'')+
   (r.suffix?'<div class="muted">'+copyControl(r.suffix.slice(-6),'Sao chép 6 ký tự cuối','•••• ')+'</div>':'');
  const color={'Đã khóa':'red','Đang dùng':'green','Chưa dùng':'gray','Hết hạn':'gold'}[state(r)];
  const info=people?[esc(r.email||'—'),key,esc(r.note?.slice(0,30)||'—')]:[key,r.used+' / '+r.seats,date(r.expiry)+(soon(r)?'<div class="muted">Còn '+Math.ceil((r.expiry-now)/86400)+' ngày</div>':''),'<span class="pill '+color+'">'+state(r)+'</span>'];
@@ -128,6 +128,21 @@ function show(action,r={}){
    });
  }
 
+ if(action==='release'){
+   $('h2').textContent='Phiên bản Desktop';
+   html='<label>Phiên bản mới<input name="version" required placeholder="5.6.1" value="'+esc(rollout.version||'')+'"></label>'+
+    '<label>Tối thiểu để xuất file · để trống nếu tùy chọn<input name="minimum" value="'+esc(rollout.minimum||'')+'"></label>'+
+    '<label>Phạm vi<select name="pilot"><option value="">Tất cả khách hàng</option>'+rows.map(x=>'<option value="'+x.id+'" '+(x.id===rollout.pilot?'selected':'')+'>'+code(x.id)+' · '+esc(x.name)+' · '+esc(x.versions||'Chưa rõ')+'</option>').join('')+'</select></label>'+
+    '<label>Nội dung cập nhật<textarea name="notes" maxlength="500" rows="4">'+esc(rollout.notes||'')+'</textarea></label>'+
+    '<label><input type="checkbox" style="width:auto" name="enabled" '+(rollout.enabled?'checked':'')+'> Cho phép tải và cập nhật</label>'+
+    '<p>Đăng EXE đã ký lên GitHub Releases trước khi bật. Bỏ chọn để tạm dừng. Máy ngoại tuyến giữ chính sách đã nhận.</p><code id="asset" style="overflow-wrap:anywhere"></code>';
+   queueMicrotask(()=>{
+    const version=$('#fields [name=version]');
+    version.oninput=()=>$('#asset').textContent='v'+version.value+' / PrintKit-Desktop-V'+version.value+'.exe';
+    version.oninput();
+   });
+ }
+
  $('#fields').innerHTML=html;
  $('#fields').onclick=e=>{if(e.target.dataset.act)show(e.target.dataset.act,r)};
  if(!dialog.open)dialog.showModal();
@@ -137,7 +152,7 @@ function show(action,r={}){
  if(action!=='permissions'&&d.plan==='modules')d.modules=new FormData(e.target).getAll('modules'); for(const k of ['days','seats','amount'])if(k in d)d[k]=Number(d[k]);
  $('#save').disabled=$('#cancel').disabled=$('#close').disabled=true;dialog.oncancel=e=>e.preventDefault();
  try{
- const result=await api(action==='quoteOwner'?{action,id:Number(d.owner)||null}:action==='permissions'?{action,id:r.id,plan:d.plan,rules:Object.fromEntries(Object.entries(d).filter(([k,v])=>k!=='plan'&&v))}:action==='reissue'?{action:'reset',id:r.id,rotate:true}:{...d,action,id:r.id,rotate:!!d.rotate});
+ const result=await api(action==='release'?{action,version:d.version,minimum:d.minimum,pilot:Number(d.pilot)||null,notes:d.notes,enabled:!!d.enabled}:action==='quoteOwner'?{action,id:Number(d.owner)||null}:action==='permissions'?{action,id:r.id,plan:d.plan,rules:Object.fromEntries(Object.entries(d).filter(([k,v])=>k!=='plan'&&v))}:action==='reissue'?{action:'reset',id:r.id,rotate:true}:{...d,action,id:r.id,rotate:!!d.rotate});
  if(result.key){
  $('h2').textContent='Key mới · '+code(result.id);
  $('#fields').innerHTML='<p>Chỉ hiển thị một lần. Hãy sao chép và lưu key trước khi đóng.</p><input id="secret" readonly aria-label="Key mới"><button type="button" id="copy">Sao chép key</button>';
@@ -167,7 +182,7 @@ $('tbody').onclick=async e=>{
   dialog.querySelector('form').requestSubmit();
  }else show(view==='people'?'edit':'manage',row);
 };
-$('#features').onclick=()=>show('permissions');$('#owner').onclick=()=>show('quoteOwner');$('#offline').onclick=()=>show('offlinePolicy');
+$('#versions').onclick=()=>show('release');$('#features').onclick=()=>show('permissions');$('#owner').onclick=()=>show('quoteOwner');$('#offline').onclick=()=>show('offlinePolicy');
 $('#new').onclick=()=>show('create');
 
 $('#logout').onclick=()=>location.reload();
@@ -175,10 +190,10 @@ $('#login').onsubmit=async event=>{
  event.preventDefault();
  token=$('#login input').value.trim();
  try{
-  ({rows,events,policies={},permissions={},quoteOwner=null}=await api({action:'list'}));
+  ({rows,events,policies={},permissions={},rollout={},quoteOwner=null}=await api({action:'list'}));
   $('#login input').value='';
   $('#login').hidden=true;
-  $('main').hidden=$('nav').hidden=$('#logout').hidden=false;
+  $('main').hidden=$('nav').hidden=$('#versions').hidden=$('#logout').hidden=false;
   render();
  }catch(e){$('#login output').textContent=e.message}
 };

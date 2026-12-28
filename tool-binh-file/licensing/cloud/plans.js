@@ -55,3 +55,18 @@
     renderRules();
    });
  }
+
+ if(action==='release'){
+   $('h2').textContent='Phiên bản Desktop';
+   html='<label>Phiên bản mới<input name="version" required placeholder="5.6.1" value="'+esc(rollout.version||'')+'"></label>'+
+    '<label>Tối thiểu để xuất file · để trống nếu tùy chọn<input name="minimum" value="'+esc(rollout.minimum||'')+'"></label>'+
+    '<label>Phạm vi<select name="pilot"><option value="">Tất cả khách hàng</option>'+rows.map(x=>'<option value="'+x.id+'" '+(x.id===rollout.pilot?'selected':'')+'>'+code(x.id)+' · '+esc(x.name)+' · '+esc(x.versions||'Chưa rõ')+'</option>').join('')+'</select></label>'+
+    '<label>Nội dung cập nhật<textarea name="notes" maxlength="500" rows="4">'+esc(rollout.notes||'')+'</textarea></label>'+
+    '<label><input type="checkbox" style="width:auto" name="enabled" '+(rollout.enabled?'checked':'')+'> Cho phép tải và cập nhật</label>'+
+    '<p>Đăng EXE đã ký lên GitHub Releases trước khi bật. Bỏ chọn để tạm dừng. Máy ngoại tuyến giữ chính sách đã nhận.</p><code id="asset" style="overflow-wrap:anywhere"></code>';
+   queueMicrotask(()=>{
+    const version=$('#fields [name=version]');
+    version.oninput=()=>$('#asset').textContent='v'+version.value+' / PrintKit-Desktop-V'+version.value+'.exe';
+    version.oninput();
+   });
+ }

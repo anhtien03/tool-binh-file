@@ -2,13 +2,14 @@
 #[path = "../compute/lib.rs"]
 mod compute;
 mod export;
+mod updates;
 fn verified_release() -> bool {
+    std::env::current_exe().and_then(std::fs::read).is_ok_and(|bytes| verify_bytes(&bytes))
+}
+fn verify_bytes(bytes: &[u8]) -> bool {
     use ed25519_dalek::{Signature, VerifyingKey};
     let Some(key) = option_env!("PRINTKIT_RELEASE_PUBLIC") else {
         return cfg!(debug_assertions);
-    };
-    let Ok(bytes) = std::env::current_exe().and_then(std::fs::read) else {
-        return false;
     };
     let Some((body, sig)) = bytes.split_at_checked(bytes.len().saturating_sub(64)) else {
         return false;
@@ -68,6 +69,8 @@ fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             activate,
+            updates::update_progress,
+            updates::install_update,
             export::account,
             export::calculate_quote,
             export::quote_export,

@@ -1,0 +1,22 @@
+#printkit-license-status,#printkit-rights button{font:600 12px system-ui;cursor:pointer;white-space:nowrap;border:1px solid #cfe1da;color:#086850;background:white;border-radius:7px;padding:7px 11px}
+#printkit-license-status{flex-shrink:0;height:32px}
+#printkit-rights{margin:auto;color:#203447;background:white;font:14px/1.5 system-ui;border:0;padding:0;border-radius:16px;width:min(620px,94vw);max-height:90vh;box-shadow:0 24px 80px #12253633}
+#printkit-rights::backdrop{background:#12253666}
+#printkit-rights header,#printkit-rights .pkrow{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+#printkit-rights header,#printkit-rights section,#printkit-rights .pksearch{padding:15px 22px;border-bottom:1px solid #e3eaf0}
+#printkit-rights header{background:white}
+#printkit-rights h2{font-size:19px;font-weight:700}
+#printkit-rights section .pkrow+div,#printkit-rights p{margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+#printkit-rights small{color:#617284;font-size:12px}
+#printkit-rights .pkupdate{background:#f2faf7}
+#printkit-rights .pkwarn{color:#905514;background:#fff6e1;border-radius:6px;padding:6px 10px;margin:8px 0;font-size:13px}
+#printkit-rights .pkprimary{background:#047857;color:white}
+#printkit-rights button:disabled{opacity:.55;cursor:default}
+#printkit-rights button:hover,#printkit-license-status:hover{border-color:#059669}
+#printkit-rights input{border:1px solid #dbe3ea;border-radius:7px;padding:6px 10px;width:200px}
+#printkit-rights .pklist{overflow:auto;max-height:29vh;padding:0 22px}
+#printkit-rights table{width:100%;font-size:13px}
+#printkit-rights td{padding:10px 0;border-bottom:1px solid #eef2f6}
+#printkit-rights td:last-child{text-align:right;font-weight:600}
+#printkit-rights .pkok{color:#047857}
+#printkit-grants{position:fixed;right:16px;top:12px;max-width:min(430px,88vw);padding:12px 18px;color:#065f46;background:#ecfdf5;border:1px solid #a7e4ca;box-shadow:0 6px 24px #16473422;border-radius:10px;font:600 13px/1.5 system-ui;z-index:10000;pointer-events:none}

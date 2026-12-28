@@ -23,6 +23,7 @@ fn rule(code: &str) -> Res<(i64, &'static str)> {
 }
 
 pub fn authorize(a: &Value, code: &str) -> Res<i64> {
+    if crate::updates::required(a) { return Err("Cần cập nhật PrintKit trước khi xuất file.".into()); }
     let plan = a["plan"].as_str().ok_or(BAD)?;
     let mut cost = 0;
     for f in code.split('+') {

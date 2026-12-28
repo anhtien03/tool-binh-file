@@ -1,3 +1,4 @@
+import LicensePanel from './LicensePanel.jsx';
 import { archiveStickerPages, restoreStickerPages } from '../engine/projectStickerPages.js';
 import { useWorkspaceFocus } from '../hooks/useWorkspaceFocus.js';
 import { accessDialog, desktop, saveAnchor, saveBatch, saveFile } from '../engine/desktopExport.js';
@@ -4388,6 +4389,7 @@ export default function PdfEditor() {
             <span className="hidden lg:inline whitespace-nowrap">Hướng dẫn</span>
           </button>
 
+          {desktop && <LicensePanel />}
           <button
             type="button"
             onClick={() => setShowShortcutsModal((prev) => !prev)}

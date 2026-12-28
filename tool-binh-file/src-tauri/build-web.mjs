@@ -36,6 +36,7 @@ async function syncLicense(key){
   try {
     const {until,account,now}=await invokeLicense(key);
     recovery?.close(); recovery=null;
+    window.lastPrintKitAccount=account;
     window.dispatchEvent(new CustomEvent('printkit-license',{detail:account}));
     renewalTimer=setTimeout(renew,Math.max(1000,Math.min(account?.offlineDays===0?120000:300000,(until-now)*1000)));
     return account;

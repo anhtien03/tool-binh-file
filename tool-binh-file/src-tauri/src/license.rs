@@ -160,7 +160,7 @@ pub fn request(
     let response = ureq::Agent::new_with_config(config)
         .post(url)
         .header("Content-Type", "application/json")
-        .send(json!({"leaseVersion":2,"key":key,"device":device,"nonce":nonce,"operation":op,"ref":id,"feature":feature}).to_string());
+        .send(json!({"appVersion":env!("CARGO_PKG_VERSION"),"leaseVersion":2,"key":key,"device":device,"nonce":nonce,"operation":op,"ref":id,"feature":feature}).to_string());
     let (token, online) = match response {
         Ok(mut r) if r.status() == 200 => {
             let bytes = r
@@ -215,6 +215,7 @@ pub fn request(
     let mut account = a.clone();
     if account.is_object() {
         if account["plan"] == "credit" { account["plan"] = json!("free"); }
+        account["version"] = json!(env!("CARGO_PKG_VERSION"));
         account["online"] = json!(online);
         account["verifiedAt"] = json!(issued);
         account["offlineUntil"] = json!(until);
