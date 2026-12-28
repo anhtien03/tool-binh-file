@@ -6,7 +6,8 @@ document.querySelectorAll('[data-icon]').forEach(el=>el.innerHTML=icon(el.datase
 const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const date=t=>new Date(t*1000).toLocaleDateString('vi-VN',{day:'2-digit',month:'2-digit',year:'numeric'});
 const code=id=>'PK-'+String(id).padStart(4,'0');
-const actions={topup:'Nạp Credit',reissue:'Cấp lại key',create:'Tạo key',edit:'Sửa thông tin',renew:'Gia hạn',lock:'Khóa key',unlock:'Mở khóa',reset:'Reset máy',rotate:'Reset và đổi key'};
+const actions={offlinePolicy:'Lưu hạn offline',topup:'Nạp Credit',reissue:'Cấp lại key',create:'Tạo key',edit:'Sửa thông tin',renew:'Gia hạn',lock:'Khóa key',unlock:'Mở khóa',reset:'Reset máy',rotate:'Reset và đổi key'};
+let policies={};
 let view='keys',page=1,rows=[],events=[],timer;
 const dialog=$('dialog');
 async function api(data){
@@ -16,7 +17,7 @@ async function api(data){
 }
 function notice(s){clearTimeout(timer);$('#toast').textContent=s;$('#toast').hidden=false;timer=setTimeout(()=>$('#toast').hidden=true,4500)}
 async function refresh(){
- try{({rows,events}=await api({action:'list'}));render()}
+ try{({rows,events,policies={}}=await api({action:'list'}));render()}
  catch(e){$('#subtitle').textContent=e.message;notice(e.message)}
 }
 function copyControl(value,label,mask=''){
@@ -39,7 +40,7 @@ function render(){
  $('#total').textContent=items.length+(log?' thao tác':' key');
  $('thead').innerHTML='<tr>'+(log?['Ngày','Giờ','Mã key','Khách hàng','Thao tác / Giao dịch']:people?['Khách hàng','Email','Mã key','Ghi chú','']:['Khách hàng','Mã key','Thiết bị','Hết hạn','Trạng thái','']).map(s=>'<th>'+s+'</th>').join('')+'</tr>';
  $('tbody').innerHTML=items.slice((page-1)*8,page*8).map(r=>{
- if(log)return '<tr><td>'+date(r.at)+'</td><td>'+new Date(r.at*1000).toLocaleTimeString('vi-VN')+'</td><td>'+code(r.license)+'</td><td>'+esc(r.name||'—')+'</td><td>'+esc(actions[r.action]||r.action)+'</td></tr>';
+ if(log)return '<tr><td>'+date(r.at)+'</td><td>'+new Date(r.at*1000).toLocaleTimeString('vi-VN')+'</td><td>'+(r.license?code(r.license):'Toàn gói')+'</td><td>'+esc(r.name||'—')+'</td><td>'+esc(actions[r.action]||r.action)+'</td></tr>';
  const name=r.name||'Chưa gán khách hàng',initials=name.split(/\s+/).slice(-2).map(w=>w[0]).join('').toUpperCase();
  const key=copyControl(code(r.id),'Sao chép mã khách')+
   (r.plan?'<div class="muted">'+esc(r.plan)+' · '+r.credits+' Credit</div>':'')+
@@ -66,8 +67,8 @@ function show(action,r={}){
  if(create||action==='edit')html='<label>Tên khách hàng<input name="name" required maxlength="120" value="'+esc(r.name)+'"></label><div class="pair"><label>Số điện thoại<input name="phone" maxlength="40" value="'+esc(r.phone)+'"></label><label>Email<input name="email" type="email" maxlength="160" value="'+esc(r.email)+'"></label></div><label>Ghi chú<textarea name="note" maxlength="800">'+esc(r.note)+'</textarea></label>'+(create?'<div class="pair">'+days+'<label>Số máy<input name="seats" type="number" value="1" min="1" max="999" required></label></div>':'');
  if(action==='renew')html+=days+'<p>Cộng từ ngày hết hạn hoặc từ hôm nay nếu đã hết hạn. Gia hạn giữ nguyên trạng thái khóa.</p>';
  if(action==='reissue')html+='<p>Đang cấp lại key…</p>';
- if(action==='reset')html+='<p>Gỡ tất cả máy. Nếu giữ nguyên key, máy cũ có thể tự kích hoạt lại. Giấy phép ngoại tuyến còn hiệu lực tối đa 7 ngày.</p><label><input type="checkbox" name="rotate" checked> Cấp key mới và vô hiệu hóa key cũ</label>';
- if(action==='lock')html+='<p>Ngừng cấp quyền cho tất cả máy khi xác thực lại. Máy ngoại tuyến có thể tiếp tục dùng tối đa 7 ngày.</p>';
+ if(action==='reset')html+='<p>Gỡ tất cả máy. Nếu giữ nguyên key, máy cũ có thể tự kích hoạt lại. Giấy phép ngoại tuyến còn hiệu lực đến hạn offline đã cấp.</p><label><input type="checkbox" name="rotate" checked> Cấp key mới và vô hiệu hóa key cũ</label>';
+ if(action==='lock')html+='<p>Ngừng cấp quyền cho tất cả máy khi xác thực lại. Máy ngoại tuyến có thể tiếp tục dùng đến hạn offline đã cấp.</p>';
  if(action==='unlock')html+='<p>Cho phép kích hoạt lại nếu key còn hạn.</p>';
  const paymentId=crypto.randomUUID().replaceAll('-','');
  if(action==='topup')html+='<label>Gói nạp · Số dư '+r.credits+' Credit<select name="amount">'+[20,55,120,250,650].map((v,i)=>'<option value="'+v+'">'+[20,50,100,200,500][i]+'.000đ · '+v+' Credit</option>').join('')+'</select></label><p>Chỉ nạp sau khi nhận tiền. Chọn gói Credit trong Sửa thông tin để dùng số dư.</p>';
@@ -92,6 +93,18 @@ function show(action,r={}){
      $('#fields input[name=seats]').value=menu.value==='business'?3:1;
     };
   });
+ }
+ if(action==='offlinePolicy'){
+   $('h2').textContent='Hạn offline theo gói';
+   const labels={trial:'Dùng thử',free:'Free',credit:'Credit',standard:'Standard',pro:'Pro',business:'Business',modules:'Mua lẻ',legacy:'Key cũ'};
+   html='<label>Gói sử dụng<select name="plan">'+Object.entries(labels).map(([v,l])=>'<option value="'+v+'">'+l+'</option>').join('')+'</select></label>'+
+    '<label>Số ngày offline<input type="number" name="days" min="0" max="30" step="1" required></label>'+
+    '<p>0 yêu cầu kết nối mạng. Mặc định 7 ngày, tối đa 30 ngày và không vượt hạn key. Bản trước V5.4 chỉ nhận đến hạn offline đã cấp.</p><p>Áp dụng cho tất cả key của gói khi xác thực lại. Quy định xuất file bằng Credit và dùng thử vẫn giữ nguyên.</p>';
+   queueMicrotask(()=>{
+     const menu=$('#fields select[name=plan]');
+     menu.onchange=()=>{$('#fields input[name=days]').value=policies[menu.value]??7};
+     menu.onchange();
+   });
  }
  $('#fields').innerHTML=html;
  $('#fields').onclick=e=>{if(e.target.dataset.act)show(e.target.dataset.act,r)};
@@ -132,6 +145,7 @@ $('tbody').onclick=async e=>{
   dialog.querySelector('form').requestSubmit();
  }else show(view==='people'?'edit':'manage',row);
 };
+$('#offline').onclick=()=>show('offlinePolicy');
 $('#new').onclick=()=>show('create');
 
 $('#logout').onclick=()=>location.reload();
@@ -139,7 +153,7 @@ $('#login').onsubmit=async event=>{
  event.preventDefault();
  token=$('#login input').value.trim();
  try{
-  ({rows,events}=await api({action:'list'}));
+  ({rows,events,policies={}}=await api({action:'list'}));
   $('#login input').value='';
   $('#login').hidden=true;
   $('main').hidden=$('nav').hidden=$('#logout').hidden=false;

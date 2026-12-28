@@ -22,6 +22,15 @@ try{
  await page.goto('http://localhost/');
  await page.fill('#login input','test');
  await page.click('#login button');
+ await page.click('#offline');
+ await page.selectOption('[name=plan]','pro');
+ assert.equal(await page.inputValue('[name=days]'),'7');
+ await page.fill('[name=days]','14');
+ await page.screenshot({path:'../../release/Admin-Offline-V54.png'});
+ await page.click('#save');
+ await page.waitForSelector('dialog',{state:'hidden'});
+ assert.deepEqual(post,{action:'offlinePolicy',plan:'pro',days:14,rotate:false});
+ console.log('PASS offline plan admin');
  await page.evaluate(()=>{let text='';Object.defineProperty(navigator,'clipboard',{value:{writeText:async v=>{text=v},readText:async()=>text}})});
  await page.click('[data-copy="PK-0002"] svg');
  assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),'PK-0002');
@@ -53,14 +62,20 @@ try{
  console.log('PASS Admin UI trial and topup');
  const app=await browser.newPage();
  app.on('pageerror',err=>console.log(err.message));
- await app.addInitScript(()=>{window.__TAURI_INTERNALS__={invoke:async()=>({plan:'trial',left:5})}});
+ await app.addInitScript(()=>{window.__TAURI_INTERNALS__={invoke:async()=>({plan:'trial',left:5,online:false,expiry:Date.now()/1000+172800,offlineUntil:Date.now()/1000+36000,verifiedAt:Date.now()/1000-86400,rights:[]})}});
  await app.route('http://localhost/**',route=>{
  const p=new URL(route.request().url()).pathname;
  try{return route.fulfill({path:'../../src-tauri/web'+p})}catch{return route.abort()}
  });
  await app.goto('http://localhost/app.html');
  await app.waitForSelector('#printkit-license-status',{timeout:5500});
- await app.waitForTimeout(800);
+ const badge=await app.innerText('#printkit-license-status');
+ for(const value of ['Hạn key','Hạn offline','3 ngày','24 giờ'])assert.ok(badge.includes(value),badge);
+ await app.click('#printkit-license-status');
+ await app.waitForSelector('#printkit-rights');
+ assert.match(await app.innerText('#printkit-rights'),/Xác thực gần nhất/);
+ await app.screenshot({path:'../../release/App-Offline-V54.png'});
+ console.log('PASS expiry alerts and status');
  console.log((await app.innerText('body')).slice(0,120));
  await app.screenshot({path:'../../release/App-V5.png'});
 }finally{await browser.close()}

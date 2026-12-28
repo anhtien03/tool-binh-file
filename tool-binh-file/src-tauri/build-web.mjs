@@ -28,8 +28,9 @@ appendFileSync(outDir+'/app.html',`<script>
 const invokeLicense=key=>window.__TAURI_INTERNALS__.invoke('activate',{key});
 async function renew(){
   try {
-    const until=await invokeLicense('');
-    setTimeout(renew,Math.max(1000,Math.min(3600000,until*1000-Date.now())));
+    const {until,account,now}=await invokeLicense('');
+    window.dispatchEvent(new CustomEvent('printkit-license',{detail:account}));
+    setTimeout(renew,Math.max(1000,Math.min(account?.offlineDays===0?120000:3600000,(until-now)*1000)));
   } catch(error) {
     const dialog=document.createElement('dialog');
     dialog.style='border:0;border-radius:16px;padding:32px;max-width:420px';

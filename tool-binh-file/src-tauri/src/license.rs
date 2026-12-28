@@ -14,13 +14,33 @@ use windows_sys::Win32::{
 type Result<T> = std::result::Result<T, &'static str>;
 const BAD: &str = "Giấy phép không hợp lệ hoặc đã hết hạn.";
 const IO: &str = "Không thể lưu hoặc đọc giấy phép Windows.";
-pub fn now() -> u64 {
+const CLOCK_ERROR: &str =
+    "Đồng hồ máy không khớp. Hãy đồng bộ giờ Windows và kết nối Internet để xác thực lại.";
+const DAY: u64 = 86400;
+static ANCHOR: std::sync::Mutex<Option<(u64, std::time::Instant)>> = std::sync::Mutex::new(None);
+fn wall() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
 }
 
+// Monotonic time continues advancing when Windows wall time is set back.
+pub fn now() -> u64 {
+    let anchor = ANCHOR.lock().unwrap_or_else(|e| e.into_inner());
+    wall().max(
+        anchor
+            .as_ref()
+            .map_or(0, |(t, s)| t.saturating_add(s.elapsed().as_secs())),
+    )
+}
+fn offline_time(local: u64, last: u64, running: u64) -> Result<u64> {
+    let floor = last.max(running);
+    if local.saturating_add(120) < floor {
+        return Err(CLOCK_ERROR);
+    }
+    Ok(floor.max(local))
+}
 fn protect(data: &[u8], encrypt: bool) -> Result<Vec<u8>> {
     if data.is_empty() || data.len() > 16384 {
         return Err(IO);
@@ -67,18 +87,31 @@ fn verify(token: &Value, pk: &str, device: &str, nonce: Option<&str>, time: u64)
     let claims: Value = serde_json::from_str(body).map_err(|_| BAD)?;
     let issued = claims["issued"].as_u64().ok_or(BAD)?;
     let until = claims["until"].as_u64().ok_or(BAD)?;
+    let days = claims["account"]["offlineDays"].as_u64().unwrap_or(7);
+    if days > 30 || until > claims["account"]["expiry"].as_u64().unwrap_or(u64::MAX) {
+        return Err(BAD);
+    }
+    if nonce.is_none() && days == 0 {
+        return Err("Gói này yêu cầu kết nối Internet.");
+    }
+    if nonce.is_some() && issued.abs_diff(time) > 120 {
+        return Err(CLOCK_ERROR);
+    }
+    if nonce.is_none() && issued > time.saturating_add(120) {
+        return Err(CLOCK_ERROR);
+    }
     if claims["product"] != "PrintKit"
         || claims["device"] != device
         || nonce.is_some_and(|n| claims["nonce"] != n)
-        || issued > time.saturating_add(120)
         || until <= time
         || until <= issued
-        || until - issued > 604800
+        || until - issued > (if days == 0 { 300 } else { days * DAY })
     {
         return Err(BAD);
     }
     Ok(until)
 }
+#[cfg(test)]
 pub fn check(dir: &Path, input: String) -> Result<u64> {
     request(dir, input, "status", "", "").map(|x| x.0)
 }
@@ -127,7 +160,7 @@ pub fn request(
     let response = ureq::Agent::new_with_config(config)
         .post(url)
         .header("Content-Type", "application/json")
-        .send(json!({"key":key,"device":device,"nonce":nonce,"operation":op,"ref":id,"feature":feature}).to_string());
+        .send(json!({"leaseVersion":2,"key":key,"device":device,"nonce":nonce,"operation":op,"ref":id,"feature":feature}).to_string());
     let (token, online) = match response {
         Ok(mut r) if r.status() == 200 => {
             let bytes = r
@@ -147,30 +180,43 @@ pub fn request(
             }
             return Err("Key bị thu hồi, hết hạn, không đúng hoặc đã đủ số máy.");
         }
-        Err(_)
-            if op == "status"
-                && auto
-                && old["last"].as_u64().is_some_and(|last| last <= now() + 120) =>
-        {
-            (old["token"].clone(), false)
-        }
+        Err(_) if op == "status" && auto => (old["token"].clone(), false),
         _ => return Err("Không kết nối được máy chủ kích hoạt."),
     };
-    let until = verify(&token, pk, &device, online.then_some(nonce.as_str()), now())?;
+    let time = if online {
+        wall()
+    } else {
+        offline_time(wall(), old["last"].as_u64().ok_or(BAD)?, now())?
+    };
+    let until = verify(&token, pk, &device, online.then_some(nonce.as_str()), time)?;
+    let claims: Value =
+        serde_json::from_str(token["body"].as_str().ok_or(BAD)?).map_err(|_| BAD)?;
+    let issued = claims["issued"].as_u64().ok_or(BAD)?;
+    let effective = if online { issued } else { time.max(issued) };
+    if effective >= until {
+        return Err(BAD);
+    }
+    {
+        let mut anchor = ANCHOR.lock().map_err(|_| BAD)?;
+        if online || anchor.is_none() {
+            *anchor = Some((effective, std::time::Instant::now()))
+        }
+    }
     if op == "status" {
-        let cache = json!({"key":key,"device":device,"token":token,"last":now()});
+        let cache = json!({"key":key,"device":device,"token":token,"last":effective});
         let tmp = dir.join("license.tmp");
         fs::write(&tmp, protect(cache.to_string().as_bytes(), true)?).map_err(|_| IO)?;
         fs::rename(tmp, file).map_err(|_| IO)?;
     }
-    let claims: Value =
-        serde_json::from_str(token["body"].as_str().ok_or(BAD)?).map_err(|_| BAD)?;
     let a = &claims["account"];
     if op != "status" && (a["operation"] != op || a["ref"] != id) {
         return Err("Máy chủ chưa hỗ trợ Credit V5.");
     }
     let mut account = a.clone();
     if account.is_object() {
+        account["online"] = json!(online);
+        account["verifiedAt"] = json!(issued);
+        account["offlineUntil"] = json!(until);
         account["licenseId"] = claims["id"].clone();
     }
     Ok((until, account))
@@ -194,6 +240,46 @@ mod tests {
         assert!(verify(&t, &pk, "a", None, 500).is_err());
         t["body"] = Value::String(body.replace("500", "600"));
         assert!(verify(&t, &pk, "a", None, 200).is_err());
+    }
+    #[test]
+    fn offline_stops_at_key_expiry_or_seven_days() {
+        let key = SigningKey::from_bytes(&[23; 32]);
+        let pk = hex::encode(key.verifying_key().as_bytes());
+        let issued = 1_800_000_000u64;
+        let day = 86_400u64;
+        for (days, valid_days) in [(2, 2), (30, 7)] {
+            let until = issued + valid_days * day;
+            let body = json!({"product":"PrintKit","device":"test","nonce":"online",
+                "issued":issued,"until":until,"account":{"expiry":issued+days*day}})
+            .to_string();
+            let sig = hex::encode(key.sign(body.as_bytes()).to_bytes());
+            let t = json!({"body":body,"sig":sig});
+            assert_eq!(verify(&t, &pk, "test", Some("online"), issued), Ok(until));
+            assert_eq!(verify(&t, &pk, "test", None, until - 1), Ok(until));
+            assert!(verify(&t, &pk, "test", None, until).is_err());
+            assert!(verify(&t, &pk, "test", None, until + day).is_err());
+        }
+    }
+    #[test]
+    fn rollback_and_signed_limits() {
+        assert_eq!(offline_time(800, 1000, 700), Err(CLOCK_ERROR));
+        assert_eq!(offline_time(990, 1000, 1050), Ok(1050));
+        assert_eq!(offline_time(1000, 999, 1121), Err(CLOCK_ERROR));
+        let key = SigningKey::from_bytes(&[31; 32]);
+        let pk = hex::encode(key.verifying_key().as_bytes());
+        for (days, span, valid) in [
+            (0, 300, true),
+            (1, 86401, false),
+            (30, 2592000, true),
+            (31, 86400, false),
+        ] {
+            let body=json!({"issued":500,"until":500+span,"device":"a","product":"PrintKit","nonce":"n","account":{"offlineDays":days,"expiry":500+span}}).to_string();
+            let sig = hex::encode(key.sign(body.as_bytes()).to_bytes());
+            let t = json!({"body":body,"sig":sig});
+            assert_eq!(verify(&t, &pk, "a", Some("n"), 500).is_ok(), valid);
+            assert_eq!(verify(&t, &pk, "a", None, 501).is_ok(), valid && days > 0);
+            assert!(verify(&t, &pk, "a", Some("n"), 300).is_err());
+        }
     }
     #[test]
     fn windows_cache() {

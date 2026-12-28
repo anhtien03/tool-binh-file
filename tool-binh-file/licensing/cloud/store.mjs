@@ -8,6 +8,7 @@ import {meter,plans,packs,modules} from './meter.mjs';
 export const schema=[
  'CREATE SCHEMA IF NOT EXISTS printkit',
  'CREATE TABLE IF NOT EXISTS printkit.keys(id serial PRIMARY KEY,digest text UNIQUE NOT NULL,suffix text,expiry bigint,seats integer,revoked integer DEFAULT 0,name text,phone text,email text,note text)',
+ 'CREATE TABLE IF NOT EXISTS printkit.offline_policy(plan text PRIMARY KEY, days integer NOT NULL CHECK(days BETWEEN 0 AND 30))',
  'CREATE TABLE IF NOT EXISTS printkit.devices(license integer REFERENCES printkit.keys,device text,PRIMARY KEY(license,device))',
  'CREATE TABLE IF NOT EXISTS printkit.events(id serial PRIMARY KEY,license integer,action text,at bigint)',
  `ALTER TABLE printkit.keys ADD COLUMN IF NOT EXISTS modules text[] NOT NULL DEFAULT '{}', ADD COLUMN IF NOT EXISTS plan text NOT NULL DEFAULT 'legacy', ADD COLUMN IF NOT EXISTS credits integer NOT NULL DEFAULT 0`,
@@ -28,12 +29,23 @@ export async function run(db,action,d,auth,config){
    await rows('INSERT INTO printkit.devices VALUES($1,$2)',r.id,device);
   }
   if(devices.length>r.seats)return denied;
+  const policy=(await rows('SELECT days FROM printkit.offline_policy WHERE plan=$1',r.plan))[0]?.days??7;
+  const days=d.leaseVersion===2?policy:Math.min(7,policy);
   const account=await meter(rows,r,d,now);
-  const body=JSON.stringify({account,id:r.id,product:'PrintKit',device,nonce,issued:now,until:Math.min(Number(r.expiry),now+604800)});
+  account.offlineDays=days;
+  const body=JSON.stringify({account,id:r.id,product:'PrintKit',device,nonce,issued:now,until:Math.min(Number(r.expiry),now+(days===0?300:days*86400))});
   return {data:{body,sig:sign(null,Buffer.from(body),config.key).toString('hex')}};
  }
  if(!/^[a-f0-9]{64}$/.test(config.hash)||!timingSafeEqual(Buffer.from(config.hash),Buffer.from(digest(auth||''))))return denied;
+ if(action==='offlinePolicy'){
+  const {plan,days}=d;
+  requireValid([...plans,'legacy'].includes(plan)&&Number.isInteger(days)&&days>=0&&days<=30);
+  await rows('INSERT INTO printkit.offline_policy(plan,days) VALUES($1,$2) ON CONFLICT(plan) DO UPDATE SET days=excluded.days',plan,days);
+  await rows('INSERT INTO printkit.events(license,action,at) VALUES(NULL,$1,$2)', 'Offline '+plan+' · '+days+' ngày',now);
+  return {data:{plan,days}};
+ }
  if(action==='list')return {data:{
+  policies:Object.fromEntries((await rows('SELECT plan,days FROM printkit.offline_policy')).map(r=>[r.plan,r.days])),
   rows:await rows('SELECT id,modules,plan,credits,suffix,expiry::float8 AS expiry,seats,revoked,name,phone,email,note,(SELECT count(*)::int FROM printkit.devices WHERE license=k.id) used FROM printkit.keys k ORDER BY id DESC'),
   events:await rows('SELECT e.license,e.action,e.at::float8 AS at,k.name FROM printkit.events e LEFT JOIN printkit.keys k ON k.id=e.license ORDER BY e.id DESC LIMIT 100'),
   usage:await rows('SELECT u.license,u.ref,u.feature,u.cost,u.state,u.created::float8 AS at,k.name FROM printkit.usage u LEFT JOIN printkit.keys k ON k.id=u.license ORDER BY u.created DESC LIMIT 100')

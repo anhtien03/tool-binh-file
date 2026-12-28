@@ -22,3 +22,15 @@
     };
   });
  }
+ if(action==='offlinePolicy'){
+   $('h2').textContent='Hạn offline theo gói';
+   const labels={trial:'Dùng thử',free:'Free',credit:'Credit',standard:'Standard',pro:'Pro',business:'Business',modules:'Mua lẻ',legacy:'Key cũ'};
+   html='<label>Gói sử dụng<select name="plan">'+Object.entries(labels).map(([v,l])=>'<option value="'+v+'">'+l+'</option>').join('')+'</select></label>'+
+    '<label>Số ngày offline<input type="number" name="days" min="0" max="30" step="1" required></label>'+
+    '<p>0 yêu cầu kết nối mạng. Mặc định 7 ngày, tối đa 30 ngày và không vượt hạn key. Bản trước V5.4 chỉ nhận đến hạn offline đã cấp.</p><p>Áp dụng cho tất cả key của gói khi xác thực lại. Quy định xuất file bằng Credit và dùng thử vẫn giữ nguyên.</p>';
+   queueMicrotask(()=>{
+     const menu=$('#fields select[name=plan]');
+     menu.onchange=()=>{$('#fields input[name=days]').value=policies[menu.value]??7};
+     menu.onchange();
+   });
+ }

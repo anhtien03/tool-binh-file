@@ -15,6 +15,40 @@ assert.equal(b.status,403);
 assert(verify(null,Buffer.from(a.data.body),publicKey,Buffer.from(a.data.sig,'hex')));
 const list=async()=> (await call('list')).data.rows[0];
 const before=await list();
+const policy=(plan,days,auth)=>call('offlinePolicy',{plan,days},auth);
+assert.equal((await policy('pro',2,'wrong')).status,403);
+for(const days of [-1,31,0.5,'1',null])await assert.rejects(policy('pro',days),/invalid/);
+await assert.rejects(policy('unknown',1),/invalid/);
+for(const days of [0,1,7,14,30]){
+ await policy('pro',days);
+ assert.equal((await call('list')).data.policies.pro,days);
+ const token=await call('activate',{key,device:'a'.repeat(64),operation:'status',nonce:'f'.repeat(64),leaseVersion:2},'');
+ const claims=JSON.parse(token.data.body);
+ assert.equal(claims.account.offlineDays,days);
+ assert.equal(claims.until,Math.min(before.expiry,claims.issued+(days?days*86400:300)));
+}
+assert.equal(JSON.parse((await activate(key,'a')).data.body).account.offlineDays,7);
+await policy('pro',7);
+console.log('PASS authenticated per-plan policy, bounds, online only, legacy compatibility');
+const realNow=Date.now;
+try {
+  for(const days of [2,30]){
+    const start=1800000000;
+    Date.now=()=>start*1000;
+    const {data:sample}=await call('create',{days,seats:1,plan:'pro',name:'Expiry',phone:'',email:'',note:''});
+    const claims=JSON.parse((await activate(sample.key,'a')).data.body);
+    const expiry=start+days*86400;
+    assert.equal(claims.account.expiry,expiry);
+    assert.equal(claims.until,Math.min(expiry,start+604800));
+    Date.now=()=>(expiry-1)*1000;
+    assert.equal(JSON.parse((await activate(sample.key,'a')).data.body).until,expiry);
+    Date.now=()=>expiry*1000;
+    assert.equal((await activate(sample.key,'a')).status,403);
+    await db.query('DELETE FROM printkit.devices WHERE license=$1',[sample.id]);
+    await db.query('DELETE FROM printkit.keys WHERE id=$1',[sample.id]);
+  }
+  console.log('PASS 2/30 days, signed offline limit and expiry at exact second');
+} finally { Date.now=realNow; }
 await call('renew',{id,days:1});
 assert.equal((await list()).expiry,before.expiry+86400);
 await call('lock',{id});assert.equal((await activate(key,'a')).status,403);

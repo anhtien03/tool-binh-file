@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
-const exe=fileURLToPath(new URL('../release/PrintKit-Desktop-V5.3.2.exe',import.meta.url));
+const exe=fileURLToPath(new URL('../release/PrintKit-Desktop-V5.4.exe',import.meta.url));
 const bytes=readFileSync(exe);
 assert.equal(createHash('sha256').update(bytes).digest('hex'),readFileSync(exe+'.sha256','utf8').split(' ')[0]);
 function check(path,flag,expected){

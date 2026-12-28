@@ -30,7 +30,7 @@ static UNTIL: AtomicU64 = AtomicU64::new(0);
 static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[tauri::command]
-async fn activate(app: tauri::AppHandle, key: String) -> Result<u64, String> {
+async fn activate(app: tauri::AppHandle, key: String) -> Result<serde_json::Value, String> {
     let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
     let dir = if option_env!("PRINTKIT_API").is_some_and(|url| url.starts_with("https://")) {
         dir.join(option_env!("PRINTKIT_PUBLIC").unwrap_or("unconfigured"))
@@ -49,9 +49,10 @@ async fn activate(app: tauri::AppHandle, key: String) -> Result<u64, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = LOCK.lock().map_err(|_| "Vui lòng khởi động lại.")?;
 
-        let until = license::check(&dir, key).inspect_err(|_| UNTIL.store(0, Ordering::Release))?;
+        let (until, account) = license::request(&dir, key, "status", "", "")
+            .inspect_err(|_| UNTIL.store(0, Ordering::Release))?;
         UNTIL.store(until, Ordering::Release);
-        Ok::<_, String>(until)
+        Ok::<_, String>(serde_json::json!({"until":until,"account":account,"now":license::now()}))
     })
     .await
     .map_err(|e| e.to_string())?

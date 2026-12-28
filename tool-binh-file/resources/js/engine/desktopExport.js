@@ -2,7 +2,7 @@ import { buildExportFrame } from './exportFrame.js';
 const native=typeof window!=='undefined'&&window.__TAURI_INTERNALS__;
 export const desktop=Boolean(native);
 let busy=false;
-const fmtDate=t=>t?new Date(t*1000).toLocaleDateString('vi-VN',{day:'2-digit',month:'2-digit',year:'numeric'}):'';
+import {licenseSummary} from './licenseSummary.js';
 const show=a=>{
  let badge=document.getElementById('printkit-license-status');
  if(!badge){
@@ -13,7 +13,12 @@ const show=a=>{
   badge.onclick=async()=>{const account=await refresh();if(account)showRights(account)};
   document.body.append(badge);
  }
- const exp=typeof a==='object'&&a?.expiry?' · HSD '+fmtDate(a.expiry):'';
+ const info=typeof a==='object'&&a?licenseSummary(a):null;
+ badge.style.background=info?.warning?'#92400e':'#064e40';
+ badge.style.whiteSpace='pre-line';
+ badge.style.maxWidth='min(94vw,560px)';
+ badge.setAttribute('aria-live','polite');
+ const exp=info?' · '+info.status+' · '+info.key+'\n'+info.offline+(info.warning?'\n⚠ '+info.warning:''):'';
  badge.textContent=typeof a==='string'?a:({trial:'Dùng thử · còn '+a.left+'/5 lượt',modules:'Mua lẻ · '+a.modules?.length+' mục',credit:a.available+' Credit khả dụng',legacy:'Bản quyền cũ',free:'Free',pro:'Pro',standard:'Standard',business:'Business'})[a.plan]+exp;
 };
 async function refresh(){
@@ -24,6 +29,11 @@ function showRights(account){
  dialog.id='printkit-rights';
  dialog.style='margin:auto;background:white;color:#17212f;width:min(700px,95vw);max-height:80vh;border:0;border-radius:14px;padding:0;font:14px system-ui;overflow:auto';
  dialog.innerHTML='<div style="position:sticky;top:0;padding:16px;background:#064e40;color:white"><button style="float:right;cursor:pointer">Đóng ×</button><strong>Quyền sử dụng và phí xuất</strong><p style="margin-top:6px;font-size:12px">Mỗi lần lưu thành công tính mức cao nhất. Xem trước không tốn lượt.</p></div><table style="width:100%;text-align:left;border-collapse:collapse"><thead><tr><th>Chức năng</th><th>Gói hiện tại</th><th>Giá lẻ</th></tr></thead><tbody></tbody></table>';
+ const details=document.createElement('div');
+ details.style='padding:12px 16px;white-space:pre-line;line-height:1.65;background:#f1f5f9';
+ const info=licenseSummary(account);
+ details.textContent=[info.status,info.key,info.offline,info.last,info.warning].filter(Boolean).join('\n');
+ dialog.querySelector('table').before(details);
  for(const [label,state,cost] of account.rights){
   const row=dialog.querySelector('tbody').insertRow();
   for(const value of [label,state,cost?cost+' Credit':'Miễn phí'])row.insertCell().textContent=value;
@@ -33,6 +43,7 @@ function showRights(account){
  dialog.onclose=()=>dialog.remove();
  document.body.append(dialog);dialog.showModal();
 }
+if(desktop)window.addEventListener('printkit-license',e=>{if(e.detail?.plan)show(e.detail)});
 if(desktop)window.addEventListener('load',refresh,{once:true});
 export async function saveFile(name,bytes,feature){
  if(busy)throw Error('Đang lưu một lệnh xuất khác.');
