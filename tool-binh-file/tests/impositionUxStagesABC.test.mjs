@@ -53,7 +53,9 @@ test('CameraCut preview and exports include legacy rectangles, ellipses and open
   assert.equal(paths.length, 3);
   assert.equal(paths.filter(({ d }) => d.includes('C ') && d.endsWith('Z')).length, 2);
   const openPath = 'M 70.0000 15.0000 L 75.0000 20.0000 L 70.0000 25.0000';
-  const openIndex = paths.findIndex(({ d }) => d === openPath);
+  assert.ok(getSheetCutSvgPaths(sheet, undefined, 'original').some(({ d }) => d === openPath));
+  const reversed = 'M 70.0000 25.0000 L 75.0000 20.0000 L 70.0000 15.0000';
+  const openIndex = paths.findIndex(({ d }) => d === openPath || d === reversed);
   assert.notEqual(openIndex, -1);
 
   const { svgText } = buildSheetCutSvgMm(sheet);
@@ -61,7 +63,11 @@ test('CameraCut preview and exports include legacy rectangles, ellipses and open
   const { dxfText } = buildSheetCutDxfMm(sheet);
   const entities = dxfText.split('0\nLWPOLYLINE\n').slice(1);
   assert.equal(entities.length, 3);
-  assert.match(entities[openIndex], /90\n3\n70\n0\n10\n70\.0000\n20\n45\.0000/);
+  const openVertices = [...entities[openIndex].matchAll(/\n10\n([\d.]+)\n20\n([\d.]+)/g)]
+    .map(([, x, y]) => [Number(x), 60 - Number(y)]);
+  assert.match(entities[openIndex], /90\n3\n70\n0\n/);
+  const expected = [[70, 15], [75, 20], [70, 25]];
+  assert.deepEqual(openVertices, paths[openIndex].d === reversed ? expected.reverse() : expected);
 });
 
 test('CameraCut uses the same optimized sequence for preview, SVG and DXF, with holes first', () => {
@@ -79,7 +85,10 @@ test('CameraCut uses the same optimized sequence for preview, SVG and DXF, with 
   };
   const preview = getSheetCutSvgPaths(sheet);
   assert.equal(preview.length, 5);
-  assert.match(preview[0].d, /^M 6\.0000 5\.0000/);
+  assert.ok([
+    'M 6.0000 5.0000 L 6.0000 7.0000',
+    'M 6.0000 7.0000 L 6.0000 5.0000',
+  ].includes(preview[0].d), preview[0].d);
   assert.equal(preview.at(-1).role, KNIFE_ROLES.THRU_CUT);
   const holeIndex = preview.findIndex(({ d }) => /(?:M|L) 22\.0000 5\.0000/.test(d));
   const outerIndex = preview.findIndex(({ d }) => /(?:M|L) 18\.0000 1\.0000/.test(d));
@@ -119,10 +128,10 @@ const PT_TO_MM = 25.4 / 72;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(__dirname, '..');
-const ARTIFACT_DIR = 'C:/Users/ACER/.gemini/antigravity/brain/7e28e361-28c5-49ca-8ac2-cb029626689e';
-const FIXTURE_20TEM = path.join(ARTIFACT_DIR, 'scratch', 'input_20tem.png');
-const FIXTURE_7TEM = path.join(ARTIFACT_DIR, 'scratch', 'input_7tem.png');
-const FIXTURE_MULTIPAGE_CUT_PDF = path.join(ARTIFACT_DIR, '.user_uploaded', 'media_1796791471381_d4b5b2d1.pdf');
+import { scratch as ARTIFACT_DIR, stickerPng, encodePngRgba } from './printFixtures.mjs';
+import { decalPdf as FIXTURE_MULTIPAGE_CUT_PDF } from './decalFixture.mjs';
+const FIXTURE_20TEM = stickerPng(20);
+const FIXTURE_7TEM = stickerPng(7);
 
 // Pure-JS PNG RGBA decoder (supports 8-bit RGB/RGBA non-interlaced PNGs)
 function decodePngRgba(buf) {
@@ -192,41 +201,6 @@ function decodePngRgba(buf) {
     }
   }
   return { width, height, data: rgba };
-}
-
-// Pure-JS PNG RGBA encoder for synthetic asymmetric 2-sided test samples
-function crc32(bytes) {
-  let c = 0xffffffff;
-  for (let i = 0; i < bytes.length; i++) {
-    c ^= bytes[i];
-    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
-  }
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-function pngChunk(type, data) {
-  const out = Buffer.alloc(12 + data.length);
-  out.writeUInt32BE(data.length, 0);
-  out.write(type, 4, 4, 'ascii');
-  data.copy(out, 8);
-  out.writeUInt32BE(crc32(out.subarray(4, 8 + data.length)), 8 + data.length);
-  return out;
-}
-
-function encodePngRgba(width, height, rgba) {
-  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(width, 0);
-  ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8;
-  ihdr[9] = 6;
-  const raw = Buffer.alloc(height * (1 + width * 4));
-  for (let y = 0; y < height; y++) {
-    raw[y * (1 + width * 4)] = 0;
-    Buffer.from(rgba.buffer, rgba.byteOffset + y * width * 4, width * 4).copy(raw, y * (1 + width * 4) + 1);
-  }
-  const idat = zlib.deflateSync(raw);
-  return Buffer.concat([sig, pngChunk('IHDR', ihdr), pngChunk('IDAT', idat), pngChunk('IEND', Buffer.alloc(0))]);
 }
 
 function createAsymmetricTestPng(bgRgb, accentRgb, cornerPos = 'tl') {
@@ -464,7 +438,7 @@ test('STAGE-B: 2-Sided Thru-Cut CNC — asymmetric Front/Back reading direction,
   const frontPng = createAsymmetricTestPng([254, 243, 199], [220, 38, 38], 'tl');
   const backPng = createAsymmetricTestPng([224, 242, 254], [2, 132, 199], 'br');
 
-  const frontTmp = path.join(ARTIFACT_DIR, 'scratch', 'stageB_front_sample.png');
+  const frontTmp = path.join(ARTIFACT_DIR, 'stageB_front_sample.png');
   fs.writeFileSync(frontTmp, frontPng);
   const { handoffPayload, sourcePdfBytes } = await buildHandoffFromPng(frontTmp, { dpi: 300, bleedMm: 2 });
 

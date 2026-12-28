@@ -2005,6 +2005,9 @@ export function packHoneycombV1({
   for (const cand of scoredCandidates) {
     const sortedPls = [...cand.placements].sort((a, b) => (a.yMm !== b.yMm ? a.yMm - b.yMm : a.xMm - b.xMm));
     let allSafe = true;
+    // Both compiled-template predicates depend only on rotations and the
+    // exact relative offset. Repeated grid neighbours need one check per offset.
+    const checked = new Set();
     for (let i = 0; i < sortedPls.length && allSafe; i++) {
       const pi = sortedPls[i];
       if (!isSinglePlacementInSafeZone(pi.rotationDeg, pi.xMm, pi.yMm)) {
@@ -2015,6 +2018,9 @@ export function packHoneycombV1({
         const pj = sortedPls[j];
         if (pj.yMm - pi.yMm > maxInteractDy) break;
         if (Math.abs(pj.xMm - pi.xMm) > maxInteractDx) continue;
+        const key = [pi.rotationDeg, pj.rotationDeg, pj.xMm - pi.xMm, pj.yMm - pi.yMm].join(',');
+        if (checked.has(key)) continue;
+        checked.add(key);
         if (!isPairValid(pi.rotationDeg, pi.xMm, pi.yMm, pj.rotationDeg, pj.xMm, pj.yMm)) {
           allSafe = false;
           break;
@@ -2104,6 +2110,9 @@ export function packHoneycombV1({
   const bleedOverlapScanSpan = 2 * Math.max(bleedOutset, maxBleedReachMm) + 0.25;
   const implicitBleedThresh = 2 * bleedOutset + 0.05;
 
+  // minCutClearance can only decrease. An already-tested offset cannot
+  // improve it a second time or change a previously checked overlap result.
+  const measured = new Set();
   for (let i = 0; i < nFinal; i++) {
     const pi = finalPlacements[i];
     const mCutI = metricCutTplByRot[pi.rotationDeg];
@@ -2121,6 +2130,12 @@ export function packHoneycombV1({
       if (pj.yMm - pi.yMm > maxEnvSpanY + maxRangeY + 1.0) {
         break;
       }
+
+      const xRange = Math.max(maxRangeY, implicitBleedThresh);
+      if (Math.abs(pj.xMm - pi.xMm) > maxEnvSpanX + xRange + 1) continue;
+      const offsetKey = [pi.rotationDeg, pj.rotationDeg, pj.xMm - pi.xMm, pj.yMm - pi.yMm].join(',');
+      if (measured.has(offsetKey)) continue;
+      measured.add(offsetKey);
 
       const dxCut =
         cutMinX[j] > cMaxXi ? cutMinX[j] - cMaxXi : cMinXi > cutMaxX[j] ? cMinXi - cutMaxX[j] : 0;

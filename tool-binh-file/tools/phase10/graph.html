@@ -1,0 +1,126 @@
+<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PrintKit · Live Graph</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0a111b;color:#ebf2fa;font:14px/1.5 'Segoe UI',sans-serif;--line:#233144;--mint:#66ebc5}main{margin:auto;max-width:1460px;padding:25px 3vw}header,.bar,.metrics,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{margin-bottom:21px}h1{font-size:24px;letter-spacing:-.8px;margin:0 auto 0 0}h1 b{color:var(--mint)}small,footer,#source{color:#9db1c8}button,select,a{font:inherit;color:inherit;background:#152235;border:1px solid #32435a;border-radius:8px;padding:8px 13px;cursor:pointer;text-decoration:none}button:hover,a:hover{border-color:var(--mint)}.primary{background:var(--mint);color:#09201e;font-weight:650}button:disabled{opacity:.5;cursor:default}.metrics{margin:16px 0;display:grid;grid-template-columns:repeat(5,1fr)}article,section{background:#111d2b;border:1px solid var(--line);border-radius:12px}article{padding:13px 16px}strong{display:block;font:600 22px/1.6 Consolas,monospace}nav{padding:14px;border-bottom:1px solid var(--line)}#state{margin-right:auto;color:var(--mint)}#view{overflow:auto;height:52vh;min-height:320px}table{width:100%;border-collapse:collapse;white-space:nowrap;text-align:left}th{position:sticky;top:0;z-index:2;background:#172538;color:#99aec6;font-weight:500}td,th{padding:9px 14px;border-bottom:1px solid #213045}td{font:13px Consolas,monospace}tr:hover td{background:#1a2b40}td:first-child{min-width:310px}td:last-child{width:36%;min-width:150px}.branch{color:#6985a6}i{display:inline-block;width:8px;height:8px;border-radius:50%;background:currentColor;margin-right:9px}.live{color:#64c7ff;animation:pulse 1s infinite}@keyframes pulse{50%{opacity:.5}}.track{position:relative;display:block;background:#20344a;height:9px;border-radius:3px}.track span{position:absolute;border-radius:3px;height:100%;min-width:3px;background:currentColor}#source{padding:12px 18px;border-top:1px solid var(--line);word-break:break-word}footer{margin:13px 0;font-size:13px}.empty{text-align:center;padding:11vh 16px;color:#a6bdd3}.empty h2{color:#ebf2fa}#mode{color:var(--mint)}@media(max-width:800px){.metrics{grid-template-columns:repeat(2,1fr)}}
+</style>
+<main><header><h1><b>PrintKit</b>　Live Graph</h1><a href="/" target="printkit">Mở PrintKit</a><a class="primary" id="demo" href="/?demo" target="printkitDemo">▶ Chạy PDF mẫu</a></header>
+<div class="bar"><select id="tabs" aria-label="Phiên PrintKit"></select><span id="state">Đang chờ kết nối</span><button id="pause">Tạm dừng</button><button id="clear">Xóa lịch sử</button><button id="save">Xuất JSON</button></div>
+<div class="metrics"><article><small>Lượt gọi</small><strong id="calls">0</strong></article><article><small>Đang chạy</small><strong id="active">0</strong></article><article><small>Lâu nhất · ms</small><strong id="max">—</strong></article><article><small>FPS · UI</small><strong id="fps">—</strong></article><article><small>JS heap · MB</small><strong id="mem">—</strong></article></div>
+<section><nav><select id="mode"><option value="tree">Cây gọi hàm</option><option value="slow">Thống kê thời gian</option></select><select id="thread"><option value="">Tất cả luồng</option><option>UI</option><option>Worker</option><option>Browser</option></select><small id="range"></small></nav>
+<div id="view"></div><div id="source">Chọn một dòng để xem hàm gọi, vị trí mã nguồn và thời gian chờ Worker.</div></section>
+<footer>🔵 Đang chạy　 🟢 &lt; 16,7 ms　 🟠 ≥ 16,7 ms　 🔴 ≥ 50 ms hoặc lỗi<br>Chỉ hiển thị các hàm được gắn đo. Thời gian gồm cả bước con và thời gian chờ. Các nhánh có thể chạy song song. Long task là quan sát riêng của trình duyệt. Dấu — nghĩa là chưa có dữ liệu.</footer></main>
+<script>
+const graphFiles={
+  "engine/rasterCmykAndEnhanceEngine.js": "resources_js_engine_rastercmykandenhanceengine",
+  "engine/stickerSheetPreflight.js": "resources_js_engine_stickersheetpreflight",
+  "engine/productionPackageExporter.js": "resources_js_engine_productionpackageexporter",
+  "engine/projectArchive.js": "resources_js_engine_projectarchive",
+  "components/PdfCanvasPreview.jsx": "resources_js_components_pdfcanvaspreview",
+  "workers/printkitCompute.worker.js": "resources_js_workers_printkitcompute_worker",
+  "engine/trueShapeInterlockPacker.js": "resources_js_engine_trueshapeinterlockpacker",
+  "engine/honeycombStickerPacker.js": "resources_js_engine_honeycombstickerpacker",
+  "components/PdfEditor.jsx": "resources_js_components_pdfeditor",
+  "engine/productionBleedSafetyH22.js": "resources_js_engine_productionbleedsafetyh22",
+  "engine/layeredAiExporter.js": "resources_js_engine_layeredaiexporter",
+  "engine/workerComputeClient.js": "resources_js_engine_workercomputeclient",
+  "engine/multiShapeTrueNestPacker.js": "resources_js_engine_multishapetruenestpacker",
+  "engine/pdfColorEngine.js": "resources_js_engine_pdfcolorengine"
+};
+const $=id=>document.getElementById(id),bus=new BroadcastChannel('printkit-profile-10');
+const sessions=new Map(),now=()=>performance.timeOrigin+performance.now();
+let selected='',dirty=true,followDemo=0;
+const pick=()=>sessions.get(selected);
+function select(id){
+ selected=id;$('tabs').value=id;dirty=true;
+ $('source').textContent='Chọn một dòng để xem chi tiết.';
+}
+$('demo').onclick=()=>{followDemo=Date.now()+15000};
+bus.onmessage=({data:m})=>{
+ if(m.events){
+  for(const e of m.events){
+   const s=sessions.get(e.tab);if(!s||e.start<s.since)continue;
+   s.rows.set(e.id,e);
+   if(s.rows.size>3000)s.rows.delete(s.rows.keys().next().value);
+  }
+  dirty=true;
+ }else if(m.tab&&typeof m.active==='boolean'){
+  if(!sessions.has(m.tab)){
+    if(sessions.size>=8){
+      const oldest=[...sessions.values()].filter(x=>x.tab!==selected).sort((a,b)=>a.seen-b.seen)[0];
+      sessions.delete(oldest.tab);
+      for(const opt of [...$('tabs').options])if(opt.value===oldest.tab)opt.remove();
+    }
+    sessions.set(m.tab,{rows:new Map(),since:0});
+    $('tabs').add(new Option((m.demo?'PDF mẫu':'PrintKit')+' · '+m.tab.slice(0,5),m.tab));
+    if(!selected||(m.demo&&Date.now()<followDemo)||!m.demo)select(m.tab);
+  }
+  Object.assign(sessions.get(m.tab),m,{seen:Date.now()});dirty=true;
+ }
+};
+$('tabs').onchange=e=>select(e.target.value);
+$('thread').onchange=$('mode').onchange=()=>dirty=true;
+$('pause').onclick=()=>{if(pick())bus.postMessage({tab:selected,record:!pick().active})};
+$('clear').onclick=()=>{if(pick()){pick().rows.clear();pick().since=now();select(selected)}};
+$('save').onclick=()=>{
+ if(!pick())return;
+ const a=document.createElement('a');
+ a.href=URL.createObjectURL(new Blob([JSON.stringify({unit:'ms',events:[...pick().rows.values()]},null,2)],{type:'application/json'}));
+ a.download='PrintKit-trace.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+};
+function render(){
+ const s=pick(),t=now(),v=$('view');
+ if(s)for(const e of s.rows.values()){
+   const p=s.rows.get(e.parent);
+   if(e.thread==='Worker'&&!e.end&&p?.error&&p.end&&t-p.end>2000){
+     e.end=Math.max(e.start,p.end);e.interrupted=true;e.error=true;
+   }
+ }
+ for(const id of ['pause','clear','save'])$(id).disabled=!s;
+ if(!s){v.innerHTML='<div class="empty"><h2>Chờ PrintKit</h2>Mở PrintKit hoặc chọn Chạy PDF mẫu để xem thời gian từng bước.</div>';return}
+ const online=Date.now()-s.seen<6000;
+ $('state').textContent=(online?s.active?'● Đang ghi':'Ⅱ Đã dừng':'Chưa nhận nhịp mới')+(s.dropped?' · Bỏ qua '+s.dropped:'');
+ $('pause').textContent=s.active?'Tạm dừng':'Ghi tiếp';
+ $('fps').textContent=online?s.fps??'—':'—';$('mem').textContent=s.mb??'—';
+ const rows=[...s.rows.values()].filter(e=>!$('thread').value||e.thread===$('thread').value);
+ const done=rows.filter(e=>e.end!=null),dur=e=>Math.max(0,(e.end??t)-e.start);
+ $('calls').textContent=rows.length;$('active').textContent=rows.length-done.length;
+ $('max').textContent=done.length?Math.max(...done.map(dur)).toFixed(2):'—';
+ if(!dirty&&rows.length===done.length)return;
+ dirty=false;
+ if(!rows.length){$('range').textContent='';v.innerHTML='<div class="empty"><h2>Đã kết nối</h2>Hãy mở PDF, phóng to trang hoặc lưu dự án trong PrintKit.</div>';return}
+ const summary=$('mode').value==='slow',table=document.createElement('table');
+ const header=table.createTHead().insertRow();
+ for(const h of (summary?['Hàm','Luồng','Lượt','TB · ms','Max · ms']:['Bước thực thi','Luồng','Thời gian · ms','Dòng thời gian'])){const th=document.createElement('th');th.textContent=h;header.append(th)}
+ const tbody=table.createTBody(),list=[];
+ if(summary){
+  const map=new Map();
+  for(const e of done){const k=e.thread+e.name;const g=map.get(k)||{count:0,sum:0,e};g.count++;g.sum+=dur(e);if(dur(e)>dur(g.e))g.e=e;map.set(k,g)}
+  list.push(...[...map.values()].sort((a,b)=>dur(b.e)-dur(a.e)));
+ }else{
+  const byId=new Map(rows.map(e=>[e.id,{e,children:[]}]));
+  const roots=[];
+  for(const item of byId.values())(byId.get(item.e.parent)?.children||roots).push(item);
+  function add(item,level){if(list.length>=300)return;list.push({...item,level});for(const c of item.children.sort((a,b)=>a.e.start-b.e.start))add(c,level+1)}
+  for(const r of roots.sort((a,b)=>b.e.start-a.e.start))add(r,0);
+ }
+ const lo=Math.min(...list.map(x=>x.e.start)),hi=Math.max(...list.map(x=>x.e.end??t)),width=Math.max(.01,hi-lo);
+ $('range').textContent=summary?'Xếp theo lần chậm nhất':list.length+' bước · '+width.toFixed(1)+' ms';
+ for(const {e,level,count,sum} of list){
+  const row=tbody.insertRow(),ms=dur(e),color=!e.end?'#64c7ff':e.error||ms>=50?'#ff887e':ms>=16.67?'#ffbf62':'#66ebc5';
+  const cell=x=>{const td=row.insertCell();td.textContent=x;return td};
+  const name=cell('');name.style.paddingLeft=(15+23*(level||0))+'px';
+  if(level){const b=document.createElement('span');b.className='branch';b.textContent='└─ ';name.append(b)}
+  const dot=document.createElement('i');dot.style.color=color;name.append(dot,e.name+(e.page&&!summary?' · tr. '+e.page:'')+(e.interrupted?' · bị ngắt (ước tính)':e.error?' · lỗi':''));cell(e.thread);
+  if(summary){cell(count);cell((sum/count).toFixed(2))}
+  const d=cell((e.end?'':'● ')+ms.toFixed(2));d.style.color=color;
+  if(!summary){
+    const bar=document.createElement('span');bar.className='track';const part=document.createElement('span');
+    Object.assign(part.style,{left:((e.start-lo)*100/width)+'%',width:(100*ms/width)+'%',color});
+    bar.append(part);cell('').append(bar);
+  }
+  row.onclick=()=>{$('source').textContent=(s.rows.get(e.parent)?.name||'Gốc')+' → '+e.name+'　·　'+(e.loc||e.thread)+(e.queue!=null?'　·　Gửi → nhận '+e.queue.toFixed(2)+' ms':'')+ (e.loc&&graphFiles[e.loc.split(':')[0]]?'　·　Graphify '+graphFiles[e.loc.split(':')[0]]:'')};
+ }
+ v.replaceChildren(table);
+}
+bus.postMessage({ping:true});render();setInterval(render,120);
+</script></html>

@@ -49,7 +49,6 @@ import {
   formatVietnameseYieldSummary,
 } from './smartImpositionPlanner.js';
 import { computeParametricMarkLayout, SAFE_ZONE_CORNER_STYLES } from './parametricMarkGeometry.js';
-import { packCompleteSetsStripDp } from './stripDpPackingH2.js';
 import {
   runTrueShapeInterlockAsync,
   runHoneycombPackAsync,
@@ -1883,6 +1882,8 @@ export async function buildV1StickerTabPlan({
       };
 
       const entry0 = pageEntries[0];
+      const { packCompleteSetsStripDp } = await import('./stripDpPackingH2.js');
+      if (abortSignal?.aborted) throw createComputeAbortError();
       const stripRes = packCompleteSetsStripDp({
         jobs: entry0.pageJobs,
         sheetWidthMm,
@@ -2273,8 +2274,9 @@ export async function buildV1StickerTabPlan({
         bleedPolicy === 'allow_overlap' ||
         (entry0.effectiveBleedMm > 0 && cutGapMm < entry0.effectiveBleedMm * 2 + 0.15);
 
-      const interlockRes = await runTrueShapeInterlockAsync(
-        {
+      // The optional search is time-budgeted. Keep one full-sheet
+      // arrangement per pipeline so changing a quantity cannot change capacity.
+      const interlockInput = {
           contourMm: baseJob0.productionGeometry.cutTargetMm,
           bleedContourMm: baseJob0.productionGeometry.bleedTargetMm,
           targetSizeMm: baseJob0.order.targetSizeMm,
@@ -2286,13 +2288,19 @@ export async function buildV1StickerTabPlan({
           marginsMm: rawInterlockMarginsMm,
           quietZoneRectsMm: interlockQuietZoneRectsMm,
           allowSameJobBleedOverlap: allowSameSkuBleedOverlap,
-        },
-        {
+      };
+      const interlockKey = JSON.stringify(interlockInput);
+      let interlockRes = !customWorkerFactory && cache.getInterlock?.(interlockKey);
+      if (!interlockRes) {
+        interlockRes = await runTrueShapeInterlockAsync(interlockInput, {
           signal: abortSignal,
           onProgress: onComputeProgress,
           ...(customWorkerFactory ? { workerFactory: customWorkerFactory } : {}),
+        });
+        if (!abortSignal?.aborted && !customWorkerFactory && interlockRes?.count > 0) {
+          cache.setInterlock?.(interlockKey, interlockRes);
         }
-      );
+      }
 
       if (abortSignal?.aborted) {
         throw createComputeAbortError();

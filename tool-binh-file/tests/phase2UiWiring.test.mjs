@@ -12,7 +12,7 @@
  *     - `Tải khung bìa có gáy (PDF)` calling `exportBlankCoverTemplatePdf({ trimWmm, trimHmm, spineMm, bleedMm })`
  *     - `Hướng dẫn lật giấy in 2 mặt` banner using `getDuplexFlipInstruction(...)`
  *     - Non-destructive `bia`/`cover` auto-detect badge using `detectCoverFileIndices(...)`
- *  3. `.printkit` Project Save/Load toolbar controls and archive round-trip contract
+ *  3. `.printkit` Project Ctrl+Shift+S and file picker and archive round-trip contract
  *  4. Non-breaking 2-Step Guided Workflow bar (`Bước 1: Chế bản` → `Bước 2: Bình trang`)
  *     while preserving all existing `activeStudio` IDs, sidebar navigation, and `v1StickerPayload` handoff.
  */
@@ -155,10 +155,9 @@ test('Booklet Expansion live integration contract matches PdfEditor.jsx call arg
   assert.equal(new TextDecoder().decode(coverPdfBytes.subarray(0, 5)), '%PDF-');
 });
 
-test('PdfEditor.jsx wires .printkit Project Save/Load toolbar controls and round-trip contract', () => {
-  assert.ok(pdfEditorSrc.includes('Lưu dự án (.printkit)'), 'Missing Save .printkit button');
-  assert.ok(pdfEditorSrc.includes('Mở dự án (.printkit)'), 'Missing Open .printkit control');
-  assert.ok(pdfEditorSrc.includes('accept=".printkit,application/zip"'), 'Missing .printkit file input accept');
+test('PdfEditor.jsx wires .printkit Project Ctrl+Shift+S and file picker and round-trip contract', () => {
+  assert.match(pdfEditorSrc, /event\.ctrlKey[\s\S]*?event\.shiftKey[\s\S]*?event\.key\.toLowerCase\(\) !== 's'[\s\S]*?handleSavePrintKitProject\(\)/);
+  assert.match(pdfEditorSrc, /accept="\.pdf,[^"]*\.printkit"[\s\S]*?handleOpenPrintKitProject\(list\[0\]\)/);
   assert.ok(pdfEditorSrc.includes('downloadPrintKitProject('), 'Must call downloadPrintKitProject');
   assert.ok(pdfEditorSrc.includes('unpackPrintKitProject('), 'Must call unpackPrintKitProject');
 

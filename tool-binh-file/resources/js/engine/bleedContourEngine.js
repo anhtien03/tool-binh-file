@@ -2443,7 +2443,8 @@ export function extractStickerContoursFromImage(imgElement, totalWidthMm, totalH
     ignoreCornerMarks = true,
     cornerIgnoreMm = 14,
     alphaThreshold = 28,
-    bgTolerance = 26,
+    // Preserve pale edges in high-detail tracing. Manual settings take priority.
+    bgTolerance = options.detailMode === 'high' ? 22 : 26,
     mergeGapMm = 0.35, // Intra-sticker detail bridge distance (mm) before segmenting isolated stickers
     imagePlacementsMm = [],
     perStickerOverrides = {}, // { [stickerIdx]: { shapeMode: 'auto'|'rect'|'circle'|'oval', offsetDeltaMm: 0, hidden: false } }

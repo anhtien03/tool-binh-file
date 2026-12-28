@@ -56,21 +56,25 @@ function clampByte(v) {
  * Convert a single sRGB pixel [0..255] to print-safe CMYK [0..255] using smooth GCR,
  * TAC limiting (<= 300%), and optional Pure Black K=100% snapping for dark neutral text/lines.
  */
-export function rgbByteToPrintCmykBytes(
-  rByte,
-  gByte,
-  bByte,
-  {
-    profileId = 'FOGRA39',
-    preservePureBlackK100 = true,
-    tacLimitOverride = null,
-  } = {}
-) {
-  const profile = CMYK_PROFILES[profileId] || CMYK_PROFILES.FOGRA39;
-  const tacLimit = Number.isFinite(Number(tacLimitOverride))
-    ? Math.max(2.2, Math.min(3.4, Number(tacLimitOverride)))
-    : profile.tacLimit;
+export function rgbByteToPrintCmykBytes(rByte, gByte, bByte, options = {}) {
+  return convertPixel(rByte, gByte, bByte, resolveInkSettings(options));
+}
 
+function resolveInkSettings({
+  profileId = 'FOGRA39',
+  preservePureBlackK100 = true,
+  tacLimitOverride = null,
+}) {
+  const profile = CMYK_PROFILES[profileId] || CMYK_PROFILES.FOGRA39;
+  const requestedTac = tacLimitOverride == null || String(tacLimitOverride).trim() === ''
+    ? NaN : Number(tacLimitOverride);
+  const tacLimit = Number.isFinite(requestedTac)
+    ? Math.max(2.2, Math.min(3.4, requestedTac))
+    : profile.tacLimit;
+  return { profile, tacLimit, preservePureBlackK100 };
+}
+
+function convertPixel(rByte, gByte, bByte, { profile, tacLimit, preservePureBlackK100 }) {
   const maxByte = Math.max(rByte, gByte, bByte);
   const minByte = Math.min(rByte, gByte, bByte);
   const satByte = maxByte - minByte;
@@ -148,33 +152,34 @@ export function convertRgbaBufferToCmykAndMask(
   options = {}
 ) {
   const totalPx = width * height;
-  const cmykBytes = new Uint8Array(totalPx * 4);
-  const alphaBytes = new Uint8Array(totalPx);
-  let hasTransparency = false;
-
+  const cmykBytes = packCmyk(rgba, totalPx, 4, options);
+  let alphaBytes = null;
   for (let i = 0; i < totalPx; i++) {
-    const p = i * 4;
-    const a = rgba[p + 3];
-    alphaBytes[i] = a;
-    if (a < 254) hasTransparency = true;
-
-    const [c, m, y, k] = rgbByteToPrintCmykBytes(
-      rgba[p],
-      rgba[p + 1],
-      rgba[p + 2],
-      options
-    );
-    cmykBytes[p] = c;
-    cmykBytes[p + 1] = m;
-    cmykBytes[p + 2] = y;
-    cmykBytes[p + 3] = k;
+    if (rgba[i * 4 + 3] >= 254) continue;
+    // Keep every original alpha (including 254 before the first translucent pixel).
+    alphaBytes = new Uint8Array(totalPx);
+    for (let j = 0; j < totalPx; j++) alphaBytes[j] = rgba[j * 4 + 3];
+    break;
   }
+  return { cmykBytes, alphaBytes, hasTransparency: alphaBytes !== null };
+}
 
-  return {
-    cmykBytes,
-    alphaBytes: hasTransparency ? alphaBytes : null,
-    hasTransparency,
-  };
+// Reuse a conversion across flat artwork without retaining a palette between jobs.
+function packCmyk(src, count, stride, options) {
+  const bytes = new Uint8Array(count * 4);
+  const settings = resolveInkSettings(options);
+  let color;
+  for (let i = 0, p = 0; i < count; i++, p += stride) {
+    if (!i || src[p] !== src[p - stride] || src[p + 1] !== src[p - stride + 1]
+        || src[p + 2] !== src[p - stride + 2]) {
+      color = convertPixel(src[p], src[p + 1], src[p + 2], settings);
+    }
+    bytes[i * 4] = color[0];
+    bytes[i * 4 + 1] = color[1];
+    bytes[i * 4 + 2] = color[2];
+    bytes[i * 4 + 3] = color[3];
+  }
+  return bytes;
 }
 
 /**
@@ -373,21 +378,7 @@ export async function convertPdfColorAndImages(
           );
         }
       } else {
-        outPixels = new Uint8Array(totalPx * 4);
-        for (let i = 0; i < totalPx; i++) {
-          const p3 = i * 3;
-          const p4 = i * 4;
-          const [c, m, y, k] = rgbByteToPrintCmykBytes(
-            decoded[p3],
-            decoded[p3 + 1],
-            decoded[p3 + 2],
-            { profileId, preservePureBlackK100 }
-          );
-          outPixels[p4] = c;
-          outPixels[p4 + 1] = m;
-          outPixels[p4 + 2] = y;
-          outPixels[p4 + 3] = k;
-        }
+        outPixels = packCmyk(decoded, totalPx, 3, { profileId, preservePureBlackK100 });
       }
 
       const newDict = {

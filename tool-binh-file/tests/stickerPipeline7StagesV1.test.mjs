@@ -93,7 +93,7 @@ const LOCKED_17 = {
   'impositionEngine.js': 'b457b8b01b711dd72fe25b14341298fd1aa2251ebedefc73985c1885f8f27f01',
   'pdfExporter.js': 'a77d15366d0fa35331046d01f9e1060e237a662d776cb75aff7d7a69f5ce1edd',
   'productionPlanningH1.js': '6e18440012c59908aad8967163d93db1ead2c8460012a8cb3493bb2709e30b27',
-  'bleedContourEngine.js': '6dd05b05c95e7fcc5212e60489dc3048864cb2263d80902336b4101e12a598cd',
+  'bleedContourEngine.js': 'ecb47daac847967802a591da2339035a5873b2e247d43160cdb0d630fc37b924',
 };
 
 // --- Pure-JS RGBA Raster Drawing Helpers ---

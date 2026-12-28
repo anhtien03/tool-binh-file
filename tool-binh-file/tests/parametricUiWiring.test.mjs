@@ -10,7 +10,7 @@
  *  3. `PdfEditor.jsx` UI controls:
  *     - Kiểu vùng an toàn (`Vung In`): `Vát chéo 45°`, `Khoét bậc 90°`, `Chữ nhật`
  *       + `Hiển thị khung Vung In (tự ẩn khi xuất)` checkbox.
- *     - Mức lề Graphtec (`graphtec_arms_t2`): `20/22/32` vs `15/15/25`.
+ *     - Mức lề Graphtec (`graphtec_arms_t2`): `An toàn 22/32` vs `Chuẩn 15/25`.
  *     - Enforce `min={7}` on mark inset (`pontMarginMm`) + live parametric summary badge
  *       with `filterPlacementsBySafeZone`.
  *     - 1-click `Xuất File Cắt sạch (.ai — chỉ Boong + Khuôn bế)` calling
@@ -62,12 +62,12 @@ test('PdfEditor.jsx imports all required parametricMarkGeometry symbols as live 
 test('PdfEditor.jsx wires parametric state, useMemo layout, safe-zone selectors, Graphtec margin presets, and cut_only export', () => {
   // State defaults
   assert.ok(
-    pdfEditorSrc.includes('const [safeZoneCornerStyle, setSafeZoneCornerStyle] = useState(SAFE_ZONE_CORNER_STYLES.CHAMFER_45)'),
-    'safeZoneCornerStyle must default to SAFE_ZONE_CORNER_STYLES.CHAMFER_45'
+    pdfEditorSrc.includes('const [safeZoneCornerStyle, setSafeZoneCornerStyle] = useState(SAFE_ZONE_CORNER_STYLES.NOTCH_90)'),
+    'safeZoneCornerStyle must default to SAFE_ZONE_CORNER_STYLES.NOTCH_90'
   );
   assert.ok(
-    pdfEditorSrc.includes('const [graphtecMarginPreset, setGraphtecMarginPreset] = useState(GRAPHTEC_MARGIN_PRESETS.STANDARD_SAFE)'),
-    'graphtecMarginPreset must default to GRAPHTEC_MARGIN_PRESETS.STANDARD_SAFE'
+    pdfEditorSrc.includes('const [graphtecMarginPreset, setGraphtecMarginPreset] = useState(GRAPHTEC_MARGIN_PRESETS.COMPACT_ECONOMY)'),
+    'graphtecMarginPreset must default to GRAPHTEC_MARGIN_PRESETS.COMPACT_ECONOMY'
   );
   assert.ok(
     pdfEditorSrc.includes('const [showSafeZoneOverlay, setShowSafeZoneOverlay] = useState(true)'),
@@ -85,11 +85,13 @@ test('PdfEditor.jsx wires parametric state, useMemo layout, safe-zone selectors,
   assert.ok(pdfEditorSrc.includes('Hiển thị khung Vung In (tự ẩn khi xuất)'), 'Missing Vung In visibility checkbox');
 
   // Graphtec margin preset selector
-  assert.ok(pdfEditorSrc.includes("machineProfileId === 'graphtec_arms_t2'"), 'Graphtec margin preset must be gated on graphtec_arms_t2');
+  assert.ok(pdfEditorSrc.includes("sopMachineId === 'graphtec_sop'"), 'Graphtec margin preset must be gated on graphtec_sop');
   assert.ok(pdfEditorSrc.includes('Mức lề Graphtec'), 'Missing Mức lề Graphtec label');
-  assert.ok(pdfEditorSrc.includes('20/22/32'), 'Missing 20/22/32 standard Graphtec margin option');
-  assert.ok(pdfEditorSrc.includes('15/15/25'), 'Missing 15/15/25 compact Graphtec margin option');
+  assert.ok(pdfEditorSrc.includes('An toàn 22/32'), 'Missing An toàn 22/32 standard Graphtec margin option');
+  assert.ok(pdfEditorSrc.includes('Chuẩn 15/25'), 'Missing Chuẩn 15/25 compact Graphtec margin option');
 
+  assert.ok(pdfEditorSrc.includes('Gọn 12/20'));
+  assert.ok(pdfEditorSrc.includes('onClick={() => applyGraphtecMarginLevel(lv.id)}'));
   // Parametric summary badge + min=7 enforcement
   assert.ok(pdfEditorSrc.includes('data-testid="parametric-mark-summary-badge"'), 'Missing parametric summary badge');
   assert.ok(pdfEditorSrc.includes('Math.max(7, activeMachineProfile?.minMarkInsetMm ?? 7)'), 'Must enforce min 7mm inset');

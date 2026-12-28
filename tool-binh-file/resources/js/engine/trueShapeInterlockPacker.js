@@ -1108,11 +1108,31 @@ export function packTrueShapeInterlock({
     return isPairValid(rotA, 0, 0, rotB, dx, dy);
   }
 
+  // Reuse repeated grid probes within this solve only. The template predicates
+  // use relative coordinates, so the key contains unrounded dx/dy and both rotations.
+  const pairProbes = new Map();
+  function testProbe(rot, x, y, p) {
+    const key = rot * 360 + p.rotationDeg;
+    let byX = pairProbes.get(key);
+    if (!byX) pairProbes.set(key, byX = new Map());
+    const dx = p.xMm - x, dy = p.yMm - y;
+    let byY = byX.get(dx);
+    if (!byY) {
+      if (byX.size >= 256) byX.clear();
+      byX.set(dx, byY = new Map());
+    }
+    const known = byY.get(dy);
+    if (known !== undefined) return known;
+    const valid = isPairValid(rot, x, y, p.rotationDeg, p.xMm, p.yMm);
+    if (byY.size < 128) byY.set(dy, valid);
+    return valid;
+  }
+
   function isCandidateValidAgainstList(rot, xMm, yMm, placed) {
     if (!isOuterBoundsValidFast(rot, xMm, yMm)) return false;
     for (let i = placed.length - 1; i >= 0; i--) {
       const p = placed[i];
-      if (!isPairValid(rot, xMm, yMm, p.rotationDeg, p.xMm, p.yMm)) {
+      if (!testProbe(rot, xMm, yMm, p)) {
         return false;
       }
     }
@@ -2628,24 +2648,34 @@ export function packTrueShapeInterlock({
       )
     : null;
 
+  // Skip exact metrics only when axis separation proves the pair cannot
+  // lower the minimum or change the bleed-overlap flag.
+  function bounds(poly) {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const pt of poly) {
+      minX = Math.min(minX, pt[0]); maxX = Math.max(maxX, pt[0]);
+      minY = Math.min(minY, pt[1]); maxY = Math.max(maxY, pt[1]);
+    }
+    return { minX, minY, maxX, maxY };
+  }
+  function gap(a, b) {
+    return Math.max(a.minX - b.maxX, b.minX - a.maxX, a.minY - b.maxY, b.minY - a.maxY);
+  }
+  const cuts = worldCutPolys.map(bounds);
+  const bleeds = worldBleedPolys?.map(bounds);
   let minCutClearance = Infinity;
   let requiresBleedOverlap = false;
-
   for (let i = 0; i < finalPlacements.length; i++) {
     for (let j = i + 1; j < finalPlacements.length; j++) {
-      const dCut = polygonMinDistanceMm(worldCutPolys[i], worldCutPolys[j]);
-      if (dCut < minCutClearance) minCutClearance = dCut;
-
-      if (worldBleedPolys) {
-        const dBleed = polygonMinDistanceMm(worldBleedPolys[i], worldBleedPolys[j]);
-        if (dBleed < 0.05) {
-          requiresBleedOverlap = true;
-        }
-      } else if (bleedOutset > 0 && dCut < 2 * bleedOutset + 0.05) {
-        requiresBleedOverlap = true;
+      if (gap(cuts[i], cuts[j]) <= minCutClearance) {
+        minCutClearance = Math.min(minCutClearance, polygonMinDistanceMm(worldCutPolys[i], worldCutPolys[j]));
+      }
+      if (bleeds && !requiresBleedOverlap && gap(bleeds[i], bleeds[j]) <= 0.05) {
+        requiresBleedOverlap = polygonMinDistanceMm(worldBleedPolys[i], worldBleedPolys[j]) < 0.05;
       }
     }
   }
+  if (!bleeds && bleedOutset > 0) requiresBleedOverlap = minCutClearance < 2 * bleedOutset + 0.05;
 
   const count = finalPlacements.length;
   const gainCount = Math.max(0, count - baselineGridCount);

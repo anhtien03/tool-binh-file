@@ -1,11 +1,11 @@
 // Desktop and workers use the local native handler. Wasm is a test reference.
 const native = typeof __PRINTKIT_NATIVE__ !== 'undefined' && __PRINTKIT_NATIVE__;
-let dataBuffer,wordBuffer;
+let dataBuffer;
 // Reuse exact input only. Never cache a time-budgeted solver or board search.
 const cache=new Map();
 let cacheBytes=0;
 function exchange(op) {
-  if(op===3||op===4||dataBuffer.length>8192)return send(op);
+  if(op===4||dataBuffer.length>8192)return send(op);
   const bytes=new Uint32Array(dataBuffer.buffer,0,dataBuffer.length*2);
   let hash=op;
   for(let i=0;i<bytes.length;i++)hash=Math.imul(hash^bytes[i],16777619);
@@ -19,11 +19,12 @@ function exchange(op) {
   return out;
 }
 function send(op) {
-  const words=op===3?wordBuffer:null;
-  const packet=new Uint8Array(8+dataBuffer.byteLength+(words?.byteLength||0));
+  const packet=new Uint8Array(8+dataBuffer.byteLength);
   new Uint32Array(packet.buffer,0,2).set([op,dataBuffer.length]);
   packet.set(new Uint8Array(dataBuffer.buffer,0,dataBuffer.byteLength),8);
-  if(words) packet.set(new Uint8Array(words.buffer),8+dataBuffer.byteLength);
+  return sendPacket(packet);
+}
+function sendPacket(packet) {
   if(typeof __PRINTKIT_TEST_NATIVE__ !== "undefined")return __PRINTKIT_TEST_NATIVE__(packet);
   const req=new XMLHttpRequest();
   req.open('POST','/compute.bin',false);
@@ -112,12 +113,24 @@ function pack(mask){
 export function rustScan(board,tpl,params,candidates){
   const cut=pack(tpl.probeCut), bleed=pack(tpl.probeBleed);
   const size=board.occForCut.length;
-  const offset=native?0:core.words(2*size+cut.length+bleed.length);
-  const u=native?(wordBuffer=new Uint32Array(2*size+cut.length+bleed.length)):new Uint32Array(core.memory.buffer,offset,2*size+cut.length+bleed.length);
+  const count=2*size+cut.length+bleed.length;
+  // Write the two boards and masks straight into the native frame. The worker
+  // may transfer this buffer, so never reuse it or retain views after sending.
+  let packet, u;
+  if(native){
+    const offset=8+8*params.length;
+    packet=new Uint8Array(offset+4*count);
+    new Uint32Array(packet.buffer,0,2).set([3,params.length]);
+    new Float64Array(packet.buffer,8,params.length).set(params);
+    u=new Uint32Array(packet.buffer,offset,count);
+  }else{
+    const offset=core.words(count);
+    u=new Uint32Array(core.memory.buffer,offset,count);
+  }
   u.set(board.occForCut);u.set(board.occForBleed,size);
   u.set(cut,2*size);u.set(bleed,2*size+cut.length);
-  input(params.length).set(params);
-  const r=result(3);
+  if(!native)input(params.length).set(params);
+  const r=native?sendPacket(packet):result(3);
   for(let i=0;i<r.length;i+=3)candidates.push({xMm:r[i],yMm:r[i+1],score:r[i+2],tpl});
   candidates.sort((a,b)=>a.score-b.score);
   if(candidates.length>4)candidates.length=4;

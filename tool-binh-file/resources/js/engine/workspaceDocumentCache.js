@@ -17,6 +17,22 @@ const MAX_CANVAS_PREVIEW_ENTRIES = 4;
 const MAX_FILE_PREP_ENTRIES = 2;
 const MAX_BLEED_STUDIO_ENTRIES = 2;
 
+// Share reads only for the same File object. Eviction invalidates pending writes.
+const pendingReads = new Map();
+const MAX_CACHED_BYTES = 128 * 1024 * 1024;
+
+function cacheBytes(key, bytes) {
+  if (bytes.buffer.byteLength > MAX_CACHED_BYTES) return;
+  lruSet(fileBytesCache, key, bytes, MAX_BYTES_ENTRIES);
+  let total = 0;
+  for (const value of fileBytesCache.values()) total += value.buffer.byteLength;
+  for (const [oldKey, value] of fileBytesCache) {
+    if (total <= MAX_CACHED_BYTES) break;
+    total -= value.buffer.byteLength;
+    fileBytesCache.delete(oldKey);
+  }
+}
+
 const fileBytesCache = new Map();
 const canvasPreviewCache = new Map();
 const filePrepCache = new Map();
@@ -63,12 +79,19 @@ export async function getCachedFileBytes(file) {
   const hit = lruGet(fileBytesCache, key);
   if (hit) return hit;
 
-  const buf = await file.arrayBuffer();
-  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
-  if (key) {
-    lruSet(fileBytesCache, key, bytes, MAX_BYTES_ENTRIES);
-  }
-  return bytes;
+  const pending = pendingReads.get(file);
+  if (pending) return pending.promise;
+
+  const read = { key, promise: file.arrayBuffer() };
+  read.promise = Promise.resolve(read.promise).then((buf) => {
+    const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+    if (key && pendingReads.get(file) === read) cacheBytes(key, bytes);
+    return bytes;
+  }).finally(() => {
+    if (pendingReads.get(file) === read) pendingReads.delete(file);
+  });
+  pendingReads.set(file, read);
+  return read.promise;
 }
 
 export function getCachedCanvasPreviewPages(file) {
@@ -111,6 +134,9 @@ export function evictWorkspaceDocumentCacheExcept(keepFiles = []) {
       .map((f) => getWorkspaceFileKey(f))
       .filter(Boolean)
   );
+  for (const [file, read] of pendingReads) {
+    if (!keepKeys.has(read.key)) pendingReads.delete(file);
+  }
   for (const map of [fileBytesCache, canvasPreviewCache, filePrepCache, bleedStudioCache]) {
     for (const key of map.keys()) {
       if (!keepKeys.has(key)) {
@@ -121,6 +147,7 @@ export function evictWorkspaceDocumentCacheExcept(keepFiles = []) {
 }
 
 export function clearWorkspaceDocumentCache() {
+  pendingReads.clear();
   fileBytesCache.clear();
   canvasPreviewCache.clear();
   filePrepCache.clear();

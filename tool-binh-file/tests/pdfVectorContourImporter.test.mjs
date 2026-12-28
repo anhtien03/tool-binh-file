@@ -164,7 +164,7 @@ test('A4: Raster-only and stroke-only ambiguous PDFs return safe fallback/confir
 test('A6: All 17 LOCKED engine files have identical SHA-256 checksums in Phase A', () => {
   const expectedSha256 = {
     // Phase B controlled unlock (user-approved detailMode='high' branch only; old baseline: b62e30a8922b6f1d03195b0bb87d2bc03e5a79b26cbc8248fbd0d0f362e47338)
-    'bleedContourEngine.js': '6dd05b05c95e7fcc5212e60489dc3048864cb2263d80902336b4101e12a598cd',
+    'bleedContourEngine.js': 'ecb47daac847967802a591da2339035a5873b2e247d43160cdb0d630fc37b924',
     'pdfProductionValidator.js': 'a12f8b14e6b19ac5b7717973773f3ca50eaae08a67730fd513a65f2be4b5fdb4',
     'resourceStore.js': '7f9eb0963d08488711c07c8d87061dea2cc0055113ca45fc7bf612817c16f487',
     'v1Schema.js': '0081b8fea4273e85af3e8d48216deec47483e30626532098d8e5e82747904ccc',

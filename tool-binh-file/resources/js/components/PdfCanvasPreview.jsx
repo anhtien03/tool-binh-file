@@ -1,3 +1,4 @@
+import { scanPreviewInk } from '../engine/scanPreviewInk.js';
 import React, { useEffect, useState, useRef, useMemo, useCallback } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import { PDFDocument } from 'pdf-lib';
@@ -140,7 +141,9 @@ export default function PdfCanvasPreview({
         stage: `Đang đọc cấu trúc MediaBox / TrimBox & đường bế (${fileIdx}/${totalFiles})...`,
       });
       await new Promise((r) => setTimeout(r, 0));
+      if (cancelled) return [];
       const bytes = await getCachedFileBytes(entry.file);
+      if (cancelled) return [];
 
       const boxesMeta = [];
       try {
@@ -217,6 +220,7 @@ export default function PdfCanvasPreview({
         console.warn('Could not read PDF boxes via pdf-lib:', err);
       }
 
+      if (cancelled) return [];
       const isLocalDesktop = window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost';
       const loadingTask = pdfjsLib.getDocument({
         data: bytes.slice(),
@@ -226,125 +230,123 @@ export default function PdfCanvasPreview({
           ? '/standard_fonts/'
           : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.0.227/standard_fonts/',
       });
-      const pdf = await loadingTask.promise;
-      const renderedPages = [];
+      try {
+        const pdf = await loadingTask.promise;
+        const renderedPages = [];
 
-      for (let i = 1; i <= pdf.numPages; i++) {
-        if (cancelled) return [];
-        const pct = Math.min(99, Math.max(12, Math.round((i / pdf.numPages) * 100)));
-        setLoadProgress({
-          pct,
-          page: i,
-          total: pdf.numPages,
-          fileName: fName,
-          stage: `Đang kết xuất trang ${i} / ${pdf.numPages} & nhận diện vùng mực...`,
-        });
-        await new Promise((r) => setTimeout(r, 0));
-        const page = await pdf.getPage(i);
-        const viewport = page.getViewport({ scale: 1.25 });
-        const offscreen = document.createElement('canvas');
-        offscreen.width = viewport.width;
-        offscreen.height = viewport.height;
-        const offCtx = offscreen.getContext('2d', { willReadFrequently: true });
-        await page.render({ canvasContext: offCtx, viewport, background: 'rgba(0,0,0,0)' }).promise;
+        for (let i = 1; i <= pdf.numPages; i++) {
+          if (cancelled) return [];
+          const pct = Math.min(99, Math.max(12, Math.round((i / pdf.numPages) * 100)));
+          setLoadProgress({
+            pct,
+            page: i,
+            total: pdf.numPages,
+            fileName: fName,
+            stage: `Đang kết xuất trang ${i} / ${pdf.numPages} & nhận diện vùng mực...`,
+          });
+          await new Promise((r) => setTimeout(r, 0));
+          if (cancelled) return [];
+          const page = await pdf.getPage(i);
+          if (cancelled) return [];
+          const viewport = page.getViewport({ scale: 1.25 });
+          const offscreen = document.createElement('canvas');
+          offscreen.width = viewport.width;
+          offscreen.height = viewport.height;
+          const offCtx = offscreen.getContext('2d', { willReadFrequently: true });
+          await page.render({ canvasContext: offCtx, viewport, background: 'rgba(0,0,0,0)' }).promise;
 
-        // Preserve alpha transparency (PNG) for cut-out stickers so tightly nested previews
-        // never cover neighboring stickers with an opaque white JPEG rectangle; keep JPEG for opaque pages.
-        let hasTransparency = false;
-        try {
-          const cw = offscreen.width;
-          const ch = offscreen.height;
-          if (cw > 2 && ch > 2) {
-            const c1 = offCtx.getImageData(0, 0, 1, 1).data[3];
-            const c2 = offCtx.getImageData(cw - 1, 0, 1, 1).data[3];
-            const c3 = offCtx.getImageData(0, ch - 1, 1, 1).data[3];
-            const c4 = offCtx.getImageData(cw - 1, ch - 1, 1, 1).data[3];
-            hasTransparency = c1 < 250 || c2 < 250 || c3 < 250 || c4 < 250;
-          }
-        } catch {
-          // ignore
-        }
-
-        const dataUrl = hasTransparency
-          ? offscreen.toDataURL('image/png')
-          : offscreen.toDataURL('image/jpeg', 0.85);
-        const img = new Image();
-        img.src = dataUrl;
-        await new Promise((resolve) => {
-          if (img.complete) resolve();
-          else {
-            img.onload = resolve;
-            img.onerror = resolve;
-          }
-        });
-
-        const rawVp = page.getViewport({ scale: 1.0 });
-        const meta = boxesMeta[i - 1] || {
-          mediaWmm: rawVp.width / MM_TO_PT,
-          mediaHmm: rawVp.height / MM_TO_PT,
-          trimWmm: rawVp.width / MM_TO_PT,
-          trimHmm: rawVp.height / MM_TO_PT,
-          trimOffsetLeftMm: 0,
-          trimOffsetBottomMm: 0,
-          trimOffsetTopMm: 0,
-          hasExplicitTrimBox: false,
-        };
-
-        // Detect tight Ink Bounding Box (Auto-Crop whitespace around artwork)
-        let inkBox = null;
-        try {
-          const ctx2d = offscreen.getContext('2d', { willReadFrequently: true });
-          const cw = offscreen.width;
-          const ch = offscreen.height;
-          const imgData = ctx2d.getImageData(0, 0, cw, ch).data;
-          let minX = cw, minY = ch, maxX = -1, maxY = -1;
-          for (let py = 0; py < ch; py += 2) {
-            for (let px = 0; px < cw; px += 2) {
-              const idx = (py * cw + px) * 4;
-              const r = imgData[idx], g = imgData[idx + 1], b = imgData[idx + 2], a = imgData[idx + 3];
-              if (a > 25 && (r < 244 || g < 244 || b < 244)) {
-                if (px < minX) minX = px;
-                if (py < minY) minY = py;
-                if (px > maxX) maxX = px;
-                if (py > maxY) maxY = py;
-              }
+          if (cancelled) return [];
+          // Preserve alpha transparency (PNG) for cut-out stickers so tightly nested previews
+          // never cover neighboring stickers with an opaque white JPEG rectangle; keep JPEG for opaque pages.
+          let hasTransparency = false;
+          try {
+            const cw = offscreen.width;
+            const ch = offscreen.height;
+            if (cw > 2 && ch > 2) {
+              const c1 = offCtx.getImageData(0, 0, 1, 1).data[3];
+              const c2 = offCtx.getImageData(cw - 1, 0, 1, 1).data[3];
+              const c3 = offCtx.getImageData(0, ch - 1, 1, 1).data[3];
+              const c4 = offCtx.getImageData(cw - 1, ch - 1, 1, 1).data[3];
+              hasTransparency = c1 < 250 || c2 < 250 || c3 < 250 || c4 < 250;
             }
+          } catch {
+            // ignore
           }
-          if (maxX > minX && maxY > minY) {
-            const pxToMmX = meta.mediaWmm / Math.max(1, cw);
-            const pxToMmY = meta.mediaHmm / Math.max(1, ch);
-            const padMm = 1.0;
-            const leftMm = Math.max(0, minX * pxToMmX - padMm);
-            const topMm = Math.max(0, minY * pxToMmY - padMm);
-            const rightMm = Math.min(meta.mediaWmm, (maxX + 2) * pxToMmX + padMm);
-            const bottomEdgeMm = Math.min(meta.mediaHmm, (maxY + 2) * pxToMmY + padMm);
-            const trimWmm = Math.round(Math.max(2, rightMm - leftMm) * 100) / 100;
-            const trimHmm = Math.round(Math.max(2, bottomEdgeMm - topMm) * 100) / 100;
-            inkBox = {
-              trimWmm,
-              trimHmm,
-              offsetLeftMm: Math.round(leftMm * 100) / 100,
-              offsetTopMm: Math.round(topMm * 100) / 100,
-              offsetBottomMm: Math.round(Math.max(0, meta.mediaHmm - bottomEdgeMm) * 100) / 100,
-            };
-          }
-        } catch {
-          // ignore ink detection error
-        }
 
-        renderedPages.push({
-          img,
-          dataUrl,
-          width: rawVp.width,
-          height: rawVp.height,
-          fileId: entry.id,
-          fileName: entry.file.name,
-          localPageNumber: i,
-          inkBox,
-          ...meta,
-        });
+          const dataUrl = hasTransparency
+            ? offscreen.toDataURL('image/png')
+            : offscreen.toDataURL('image/jpeg', 0.85);
+          const img = new Image();
+          img.src = dataUrl;
+          await new Promise((resolve) => {
+            if (img.complete) resolve();
+            else {
+              img.onload = resolve;
+              img.onerror = resolve;
+            }
+          });
+
+          if (cancelled) return [];
+          const rawVp = page.getViewport({ scale: 1.0 });
+          const meta = boxesMeta[i - 1] || {
+            mediaWmm: rawVp.width / MM_TO_PT,
+            mediaHmm: rawVp.height / MM_TO_PT,
+            trimWmm: rawVp.width / MM_TO_PT,
+            trimHmm: rawVp.height / MM_TO_PT,
+            trimOffsetLeftMm: 0,
+            trimOffsetBottomMm: 0,
+            trimOffsetTopMm: 0,
+            hasExplicitTrimBox: false,
+          };
+
+          // Detect tight Ink Bounding Box (Auto-Crop whitespace around artwork)
+          let inkBox = null;
+          try {
+            const ctx2d = offscreen.getContext('2d', { willReadFrequently: true });
+            const cw = offscreen.width;
+            const ch = offscreen.height;
+            const { minX, minY, maxX, maxY } = scanPreviewInk(ctx2d, cw, ch);
+            if (maxX > minX && maxY > minY) {
+              const pxToMmX = meta.mediaWmm / Math.max(1, cw);
+              const pxToMmY = meta.mediaHmm / Math.max(1, ch);
+              const padMm = 1.0;
+              const leftMm = Math.max(0, minX * pxToMmX - padMm);
+              const topMm = Math.max(0, minY * pxToMmY - padMm);
+              const rightMm = Math.min(meta.mediaWmm, (maxX + 2) * pxToMmX + padMm);
+              const bottomEdgeMm = Math.min(meta.mediaHmm, (maxY + 2) * pxToMmY + padMm);
+              const trimWmm = Math.round(Math.max(2, rightMm - leftMm) * 100) / 100;
+              const trimHmm = Math.round(Math.max(2, bottomEdgeMm - topMm) * 100) / 100;
+              inkBox = {
+                trimWmm,
+                trimHmm,
+                offsetLeftMm: Math.round(leftMm * 100) / 100,
+                offsetTopMm: Math.round(topMm * 100) / 100,
+                offsetBottomMm: Math.round(Math.max(0, meta.mediaHmm - bottomEdgeMm) * 100) / 100,
+              };
+            }
+          } catch {
+            // ignore ink detection error
+          }
+
+          offscreen.width = offscreen.height = 0;
+          page.cleanup();
+          renderedPages.push({
+            img,
+            dataUrl,
+            width: rawVp.width,
+            height: rawVp.height,
+            fileId: entry.id,
+            fileName: entry.file.name,
+            localPageNumber: i,
+            inkBox,
+            ...meta,
+          });
+        }
+        return renderedPages;
+      } finally {
+        // Cached pages contain independent images, never PDF.js page proxies.
+        await loadingTask.destroy().catch(() => {});
       }
-      return renderedPages;
     };
 
     const syncAll = async () => {
@@ -460,8 +462,9 @@ export default function PdfCanvasPreview({
     const el = viewportRef.current;
     if (!el) return;
     const update = () => {
-      if (el.clientWidth > 100 && el.clientHeight > 100) {
-        setVpBox({ w: el.clientWidth, h: el.clientHeight });
+      const w = el.clientWidth, h = el.clientHeight;
+      if (w > 100 && h > 100) {
+        setVpBox(prev => prev.w === w && prev.h === h ? prev : { w, h });
       }
     };
     update();
@@ -556,10 +559,17 @@ export default function PdfCanvasPreview({
         8192 / Math.max(1, canvasHeight),
         Math.sqrt(16_000_000 / Math.max(1, canvasWidth * canvasHeight))
       );
-      canvas.width = Math.max(1, Math.floor(canvasWidth * ratio));
-      canvas.height = Math.max(1, Math.floor(canvasHeight * ratio));
-
+      const width = Math.max(1, Math.floor(canvasWidth * ratio));
+      const height = Math.max(1, Math.floor(canvasHeight * ratio));
       const ctx = canvas.getContext('2d');
+      // Resizing clears all drawing state. Avoid reallocating both axes on every repaint.
+      if (canvas.width === width && canvas.height === height) {
+        if (typeof ctx.reset === 'function') ctx.reset();
+        else canvas.width = width;
+      } else {
+        if (canvas.width !== width) canvas.width = width;
+        if (canvas.height !== height) canvas.height = height;
+      }
       ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
       ctx.clearRect(0, 0, canvasWidth, canvasHeight);
 

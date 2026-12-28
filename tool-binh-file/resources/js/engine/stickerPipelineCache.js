@@ -151,12 +151,22 @@ export function createStickerPipelineCache({ hashTextFn = defaultSha256Text } = 
     return entry;
   }
 
+  let interlock = null;
+  function getInterlock(key) {
+    return interlock?.key === key ? interlock.value : null;
+  }
+  function setInterlock(key, value) {
+    interlock = { key, value };
+  }
+
   function invalidateLayout() {
+    interlock = null;
     batchPlanByLayoutKey.clear();
     stats.layoutVersion++;
   }
 
   function invalidateGeometry() {
+    interlock = null;
     prodGeoByHash.clear();
     jobSetBySourceKey.clear();
     batchPlanByLayoutKey.clear();
@@ -190,6 +200,8 @@ export function createStickerPipelineCache({ hashTextFn = defaultSha256Text } = 
     getOrDeriveProductionGeometry,
     getJobSet,
     setJobSet,
+    getInterlock,
+    setInterlock,
     getBatchPlan,
     setBatchPlan,
     invalidateLayout,

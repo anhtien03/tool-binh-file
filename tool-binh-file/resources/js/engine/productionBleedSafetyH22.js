@@ -207,6 +207,13 @@ function computePolyBounds(pts) {
   return { minX, minY, maxX, maxY };
 }
 
+function possibleOverlap(a, b) {
+  const dx = a.circle.x - b.circle.x, dy = a.circle.y - b.circle.y;
+  const r = a.circle.radius + b.circle.radius;
+  if (dx * dx + dy * dy > r * r) return false;
+  return polygonsInteriorOverlap(a.poly, a.bounds, b.poly, b.bounds);
+}
+
 function bboxMinDist(a, b) {
   const dx = Math.max(0, a.minX - b.maxX, b.minX - a.maxX);
   const dy = Math.max(0, a.minY - b.maxY, b.minY - a.maxY);
@@ -248,14 +255,13 @@ function pointOnPolygonBoundary(pt, poly, eps = 1e-5) {
 }
 
 function pointInPolygonRay(pt, poly) {
-  const [px, py] = pt;
+  const px = pt[0], py = pt[1];
   let inside = false;
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const [xi, yi] = poly[i];
-    const [xj, yj] = poly[j];
-    if ((yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) {
-      inside = !inside;
-    }
+    const yi = poly[i][1], yj = poly[j][1];
+    if ((yi > py) === (yj > py)) continue;
+    const xi = poly[i][0], xj = poly[j][0];
+    if (px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) inside = !inside;
   }
   return inside;
 }
@@ -318,6 +324,8 @@ export function polygonsInteriorOverlap(polyA, boundsA, polyB, boundsB) {
     const aMaxX = Math.max(a1[0], a2[0]);
     const aMinY = Math.min(a1[1], a2[1]);
     const aMaxY = Math.max(a1[1], a2[1]);
+    if (aMaxX < boundsB.minX || aMinX > boundsB.maxX ||
+        aMaxY < boundsB.minY || aMinY > boundsB.maxY) continue;
     for (let j = 0; j < nB; j++) {
       const b1 = polyB[j];
       const b2 = polyB[(j + 1) % nB];
@@ -364,12 +372,8 @@ export function polygonsInteriorOverlap(polyA, boundsA, polyB, boundsB) {
  * Exact minimum Euclidean distance between two disjoint polygons in mm (returns 0 if interiors overlap or edges touch).
  * Uses mathematically lossless edge-bbox lower-bound pruning (0.000000mm approximation) for 50x speedup on large sheets.
  */
-export function exactDisjointPolygonDistanceMm(polyA, polyB) {
-  if (useRust) return rustDistance(polyA,polyB,false);
-  const nA = polyA.length;
+function prepareEdges(polyB) {
   const nB = polyB.length;
-  if (!nA || !nB) return Infinity;
-
   let bMinX = Infinity, bMinY = Infinity, bMaxX = -Infinity, bMaxY = -Infinity;
   for (let j = 0; j < nB; j++) {
     const px = polyB[j][0], py = polyB[j][1];
@@ -392,6 +396,22 @@ export function exactDisjointPolygonDistanceMm(polyA, polyB) {
     ebMinY[j] = p1[1] < p2[1] ? p1[1] : p2[1];
     ebMaxY[j] = p1[1] > p2[1] ? p1[1] : p2[1];
   }
+
+  return { bMinX, bMinY, bMaxX, bMaxY, ebMinX, ebMaxX, ebMinY, ebMaxY };
+}
+
+export function exactDisjointPolygonDistanceMm(polyA, polyB, edgeCache = null) {
+  if (useRust) return rustDistance(polyA,polyB,false);
+  const nA = polyA.length;
+  const nB = polyB.length;
+  if (!nA || !nB) return Infinity;
+
+  let edges = edgeCache?.get(polyB);
+  if (!edges) {
+    edges = prepareEdges(polyB);
+    edgeCache?.set(polyB, edges);
+  }
+  const { bMinX, bMinY, bMaxX, bMaxY, ebMinX, ebMaxX, ebMinY, ebMaxY } = edges;
 
   // Seed minSq using the vertex of polyA closest to polyB's bbox (O(N)) so edge-bbox pruning kicks in on i=0
   let bestAIdx = 0;
@@ -444,21 +464,24 @@ export function exactDisjointPolygonDistanceMm(polyA, polyB) {
   return Math.sqrt(minSq);
 }
 
-function scanlineIntervals(poly, y) {
-  const xs = [];
+// Sorted intersections form consecutive [start,end] pairs. Reuse two scratch
+// arrays per polygon pair instead of allocating nested intervals on every row.
+function scanlineIntersections(poly, y, xs) {
+  xs.length = 0;
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const [xi, yi] = poly[i];
-    const [xj, yj] = poly[j];
+    const yi = poly[i][1], yj = poly[j][1];
     if ((yi > y) !== (yj > y)) {
+      const xi = poly[i][0], xj = poly[j][0];
       xs.push(xi + ((y - yi) * (xj - xi)) / (yj - yi));
     }
   }
-  xs.sort((a, b) => a - b);
-  const intervals = [];
-  for (let k = 0; k + 1 < xs.length; k += 2) {
-    intervals.push([xs[k], xs[k + 1]]);
-  }
-  return intervals;
+  if (xs.length === 2) {
+    if (xs[0] > xs[1]) {
+      const tmp = xs[0];
+      xs[0] = xs[1];
+      xs[1] = tmp;
+    }
+  } else if (xs.length > 2) xs.sort((a, b) => a - b);
 }
 
 /**
@@ -475,14 +498,16 @@ export function computeOverlapMetricsMm2(polyA, boundsA, polyB, boundsB, scanlin
   let area = 0;
   let rMinX = Infinity, rMinY = Infinity, rMaxX = -Infinity, rMaxY = -Infinity;
 
+  const intA = [], intB = [];
   for (let s = 0; s < scanlines; s++) {
     const y = iy0 + (s + 0.5) * dy;
-    const intA = scanlineIntervals(polyA, y);
-    const intB = scanlineIntervals(polyB, y);
-    for (const [a0, a1] of intA) {
-      for (const [b0, b1] of intB) {
-        const lo = Math.max(a0, b0);
-        const hi = Math.min(a1, b1);
+    scanlineIntersections(polyA, y, intA);
+    if (intA.length < 2) continue;
+    scanlineIntersections(polyB, y, intB);
+    for (let i = 0; i + 1 < intA.length; i += 2) {
+      for (let j = 0; j + 1 < intB.length; j += 2) {
+        const lo = Math.max(intA[i], intB[j]);
+        const hi = Math.min(intA[i + 1], intB[j + 1]);
         if (hi > lo) {
           area += (hi - lo) * dy;
           if (lo < rMinX) rMinX = lo;
@@ -694,8 +719,28 @@ export function evaluateProductionBleedSafetyH22({
       }
     }
 
+    // Every point of the polygon is inside the circle enclosing its vertices.
+    // A positive gap proves separation even when the axis-aligned boxes overlap.
+    for (const shape of [cutTess, bleedTess]) {
+      if (!shape) continue;
+      const { minX, maxX, minY, maxY } = shape.bounds;
+      const x = (minX + maxX) * 0.5, y = (minY + maxY) * 0.5;
+      let radiusSq = 0;
+      for (const pt of shape.poly) {
+        const dx = pt[0] - x, dy = pt[1] - y;
+        radiusSq = Math.max(radiusSq, dx * dx + dy * dy);
+      }
+      shape.circle = { x, y, radius: Math.sqrt(radiusSq) + 1e-6 };
+    }
     items.push({
       pl,
+      // Union also covers off-centre BLEED and asymmetric contours.
+      bounds: bleedTess ? {
+        minX: Math.min(cutTess.bounds.minX, bleedTess.bounds.minX),
+        minY: Math.min(cutTess.bounds.minY, bleedTess.bounds.minY),
+        maxX: Math.max(cutTess.bounds.maxX, bleedTess.bounds.maxX),
+        maxY: Math.max(cutTess.bounds.maxY, bleedTess.bounds.maxY),
+      } : cutTess.bounds,
       cut: cutTess,
       bleed: bleedTess,
       colorMeta: getColorMeta(pl.jobId) ?? job.bleedConfig?.printColorMetadata ?? null,
@@ -718,6 +763,8 @@ export function evaluateProductionBleedSafetyH22({
     });
   }
 
+  // Reuse immutable world-space edge bounds only within this validation.
+  const edgeCache = new WeakMap();
   let minCutDistanceMm = Infinity;
   let minBleedDistanceMm = Infinity;
   let minBleedToNeighborCutMm = Infinity;
@@ -729,16 +776,36 @@ export function evaluateProductionBleedSafetyH22({
   const colorUnverifiedReasons = [];
   const gapTolMm = 0.005;
 
+  const bleedThreshold = normPolicy === 'strict' ? bleedClearanceMm + 0.05 : 0.05;
+  const safetyRange = Math.max(0.5, cutGapMm + 0.05, bleedThreshold);
+  // A suffix bound works even for unsorted placements. Keep pair order
+  // unchanged so the first reported errors and overlap regions stay stable.
+  const suffixMinY = new Float64Array(items.length + 1);
+  suffixMinY[items.length] = Infinity;
+  for (let k = items.length - 1; k >= 0; k--) {
+    suffixMinY[k] = Math.min(items[k].bounds.minY, suffixMinY[k + 1]);
+  }
   // 2. Pairwise exact contour checks (A: CUT-CUT, B: BLEED-CUT two-way, C: BLEED-BLEED + Color)
   for (let i = 0; i < items.length; i++) {
     for (let j = i + 1; j < items.length; j++) {
       const A = items[i];
       const B = items[j];
+      if (suffixMinY[j] - A.bounds.maxY > Math.max(safetyRange, minCutDistanceMm,
+          minBleedToNeighborCutMm, minBleedDistanceMm)) break;
+
+      // Axis separation is a lower bound for every CUT/BLEED distance.
+      // Skip only when no safety test or reported minimum can be affected.
+      const limit = Math.max(safetyRange, minCutDistanceMm,
+        A.bleed || B.bleed ? minBleedToNeighborCutMm : 0,
+        A.bleed && B.bleed ? minBleedDistanceMm : 0);
+      const a = A.bounds, b = B.bounds;
+      if (a.minX - b.maxX > limit || b.minX - a.maxX > limit ||
+          a.minY - b.maxY > limit || b.minY - a.maxY > limit) continue;
 
       // --- A. CUT–CUT safety ---
       const cutBoxDist = bboxMinDist(A.cut.bounds, B.cut.bounds);
       if (cutBoxDist < cutGapMm + 0.05) {
-        const cutOverlaps = polygonsInteriorOverlap(A.cut.poly, A.cut.bounds, B.cut.poly, B.cut.bounds);
+        const cutOverlaps = possibleOverlap(A.cut, B.cut);
         if (cutOverlaps) {
           minCutDistanceMm = 0;
           errors.push({
@@ -750,7 +817,7 @@ export function evaluateProductionBleedSafetyH22({
             message: `Template ${templateId}: CUT contours overlap between ${A.pl.placementId} and ${B.pl.placementId}`,
           });
         } else {
-          const dCut = exactDisjointPolygonDistanceMm(A.cut.poly, B.cut.poly);
+          const dCut = exactDisjointPolygonDistanceMm(A.cut.poly, B.cut.poly, edgeCache);
           if (dCut < minCutDistanceMm) minCutDistanceMm = dCut;
           if (dCut < 1e-4) {
             errors.push({
@@ -781,7 +848,7 @@ export function evaluateProductionBleedSafetyH22({
         if (!src.bleed) return;
         const boxD = bboxMinDist(src.bleed.bounds, dst.cut.bounds);
         if (boxD < 0.5) {
-          const intrudes = polygonsInteriorOverlap(src.bleed.poly, src.bleed.bounds, dst.cut.poly, dst.cut.bounds);
+          const intrudes = possibleOverlap(src.bleed, dst.cut);
           if (intrudes) {
             minBleedToNeighborCutMm = 0;
             bleedIntrusionCount++;
@@ -796,7 +863,7 @@ export function evaluateProductionBleedSafetyH22({
               message: `Template ${templateId}: BLEED of ${src.pl.placementId} intrudes into CUT interior of ${dst.pl.placementId} (area=${ov.areaMm2}mm²)`,
             });
           } else {
-            const dBC = exactDisjointPolygonDistanceMm(src.bleed.poly, dst.cut.poly);
+            const dBC = exactDisjointPolygonDistanceMm(src.bleed.poly, dst.cut.poly, edgeCache);
             if (dBC < minBleedToNeighborCutMm) minBleedToNeighborCutMm = dBC;
           }
         } else if (boxD < minBleedToNeighborCutMm) {
@@ -808,11 +875,10 @@ export function evaluateProductionBleedSafetyH22({
 
       // --- C. BLEED–BLEED overlap & color safety ---
       if (A.bleed && B.bleed) {
-        const checkThresh = normPolicy === 'strict' ? bleedClearanceMm + 0.05 : 0.05;
         const bleedBoxDist = bboxMinDist(A.bleed.bounds, B.bleed.bounds);
-        if (bleedBoxDist < checkThresh) {
-          const bleedOverlaps = polygonsInteriorOverlap(A.bleed.poly, A.bleed.bounds, B.bleed.poly, B.bleed.bounds);
-          const dBleed = bleedOverlaps ? 0 : exactDisjointPolygonDistanceMm(A.bleed.poly, B.bleed.poly);
+        if (bleedBoxDist < bleedThreshold) {
+          const bleedOverlaps = possibleOverlap(A.bleed, B.bleed);
+          const dBleed = bleedOverlaps ? 0 : exactDisjointPolygonDistanceMm(A.bleed.poly, B.bleed.poly, edgeCache);
           if (dBleed < minBleedDistanceMm) minBleedDistanceMm = dBleed;
 
           if (normPolicy === 'strict') {

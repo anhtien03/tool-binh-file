@@ -1,3 +1,4 @@
+import { PAPER_MATERIALS, FINISH_MODES } from '../resources/js/engine/boxMaterials.js';
 /**
  * Vite 8 / Rolldown Vendor Code-Splitting, Lazy 3D Isolation, and Static pdfjs-dist Export Verification
  */
@@ -113,17 +114,16 @@ test('DielineStudio.jsx lazy-loads Box3DViewer via React.lazy + Suspense, keeps 
     'DielineStudio.jsx must wrap <Box3DViewer /> inside <React.Suspense> with Vietnamese 3D loading fallback'
   );
 
-  // Both Box3DViewer.jsx and DielineStudio.jsx export/define PAPER_MATERIALS & FINISH_MODES
-  assert.match(box3dSrc, /export\s+const\s+PAPER_MATERIALS\s*=\s*\{/);
-  assert.match(box3dSrc, /export\s+const\s+FINISH_MODES\s*=\s*\{/);
-  assert.match(dielineSrc, /export\s+const\s+PAPER_MATERIALS\s*=\s*\{/);
-  assert.match(dielineSrc, /export\s+const\s+FINISH_MODES\s*=\s*\{/);
-
-  for (const key of ['ivory', 'bristol', 'duplex', 'kraft', 'matteBlack']) {
-    assert.match(dielineSrc, new RegExp(`\\b${key}\\s*:\\s*\\{`), `PAPER_MATERIALS missing ${key}`);
+  // The two studios must re-export the same material library, not diverging copies.
+  for (const src of [box3dSrc, dielineSrc]) {
+    assert.match(src, /import\s*\{\s*PAPER_MATERIALS,\s*FINISH_MODES\s*\}\s*from ['"]\.\.\/engine\/boxMaterials['"]/);
+    assert.match(src, /export\s*\{\s*PAPER_MATERIALS,\s*FINISH_MODES\s*\}/);
   }
-  for (const mode of ['standard', 'matte', 'gloss', 'foilGold', 'foilSilver']) {
-    assert.match(dielineSrc, new RegExp(`\\b${mode}\\s*:\\s*\\{`), `FINISH_MODES missing ${mode}`);
+  for (const key of ['ivory', 'bristol', 'duplex', 'kraft', 'matteBlack']) {
+    assert.ok(PAPER_MATERIALS[key]?.name, key);
+  }
+  for (const key of ['standard', 'matte', 'gloss', 'foilGold', 'foilSilver', 'uv']) {
+    assert.ok(FINISH_MODES[key]?.name, key);
   }
 
   // Zero legacy #146C53 tokens; unified #087F5B brand green

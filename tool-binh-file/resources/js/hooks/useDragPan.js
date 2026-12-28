@@ -18,17 +18,31 @@ export function useDragPan(externalRef = null) {
   });
 
   useEffect(() => {
+    let frame = null;
+    let left, top, target;
+    const applyPan = () => {
+      frame = null;
+      if (target !== targetRef.current || !panStateRef.current.active) return;
+      target.scrollLeft = left;
+      target.scrollTop = top;
+    };
     const handleMouseMove = (e) => {
-      const el = targetRef.current;
-      if (!panStateRef.current.active || !el) return;
-      const dx = e.clientX - panStateRef.current.startX;
-      const dy = e.clientY - panStateRef.current.startY;
-      el.scrollLeft = panStateRef.current.scrollLeft - dx;
-      el.scrollTop = panStateRef.current.scrollTop - dy;
+      const pan = panStateRef.current;
+      if (!pan.active || !targetRef.current) return;
+      target = targetRef.current;
+      left = pan.scrollLeft - (e.clientX - pan.startX);
+      top = pan.scrollTop - (e.clientY - pan.startY);
+      if (frame === null) frame = requestAnimationFrame(applyPan);
     };
 
     const stopPanning = () => {
       if (panStateRef.current.active) {
+        // Flush the last mousemove even if mouseup arrives before the next frame.
+        if (frame !== null) {
+          cancelAnimationFrame(frame);
+          applyPan();
+        }
+        target = null;
         panStateRef.current.active = false;
         setIsPanning(false);
       }
@@ -38,6 +52,7 @@ export function useDragPan(externalRef = null) {
     window.addEventListener('mouseup', stopPanning);
     window.addEventListener('blur', stopPanning);
     return () => {
+      if (frame !== null) cancelAnimationFrame(frame);
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', stopPanning);
       window.removeEventListener('blur', stopPanning);

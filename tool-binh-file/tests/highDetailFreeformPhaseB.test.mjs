@@ -38,7 +38,8 @@ const ENGINE_DIR = path.join(ROOT, 'resources', 'js', 'engine');
 const CUSTOMER_PDF = 'C:/Users/IT/.gemini/antigravity/brain/323f46ad-d309-45d0-9d9c-48c83acf02a9/.user_uploaded/media_1795607803864_b438afea.pdf';
 const FISH_BIN = 'C:/Users/IT/.gemini/antigravity/brain/323f46ad-d309-45d0-9d9c-48c83acf02a9/scratch/fish13_rgba.bin';
 const FISH_META = 'C:/Users/IT/.gemini/antigravity/brain/323f46ad-d309-45d0-9d9c-48c83acf02a9/scratch/fish13_meta.json';
-const OVERLAY_SVG_PATH = 'C:/Users/IT/.gemini/antigravity/brain/323f46ad-d309-45d0-9d9c-48c83acf02a9/phase_b_high_detail_overlay.svg';
+import { scratch } from './printFixtures.mjs';
+const OVERLAY_SVG_PATH = scratch + '/overlay.svg';
 const PT_TO_MM = 25.4 / 72;
 
 // 16 STILL-LOCKED files (bleedContourEngine.js was explicitly unlocked for Phase B detailMode='high')

@@ -35,16 +35,43 @@ function regionFocus(region) {
   return { xMm: region.minX, yMm: region.minY, wMm: region.maxX - region.minX, hMm: region.maxY - region.minY };
 }
 
-function closer(current, a, b, label) {
+// A separation along either axis is a lower bound on the Euclidean gap.
+function cannotImprove(x, y, gap) {
+  return gap && (gap.mm === 0 || x.minX - y.maxX >= gap.mm || y.minX - x.maxX >= gap.mm ||
+    x.minY - y.maxY >= gap.mm || y.minY - x.maxY >= gap.mm);
+}
+
+function closer(current, a, b, edgeCache, first, second) {
   const x = a.bounds;
   const y = b.bounds;
-  const lowerBound = Math.hypot(
+  if (cannotImprove(x, y, current)) return current;
+  if (current && Math.hypot(
     Math.max(0, x.minX - y.maxX, y.minX - x.maxX),
     Math.max(0, x.minY - y.maxY, y.minY - x.maxY),
-  );
-  if (current && lowerBound >= current.mm) return current;
-  const mm = polygonsInteriorOverlap(a.poly, x, b.poly, y) ? 0 : exactDisjointPolygonDistanceMm(a.poly, b.poly);
-  return !current || mm < current.mm ? { mm, label, focus: focusOf(a, b) } : current;
+  ) >= current.mm) return current;
+  const mm = polygonsInteriorOverlap(a.poly, x, b.poly, y) ? 0 : exactDisjointPolygonDistanceMm(a.poly, b.poly, edgeCache);
+  if (current && !(mm < current.mm)) return current;
+  const label = second === undefined ? first : `Tem #${first} và #${second}`;
+  return { mm, label, focus: focusOf(a, b) };
+}
+
+// Keep the original traversal order so ties select the same pair in the UI.
+const GROUP_SIZE = 16;
+function groupBounds(placements) {
+  const groups = [];
+  for (let i = 0; i < placements.length; i++) {
+    if (i % GROUP_SIZE === 0) groups.push({ minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity });
+    const box = groups[groups.length - 1];
+    for (const shape of [placements[i].cut, placements[i].bleed]) {
+      if (!shape) continue;
+      const b = shape.bounds;
+      box.minX = Math.min(box.minX, b.minX);
+      box.minY = Math.min(box.minY, b.minY);
+      box.maxX = Math.max(box.maxX, b.maxX);
+      box.maxY = Math.max(box.maxY, b.maxY);
+    }
+  }
+  return groups;
 }
 
 export function buildStickerSheetPreflight(plan) {
@@ -74,6 +101,8 @@ export function buildStickerSheetPreflight(plan) {
     const zones = (plan.previewPlan?.sheets?.[sheetIndex]?.quietZoneRectsMm || []).map((zone) => ({
       ...rectangle(zone.x, zone.y, zone.w, zone.h), corner: zone.corner,
     }));
+    const groups = groupBounds(placements);
+    const edgeCache = new WeakMap();
     let cutGap = null;
     let bleedGap = null;
     let markGap = null;
@@ -90,16 +119,22 @@ export function buildStickerSheetPreflight(plan) {
           outside.push({ label: `Tem #${a.number}`, focus: focusOf(a.cut) });
         }
       }
-      for (let j = 0; j < i; j++) {
-        const b = placements[j];
-        const label = `Tem #${b.number} và #${a.number}`;
-        if (a.cut && b.cut) cutGap = closer(cutGap, a.cut, b.cut, label);
-        if (a.bleed && b.bleed) bleedGap = closer(bleedGap, a.bleed, b.bleed, label);
+      for (let start = 0; start < i; start += GROUP_SIZE) {
+        const box = groups[start / GROUP_SIZE];
+        const checkCut = a.cut && !cannotImprove(a.cut.bounds, box, cutGap);
+        const checkBleed = a.bleed && !cannotImprove(a.bleed.bounds, box, bleedGap);
+        if (!checkCut && !checkBleed) continue;
+        const end = Math.min(i, start + GROUP_SIZE);
+        for (let j = start; j < end; j++) {
+          const b = placements[j];
+          if (checkCut && b.cut) cutGap = closer(cutGap, a.cut, b.cut, edgeCache, b.number, a.number);
+          if (checkBleed && b.bleed) bleedGap = closer(bleedGap, a.bleed, b.bleed, edgeCache, b.number, a.number);
+        }
       }
       const art = a.bleed || a.cut;
       if (art) for (const zone of zones) {
         const label = `Tem #${a.number} · bon ${zone.corner || ''}`.trim();
-        markGap = closer(markGap, art, zone, label);
+        markGap = closer(markGap, art, zone, edgeCache, label);
         const hit = polygonsInteriorOverlap(art.poly, art.bounds, zone.poly, zone.bounds) ? art
           : a.cut && a.cut !== art && polygonsInteriorOverlap(a.cut.poly, a.cut.bounds, zone.poly, zone.bounds) ? a.cut : null;
         if (hit) {

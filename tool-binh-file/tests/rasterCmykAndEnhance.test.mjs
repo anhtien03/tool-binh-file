@@ -149,3 +149,25 @@ test('CMYK-04: upscaleAndSharpenRgba2x doubles image dimensions cleanly and enha
     `Expected unsharp mask to boost step-edge contrast (${plainDelta} -> ${sharpDelta})`
   );
 });
+
+test('Missing TAC uses the selected profile and explicit limits still apply', () => {
+  for (const { id, tacLimit } of Object.values(CMYK_PROFILES)) {
+    const convert = tacLimitOverride => rgbByteToPrintCmykBytes(0, 0, 40, { profileId: id, tacLimitOverride });
+    for (const value of [null, undefined, '', ' ', NaN]) assert.deepEqual(convert(value), convert(tacLimit));
+    assert.notDeepEqual(convert(2.2), convert(tacLimit));
+    assert.deepEqual(convert('2.2'), convert(2.2));
+  }
+});
+
+test('Packed CMYK matches scalar conversion across runs and preserves late transparency', () => {
+  const input = Uint8Array.of(0,0,40,254, 0,0,40,255, 0,0,40,0, 0,1,40,120, 0,0,40,255);
+  for (const profileId of Object.keys(CMYK_PROFILES)) {
+    const options = { profileId };
+    const packed = convertRgbaBufferToCmykAndMask(input, 5, 1, options);
+    assert.deepEqual([...packed.alphaBytes], [254,255,0,120,255]);
+    for (let i = 0; i < 20; i += 4) {
+      assert.deepEqual([...packed.cmykBytes.slice(i, i+4)], rgbByteToPrintCmykBytes(...input.slice(i, i+3), options));
+    }
+    assert.equal(convertRgbaBufferToCmykAndMask(input, 2, 1, options).alphaBytes, null);
+  }
+});

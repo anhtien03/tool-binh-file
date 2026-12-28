@@ -9,9 +9,6 @@
  *    or if Worker instantiation is blocked by environment restrictions, producing 100% identical results.
  */
 
-import { packTrueShapeInterlock } from './trueShapeInterlockPacker.js';
-import { packHoneycombV1 } from './honeycombStickerPacker.js';
-import { packMultiShapeTrueNest } from './multiShapeTrueNestPacker.js';
 import { analyzePdfColorsAndStrokes } from './pdfColorEngine.js';
 
 export const WORKER_TASKS = Object.freeze({
@@ -199,7 +196,7 @@ function getOrSpawnWorker(customFactory = null) {
   return activeWorker;
 }
 
-async function executeFallbackInProcess(task, payload, onProgress) {
+async function executeFallbackInProcess(task, payload, onProgress, signal) {
   if (task === WORKER_TASKS.PACK_TRUESHAPE_INTERLOCK) {
     if (typeof onProgress === 'function') {
       onProgress({
@@ -209,6 +206,8 @@ async function executeFallbackInProcess(task, payload, onProgress) {
         percent: 35,
       });
     }
+    const { packTrueShapeInterlock } = await import('./trueShapeInterlockPacker.js');
+    if (signal?.aborted) throw createComputeAbortError();
     return packTrueShapeInterlock(payload || {});
   }
 
@@ -221,10 +220,14 @@ async function executeFallbackInProcess(task, payload, onProgress) {
         percent: 35,
       });
     }
+    const { packHoneycombV1 } = await import('./honeycombStickerPacker.js');
+    if (signal?.aborted) throw createComputeAbortError();
     return packHoneycombV1(payload || {});
   }
 
   if (task === WORKER_TASKS.PACK_MULTISHAPE_TRUENEST) {
+    const { packMultiShapeTrueNest } = await import('./multiShapeTrueNestPacker.js');
+    if (signal?.aborted) throw createComputeAbortError();
     return packMultiShapeTrueNest({
       ...(payload || {}),
       onProgress: (ev) => {
@@ -302,6 +305,8 @@ export async function runWorkerTask(
 
         if (signal && typeof signal.addEventListener === 'function') {
           onAbort = () => {
+            // A completed request may still have its listener until the next microtask.
+            if (!pendingRequests.has(reqId)) return;
             cancelActiveComputeWorker('Đã hủy tác vụ tính toán theo yêu cầu người dùng.');
           };
           signal.addEventListener('abort', onAbort, { once: true });
@@ -326,7 +331,7 @@ export async function runWorkerTask(
   if (signal?.aborted) {
     throw createComputeAbortError();
   }
-  const result = await executeFallbackInProcess(task, payload, onProgress);
+  const result = await executeFallbackInProcess(task, payload, onProgress, signal);
   if (signal?.aborted) {
     throw createComputeAbortError();
   }

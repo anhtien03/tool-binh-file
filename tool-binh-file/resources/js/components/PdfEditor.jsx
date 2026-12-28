@@ -1,3 +1,5 @@
+import { archiveStickerPages, restoreStickerPages } from '../engine/projectStickerPages.js';
+import { useWorkspaceFocus } from '../hooks/useWorkspaceFocus.js';
 import { desktop, saveAnchor, saveBatch, saveFile } from '../engine/desktopExport.js';
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import PdfCanvasPreview from './PdfCanvasPreview';
@@ -187,45 +189,15 @@ export default function PdfEditor() {
   const [showSettingsPanel, setShowSettingsPanel] = useState(true);
   const [showPagesSidebar, setShowPagesSidebar] = useState(true);
   const [isToolRailCollapsed, setIsToolRailCollapsed] = useState(true);
-  const [isFocusMode, setIsFocusMode] = useState(false);
+  const { isFocusMode, toggleFocusMode } = useWorkspaceFocus({
+    isToolRailCollapsed, showSettingsPanel, showPagesSidebar,
+    setIsToolRailCollapsed, setShowSettingsPanel, setShowPagesSidebar,
+  });
   const [studioMenuOpen, setStudioMenuOpen] = useState(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const [inspectorTab, setInspectorTab] = useState('basic'); // 'basic' | 'advanced'
   const inspectorScrollRef = useRef(null);
-  const preFocusStateRef = useRef(null);
   const [inspectedPageIndex, setInspectedPageIndex] = useState(null);
-
-  // Pure UI Focus Mode toggle (never touches geometry/imposition/BatchPlan state)
-  const toggleFocusMode = useCallback(() => {
-    if (!isFocusMode) {
-      preFocusStateRef.current = {
-        isToolRailCollapsed,
-        showSettingsPanel,
-        showPagesSidebar,
-      };
-      setIsFocusMode(true);
-    } else {
-      const snap = preFocusStateRef.current;
-      if (snap) {
-        setIsToolRailCollapsed(snap.isToolRailCollapsed);
-        setShowSettingsPanel(snap.showSettingsPanel);
-        setShowPagesSidebar(snap.showPagesSidebar);
-      }
-      setIsFocusMode(false);
-    }
-  }, [isFocusMode, isToolRailCollapsed, showSettingsPanel, showPagesSidebar]);
-
-  useEffect(() => {
-    if (!isFocusMode) return undefined;
-    const onKeyDown = (e) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        toggleFocusMode();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isFocusMode, toggleFocusMode]);
 
   const [exportColorMode, setExportColorMode] = useState(COLOR_TARGET_MODES.CMYK);
   const [exportCmykProfile, setExportCmykProfile] = useState('FOGRA39');
@@ -502,7 +474,7 @@ export default function PdfEditor() {
   const [v1PresetImportNote, setV1PresetImportNote] = useState('');
   const v1PresetImportRef = useRef(null);
   const [projectStatusNote, setProjectStatusNote] = useState('');
-  const projectImportInputRef = useRef(null);
+  const projectSavingRef = useRef(false);
   const [autoCropInk, setAutoCropInk] = useState(false);
   const [pageRangeExpr, setPageRangeExpr] = useState('');
   const [stickerAutoFillSheet, setStickerAutoFillSheet] = useState(true);
@@ -3668,6 +3640,8 @@ export default function PdfEditor() {
 
   // Phase 2: Save / Open .printkit Project Archive (manifest + source PDFs)
   const handleSavePrintKitProject = async () => {
+    if (loading || projectSavingRef.current) return;
+    projectSavingRef.current = true;
     setLoading(true);
     setError(null);
     try {
@@ -3676,28 +3650,14 @@ export default function PdfEditor() {
         if (!entry?.file) continue;
         const bytes = new Uint8Array(await entry.file.arrayBuffer());
         assets.push({
-          name: entry.file.name || 'document.pdf',
+          // Project archives filter transient PRINT/CUT outputs. Preserve inputs
+          // with those names by using a separate archive name and original label.
+          name: /^(PRINT|CUT)\.pdf$/i.test(entry.file.name) ? 'input_' + entry.file.name : entry.file.name || 'document.pdf',
           bytes,
           mimeType: entry.file.type || 'application/pdf',
         });
       }
-      let v1StickerArchive = null;
-      if (v1StickerPayload && v1StickerPayload.cleanArtworkBytes) {
-        assets.push({
-          name: '__v1_clean_artwork.png',
-          bytes: v1StickerPayload.cleanArtworkBytes,
-          mimeType: 'image/png',
-        });
-        v1StickerArchive = {
-          billingFeature: v1StickerPayload.billingFeature,
-          sourceFileName: v1StickerPayload.sourceFileName || 'tem.png',
-          sourceSizeMm: v1StickerPayload.sourceSizeMm || null,
-          bleedOffsetMm: v1StickerPayload.bleedOffsetMm || 2,
-          contoursMm: v1StickerPayload.contoursMm || [],
-          flatBleedColors: v1StickerPayload.flatBleedColors || null,
-          contourProvenance: v1StickerPayload.contourProvenance || null,
-        };
-      }
+      const v1StickerArchive = archiveStickerPages(v1StickerPayload, assets);
       let stickerBackArchive = null;
       if (stickerBackSource?.bytes) {
         const ext = (stickerBackSource.mimeType || '').includes('pdf') ? 'pdf' : 'png';
@@ -3815,8 +3775,10 @@ export default function PdfEditor() {
           settings,
           pageEdits: {
             orderIdByPage,
+            sourceNames: sourceFiles.filter(s => s.file).map(s => s.file.name),
             billingByFile: sourceFiles.filter(s=>s.file).map(s=>s.file.billingFeature||null),
             v1StickerArchive,
+            v1DisabledPageNums,
             stickerBackArchive,
           },
           runCounts: v1PageRunCounts,
@@ -3830,14 +3792,26 @@ export default function PdfEditor() {
         `${base}.printkit`
       );
       setProjectStatusNote(`Đã lưu dự án ${base}.printkit`);
-      setSuccess(true);
+      setSuccess(false);
     } catch (err) {
       console.error(err);
       setError(err?.message || 'Không thể lưu dự án (.printkit).');
     } finally {
+      projectSavingRef.current = false;
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    const saveProject = (event) => {
+      if (event.defaultPrevented || event.isComposing || event.altKey ||
+          !event.ctrlKey || !event.shiftKey || event.key.toLowerCase() !== 's') return;
+      event.preventDefault();
+      if (!event.repeat) void handleSavePrintKitProject();
+    };
+    window.addEventListener('keydown', saveProject);
+    return () => window.removeEventListener('keydown', saveProject);
+  }, [handleSavePrintKitProject]);
 
   const handleOpenPrintKitProject = async (file) => {
     if (!file) return;
@@ -3848,6 +3822,33 @@ export default function PdfEditor() {
       const unpacked = unpackPrintKitProject(zipBytes);
       if (!unpacked?.ok) {
         throw new Error(unpacked?.error || 'Tệp dự án .printkit không hợp lệ.');
+      }
+      // Decode all assets first so a broken archive leaves the current work intact.
+      const restoredAssets = unpacked.assets;
+      if (restoredAssets.length !== unpacked.manifest.assets?.length) {
+        throw new Error('Dự án không đủ tệp nguồn.');
+      }
+      const edits = unpacked.manifest.pageEdits || {};
+      const { payload, artwork } = await restoreStickerPages(edits.v1StickerArchive, restoredAssets);
+      const backMeta = edits.stickerBackArchive;
+      const backArtAsset = backMeta && restoredAssets.find(asset =>
+        asset.name === '__v1_back_artwork.png' || asset.name === '__v1_back_artwork.pdf');
+      const pdfAssets = restoredAssets.filter(asset => asset !== backArtAsset && !artwork.has(asset.name));
+      let backSource = null;
+      if (backMeta) {
+        if (!backArtAsset) throw new Error('Dự án thiếu tệp mặt sau.');
+        let img = null;
+        if (!(backMeta.mimeType || '').includes('pdf')) {
+          const url = URL.createObjectURL(new Blob([backArtAsset.bytes], { type: backMeta.mimeType || 'image/png' }));
+          try {
+            img = new Image();
+            img.src = url;
+            await img.decode();
+          } finally {
+            URL.revokeObjectURL(url);
+          }
+        }
+        backSource = { ...backMeta, bytes: backArtAsset.bytes, img };
       }
       resetFileDerivedWorkspaceState(null, { resetTrimOverrides: false });
       const s = unpacked.manifest?.settings || {};
@@ -3977,59 +3978,17 @@ export default function PdfEditor() {
         setOrderIdByPage(unpacked.manifest.pageEdits.orderIdByPage);
       }
 
-      const restoredAssets = Array.isArray(unpacked.assets) ? unpacked.assets : [];
-      const v1Meta = unpacked.manifest?.pageEdits?.v1StickerArchive || null;
-      const backMeta = unpacked.manifest?.pageEdits?.stickerBackArchive || null;
-      const pdfAssets = [];
-      let v1ArtAsset = null;
-      let backArtAsset = null;
-
-      for (const asset of restoredAssets) {
-        if (asset.name === '__v1_clean_artwork.png') v1ArtAsset = asset;
-        else if (asset.name === '__v1_back_artwork.png' || asset.name === '__v1_back_artwork.pdf') backArtAsset = asset;
-        else pdfAssets.push(asset);
-      }
-
-      if (v1Meta && v1ArtAsset?.bytes) {
-        const blob = new Blob([v1ArtAsset.bytes], { type: 'image/png' });
-        const url = URL.createObjectURL(blob);
-        const img = new Image();
-        img.src = url;
-        await new Promise((res) => { img.onload = res; img.onerror = res; });
-        const c = document.createElement('canvas');
-        c.width = img.width || 100;
-        c.height = img.height || 100;
-        c.getContext('2d').drawImage(img, 0, 0);
-        URL.revokeObjectURL(url);
-        setV1StickerPayload({
-          ...v1Meta,
-          cleanArtworkCanvas: c,
-          cleanArtworkBytes: v1ArtAsset.bytes,
-        });
-      }
-
-      if (backMeta && backArtAsset?.bytes) {
-        let backImg = null;
-        if (!(backMeta.mimeType || '').includes('pdf')) {
-          const blob = new Blob([backArtAsset.bytes], { type: backMeta.mimeType || 'image/png' });
-          const url = URL.createObjectURL(blob);
-          backImg = new Image();
-          backImg.src = url;
-          await new Promise((res) => { backImg.onload = res; backImg.onerror = res; });
-          URL.revokeObjectURL(url);
-        }
-        setStickerBackSource({
-          ...backMeta,
-          bytes: backArtAsset.bytes,
-          img: backImg,
-        });
-      }
-
+      setV1StickerPayload(payload);
+      setV1DisabledPageNums(unpacked.manifest?.pageEdits?.v1DisabledPageNums || {});
+      setStickerBackSource(backSource);
+      setZoom(1);
+      setAwaitingStickerLayout(false);
+      if (!pdfAssets.length) setSourceFiles([]);
       if (pdfAssets.length > 0) {
         const rehydrated = pdfAssets.map((asset, idx) => {
           const restoredFile = new File(
             [asset.bytes],
-            asset.name || `restored-${idx + 1}.pdf`,
+            edits.sourceNames?.[idx] || asset.name || `restored-${idx + 1}.pdf`,
             { type: asset.mimeType || 'application/pdf' }
           );
           restoredFile.billingFeature=unpacked.manifest?.pageEdits?.billingByFile?.[idx];
@@ -4042,7 +4001,7 @@ export default function PdfEditor() {
       }
       setCurrentSheetIndex(0);
       setProjectStatusNote(`Đã mở dự án ${file.name} (${restoredAssets.length} tệp)`);
-      setSuccess(true);
+      setSuccess(false);
     } catch (err) {
       console.error(err);
       setError(err?.message || 'Không thể mở dự án (.printkit).');
@@ -4172,12 +4131,18 @@ export default function PdfEditor() {
             <span className="hidden lg:inline whitespace-nowrap">{sourceFiles.length > 0 ? 'Mở file khác' : 'Mở file'}</span>
             <input
               type="file"
-              accept=".pdf,application/pdf,.png,.jpg,.jpeg,image/png,image/jpeg"
+              accept=".pdf,application/pdf,.png,.jpg,.jpeg,image/png,image/jpeg,.printkit"
               multiple
               className="hidden"
               onChange={(e) => {
                 if (e.target.files?.length) {
                   const list = Array.from(e.target.files);
+                  if (list.some(file => /\.printkit$/i.test(file.name))) {
+                    e.target.value = '';
+                    if (list.length !== 1) setError('Vui lòng mở riêng từng dự án .printkit.');
+                    else if (!loading) void handleOpenPrintKitProject(list[0]);
+                    return;
+                  }
                   const allImages = list.every((f) => /\.(png|jpe?g)$/i.test(f.name) || /^image\/(png|jpeg)$/i.test(f.type));
                   if (!allImages) {
                     resetFileDerivedWorkspaceState(e.target.files[0], { resetTrimOverrides: true });

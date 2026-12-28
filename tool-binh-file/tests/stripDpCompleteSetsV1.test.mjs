@@ -18,8 +18,8 @@ import { buildRigidMatrixMm, applyRigidMatrixMm } from '../resources/js/engine/b
 import { sampleLocalContourToPolygonMm, polygonMinDistanceMm } from '../resources/js/engine/trueShapeInterlockPacker.js';
 import { computeParametricMarkLayout, SAFE_ZONE_CORNER_STYLES } from '../resources/js/engine/parametricMarkGeometry.js';
 
-const ARTIFACT_DIR = 'C:/Users/ACER/.gemini/antigravity/brain/7e28e361-28c5-49ca-8ac2-cb029626689e';
-const FIXTURE_20TEM = process.env.PRINTKIT_20_PNG || path.join(ARTIFACT_DIR, 'scratch', 'input_20tem.png');
+import { stickerPng } from './printFixtures.mjs';
+const FIXTURE_20TEM = stickerPng(20);
 const PT_TO_MM = 25.4 / 72;
 
 function crc32(bytes) {
@@ -184,7 +184,7 @@ test('ACCEPTANCE-20TEM: 330x390mm, margin 10mm, circle5mm@10mm, bleed 2mm, CUT>=
   assert.equal(contoursMm.length, 20, `Expected 20 contours, got ${contoursMm.length}`);
 
   const v1Payload = {
-    sourceFileName: '76a94615-5b74-4dba-9941-a5b0d741ba45.png',
+    sourceFileName: path.basename(FIXTURE_20TEM),
     cleanArtworkBytes: new Uint8Array(pngBytes),
     sourceSizeMm: { w: widthMm, h: heightMm },
     bleedOffsetMm: 2.0,

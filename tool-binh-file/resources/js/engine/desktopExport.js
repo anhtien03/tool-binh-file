@@ -1,3 +1,4 @@
+import { buildExportFrame } from './exportFrame.js';
 const native=typeof window!=='undefined'&&window.__TAURI_INTERNALS__;
 export const desktop=Boolean(native);
 let busy=false;
@@ -39,9 +40,7 @@ export async function saveFile(name,bytes,feature){
  try{
   if(!(bytes?.byteLength||bytes?.size))throw Error('File xuất trống.');
   const meta=new TextEncoder().encode(JSON.stringify({job:feature,name:name.replace(/[\\/:*?"<>|]/g,'_')}));
-  const head=new Uint8Array(4);
-  new DataView(head.buffer).setUint32(0,meta.length,true);
-  const data=await new Blob([head,meta,bytes]).arrayBuffer();
+  const data=await buildExportFrame(meta,bytes);
   const {token,cost,account}=await native.invoke('quote_export',data);
   show(account);
   if(cost&&!window.confirm('Xuất '+name+' · '+cost+' Credit. Sau khi lưu thành công còn '+(account.available-cost)+' Credit.')){

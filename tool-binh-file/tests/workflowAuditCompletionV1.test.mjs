@@ -1,3 +1,4 @@
+import { decalPdf } from './decalFixture.mjs';
 /**
  * PrintKit V1 — Đợt 2 Workflow Audit Completion Verification (W2-01..W2-06)
  *
@@ -34,7 +35,7 @@ import {
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const ENGINE_DIR = path.join(ROOT, 'resources', 'js', 'engine');
-const REAL_PDF = 'C:/Users/IT/Downloads/Decal sticker pdf.pdf';
+const REAL_PDF = decalPdf;
 
 const TINY_PNG_BYTES = Uint8Array.from(
   Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==', 'base64')
@@ -57,7 +58,7 @@ const LOCKED_17 = {
   'impositionEngine.js': 'b457b8b01b711dd72fe25b14341298fd1aa2251ebedefc73985c1885f8f27f01',
   'pdfExporter.js': 'a77d15366d0fa35331046d01f9e1060e237a662d776cb75aff7d7a69f5ce1edd',
   'productionPlanningH1.js': '6e18440012c59908aad8967163d93db1ead2c8460012a8cb3493bb2709e30b27',
-  'bleedContourEngine.js': '6dd05b05c95e7fcc5212e60489dc3048864cb2263d80902336b4101e12a598cd',
+  'bleedContourEngine.js': 'ecb47daac847967802a591da2339035a5873b2e247d43160cdb0d630fc37b924',
 };
 
 function makeStore() {
@@ -339,7 +340,21 @@ test('W2-03: stickerLayout (simple 0° vs optimal 0°/90°), collation (S&R vs N
   assert.equal(pSimple.summary.rotationDeg, 0);
   assert.equal(pSimple.summary.stickersPerSheet, 21);
   assert.equal(pOptimal.summary.rotationDeg, 90, 'Optimal must pick 90° when 90° fits more stickers');
-  assert.equal(pOptimal.summary.stickersPerSheet, 24);
+  // A 10 mm user margin permits the notched safe zone to fit a ninth row.
+  // With 17.5 mm margins and unequal gutters the uniform 3 x 8 grid still fits 24.
+  const rigid = await buildV1StickerTabPlan({
+    v1Payload: rectPayload,
+    config: { ...rectCfg, stickerLayout: 'optimal', gutterY: 2.1, marginTop: 17.5, marginBottom: 17.5,
+      marginLeft: 17.5, marginRight: 17.5 },
+    resourceStore: makeStore(),
+  });
+  assert.equal(rigid.summary.stickersPerSheet, 24);
+  assert.equal(rigid.summary.rotationDeg, 90);
+  assert.equal(pOptimal.summary.geometryStatus, 'GEOMETRY_SAFE');
+  for (const p of pOptimal.previewPlan.sheets[0].placements) {
+    assert.ok(p.x >= 10 && p.y >= 10 && p.x + 95 <= 320 && p.y + 38 <= 380);
+  }
+  assert.equal(pOptimal.summary.stickersPerSheet, 27);
   assert.equal(pOptimal.checkpoint.batchPlan.impositionPlan.sheets[0].placements[0].rotationDeg, 90);
 
   // Verify rotated 90° batch exports cleanly and PASSES post-export CUT verification!
@@ -349,7 +364,7 @@ test('W2-03: stickerLayout (simple 0° vs optimal 0°/90°), collation (S&R vs N
     verifyEachCutPage: true,
   });
   assert.equal(rotBundle.cutPageFiles[0].verification.status, 'PASS');
-  assert.equal(rotBundle.cutPageFiles[0].placementCount, 24);
+  assert.equal(rotBundle.cutPageFiles[0].placementCount, 27);
 
   // 2. collation: stepAndRepeat (2 separate sheets) vs sequential (N-Up Multi-SKU on 1 shared sheet)
   const twoSkuPayload = {
