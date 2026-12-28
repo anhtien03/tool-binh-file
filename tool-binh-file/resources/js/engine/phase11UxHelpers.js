@@ -191,3 +191,179 @@ export function formatBleedMetadataNotice({ missingPageNums = [], missingCount =
     message: `${where} chưa khai báo khung tràn lề (TrimBox/BleedBox). Chưa đủ cơ sở kết luận thiếu nền — hãy kiểm tra mép cắt trong Bù xén trước khi xuất.`,
   };
 }
+
+/**
+ * Phase 11 — Đợt 2: Build a deterministic layout signature so Preflight knows when
+ * paper size, margins, gutters, duplex mode, or source file changed after an inspection.
+ */
+export function buildPreflightLayoutSignature(ctx = {}) {
+  const num = (v) => (Number.isFinite(Number(v)) ? Math.round(Number(v) * 100) / 100 : '');
+  return [
+    String(ctx.fileName || '').trim(),
+    num(ctx.fileSize),
+    String(ctx.activeStudio || ''),
+    String(ctx.paperSizeKey || ''),
+    num(ctx.sheetW),
+    num(ctx.sheetH),
+    String(ctx.orientation || ''),
+    String(ctx.duplexMode || ''),
+    num(ctx.marginTop),
+    num(ctx.marginRight),
+    num(ctx.marginBottom),
+    num(ctx.marginLeft),
+    num(ctx.gutterX),
+    num(ctx.gutterY),
+    num(ctx.totalSheets),
+  ].join('|');
+}
+
+/**
+ * Evaluate whether a Preflight report matches the current layout version and completed cleanly.
+ * Never allows reporting "Đạt" if the scan was cancelled, errored, or belongs to an older layout.
+ */
+export function evaluatePreflightStaleness(report, currentContext = {}) {
+  if (!report) {
+    return { state: 'none', isStale: false, canConcludePass: false, message: '' };
+  }
+  if (report.status === 'cancelled' || report.status === 'error' || report.incomplete) {
+    return {
+      state: 'incomplete',
+      isStale: true,
+      canConcludePass: false,
+      message:
+        report.status === 'error'
+          ? `Bước kiểm tra gặp lỗi (${report.errorMessage || 'không rõ nguyên nhân'}) — chưa thể kết luận đạt chuẩn. Hãy chạy kiểm tra lại.`
+          : 'Bước kiểm tra chưa hoàn tất hoặc đã bị hủy — chưa thể kết luận đạt chuẩn. Hãy chạy kiểm tra lại.',
+    };
+  }
+  const currentSig = currentContext?.signature || '';
+  if (report.layoutSignature && currentSig && report.layoutSignature !== currentSig) {
+    const prevLabel = report.layoutLabel ? ` (${report.layoutLabel})` : '';
+    const nextLabel = currentContext?.label ? ` → ${currentContext.label}` : '';
+    return {
+      state: 'stale',
+      isStale: true,
+      canConcludePass: false,
+      message: `Khổ giấy hoặc thông số bố cục đã thay đổi${prevLabel}${nextLabel}. Kết quả cũ cần kiểm tra lại để khớp bản xem trước mới.`,
+    };
+  }
+  return { state: 'fresh', isStale: false, canConcludePass: true, message: '' };
+}
+
+/**
+ * Determine whether the last Sticker export snapshot belongs to an outdated layout signature.
+ */
+export function isExportResultStale(lastExport, currentSignature) {
+  if (!lastExport || !currentSignature) return false;
+  if (!lastExport.previewParitySignature) return false;
+  return lastExport.previewParitySignature !== currentSignature;
+}
+
+/**
+ * Format a clear Vietnamese report for partial or failed multi-file exports.
+ * Never claims full completion when only some files succeeded.
+ */
+export function formatPartialExportSummary({ succeeded = [], failed = [], pending = [] } = {}) {
+  const total = succeeded.length + failed.length + pending.length;
+  if (failed.length === 0 && pending.length === 0) {
+    return {
+      complete: true,
+      message: `Đã xuất đầy đủ ${succeeded.length}/${total} tệp.`,
+    };
+  }
+  const parts = [];
+  if (succeeded.length > 0) {
+    parts.push(`Đã tạo (${succeeded.length}): ${succeeded.map((f) => f.fileName).join(', ')}`);
+  }
+  if (failed.length > 0) {
+    const failDesc = failed
+      .map((f) => `${f.fileName}${f.reason ? ` (${f.reason})` : ''}`)
+      .join(', ');
+    parts.push(`Thất bại (${failed.length}): ${failDesc}`);
+  }
+  if (pending.length > 0) {
+    parts.push(`Chưa tạo (${pending.length}): ${pending.map((f) => f.fileName).join(', ')}`);
+  }
+  return {
+    complete: false,
+    message: `Xuất chưa hoàn tất (${succeeded.length}/${total} tệp). ${parts.join('. ')}. Vui lòng kiểm tra và thử xuất lại.`,
+  };
+}
+
+/**
+ * Execute sequential file deliveries and report exact succeeded / failed / pending files.
+ * Also enforces required roles (e.g. ['print', 'cut']) so a pair export never reports success
+ * if only the print file was produced.
+ */
+export async function runSequentialFileExports(
+  items = [],
+  deliverFn,
+  { requiredRoles = [], continueOnError = false, abortOnMissingRole = false } = {}
+) {
+  const succeeded = [];
+  const failed = [];
+  const pending = [];
+
+  for (const role of requiredRoles) {
+    const hasRole = items.some((it) => it?.role === role && it?.bytes?.byteLength > 0);
+    if (!hasRole) {
+      failed.push({
+        fileName: role === 'cut' ? 'File BẾ (.AI)' : role === 'print' ? 'File IN (.PDF)' : `Tệp ${role}`,
+        role,
+        reason: role === 'cut' ? 'Không tạo được dữ liệu khuôn bế' : 'Không tạo được dữ liệu file xuất',
+      });
+    }
+  }
+
+  let aborted = abortOnMissingRole && failed.length > 0;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (aborted) {
+      pending.push({ fileName: item.fileName, role: item.role || 'file' });
+      continue;
+    }
+    try {
+      if (!item?.bytes?.byteLength) {
+        throw new Error('Dữ liệu tệp trống');
+      }
+      await deliverFn(item, i);
+      succeeded.push({ fileName: item.fileName, role: item.role || 'file' });
+    } catch (err) {
+      failed.push({
+        fileName: item?.fileName || `Tệp #${i + 1}`,
+        role: item?.role || 'file',
+        reason: err?.message || 'Lỗi khi lưu tệp',
+      });
+      if (!continueOnError) {
+        aborted = true;
+      }
+    }
+  }
+
+  const summary = formatPartialExportSummary({ succeeded, failed, pending });
+  return {
+    complete: summary.complete,
+    succeeded,
+    failed,
+    pending,
+    summaryMessage: summary.message,
+  };
+}
+
+/**
+ * Compare critical settings/data before saving and after reopening a .printkit project archive.
+ */
+export function diffProjectRoundTrip(before = {}, after = {}, keys = null) {
+  const checkKeys = Array.isArray(keys) && keys.length > 0
+    ? keys
+    : [...new Set([...Object.keys(before || {}), ...Object.keys(after || {})])];
+  const mismatches = [];
+  for (const key of checkKeys) {
+    const a = before?.[key];
+    const b = after?.[key];
+    if (JSON.stringify(a) !== JSON.stringify(b)) {
+      mismatches.push({ key, before: a, after: b });
+    }
+  }
+  return { ok: mismatches.length === 0, mismatches };
+}

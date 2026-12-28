@@ -12,6 +12,9 @@ import {
   captureStickerReturnSnapshot,
   resolveStickerReturnRestoration,
   formatBleedMetadataNotice,
+  buildPreflightLayoutSignature,
+  isExportResultStale,
+  runSequentialFileExports,
 } from '../engine/phase11UxHelpers.js';
 
 const DielineStudio = React.lazy(() => import('./DielineStudio'));
@@ -151,7 +154,6 @@ import {
   getDuplexFlipInstruction,
   detectCoverFileIndices,
 } from '../engine/bookletImpositionExtension';
-import { exportBookletJobTicketPdf } from '../engine/bookletJobTicketExporter';
 import {
   downloadPrintKitProject,
   unpackPrintKitProject,
@@ -190,6 +192,12 @@ function StudioSuspenseFallback() {
 export default function PdfEditor() {
   // --- Top-Level Navigation ('viewer' | 'library' | 'dieline' | 'namecard' | 'sticker' | 'booklet' | 'bleed' | 'resize' | 'organizer' | 'crop' | 'trimShift' | 'overlay' | 'headerFooter' | 'split' | 'insertPages' | 'pdfOverlay' | 'flipShuffle') ---
   const [activeStudio, setActiveStudio] = useState('viewer');
+  const lastNonGuideStudioRef = useRef('viewer');
+  useEffect(() => {
+    if (activeStudio && activeStudio !== 'guide') {
+      lastNonGuideStudioRef.current = activeStudio;
+    }
+  }, [activeStudio]);
   const [selectedTemplateId, setSelectedTemplateId] = useState('ste');
   const [toolSearch, setToolSearch] = useState('');
   const [showSettingsPanel, setShowSettingsPanel] = useState(true);
@@ -2928,10 +2936,12 @@ export default function PdfEditor() {
       };
       const printFiles = rawPrintFiles.map((pf, idx) => ({
         ...pf,
+        role: 'print',
         fileName: formatPairFileName(pf, 'print', rawPrintFiles.length, idx),
       }));
       const cutFiles = rawCutFiles.map((cf, idx) => ({
         ...cf,
+        role: 'cut',
         fileName: formatPairFileName(cf, 'cut', rawCutFiles.length, idx),
       }));
       const allPairFiles = [...printFiles, ...cutFiles];
@@ -2939,33 +2949,47 @@ export default function PdfEditor() {
         throw new Error('Không tạo được cặp File In (.pdf giữ layer) và Khuôn Bế (.ai).');
       }
 
-      const pairLinks = [];
-      for (let i = 0; i < allPairFiles.length; i++) {
-        const pf = allPairFiles[i];
+      const pairLinks = allPairFiles.map((pf, i) => {
         const blob = new Blob([pf.bytes], { type: 'application/pdf' });
         const url = window.URL.createObjectURL(blob);
-        pairLinks.push({
+        return {
           billingFeature: exportFeature('pair'),
           pageNumber: pf.pageNumber || i + 1,
           fileName: pf.fileName,
+          role: pf.role,
           bytes: pf.bytes,
           url,
           sizeKb: Math.max(1, Math.round((pf.bytes?.byteLength || 0) / 1024)),
-        });
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = pf.fileName;
-        a.rel = 'noopener';
-        document.body.appendChild(a);
-        if(!desktop)a.click(); else if(i===0)await saveBatch(allPairFiles,exportFeature('pair'));
-        a.remove();
-        if (i < allPairFiles.length - 1) {
-          await new Promise((r) => setTimeout(r, 320));
-        }
-      }
+        };
+      });
+
+      const exportOutcome = desktop
+        ? await runSequentialFileExports(
+            allPairFiles,
+            async (_pf, idx) => {
+              if (idx === 0) await saveBatch(allPairFiles, exportFeature('pair'));
+            },
+            { requiredRoles: ['print', 'cut'], abortOnMissingRole: true }
+          )
+        : await runSequentialFileExports(
+            pairLinks,
+            async (lnk, idx) => {
+              const a = document.createElement('a');
+              a.href = lnk.url;
+              a.download = lnk.fileName;
+              a.rel = 'noopener';
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+              if (idx < pairLinks.length - 1) {
+                await new Promise((r) => setTimeout(r, 320));
+              }
+            },
+            { requiredRoles: ['print', 'cut'] }
+          );
 
       setV1LastExport({
-        status: bundle.finalCheck?.status || 'PASS',
+        status: exportOutcome.complete ? bundle.finalCheck?.status || 'PASS' : 'PARTIAL',
         finalCheck: bundle.finalCheck || null,
         postExportVerification: bundle.postExportVerification || null,
         geometryReport: bundle.geometryReport || null,
@@ -2975,9 +2999,15 @@ export default function PdfEditor() {
         cutSplitCount: cutFiles.length,
         aiDownloadLinks: pairLinks,
         exportKind: 'sop_pair',
+        partialFailure: exportOutcome.complete ? null : exportOutcome,
         warnings: bundle.finalCheck?.warnings || [],
       });
-      setSuccess(true);
+      if (!exportOutcome.complete) {
+        setSuccess(false);
+        setError(exportOutcome.summaryMessage);
+      } else {
+        setSuccess(true);
+      }
     } catch (err) {
       console.error(err);
       setError(err?.message || 'Xuất cặp File Chuẩn Xưởng (.PDF + .AI) bị chặn.');
@@ -3032,32 +3062,37 @@ export default function PdfEditor() {
           if (!aiFiles || aiFiles.length === 0) {
             throw new Error('Không tạo được dữ liệu file .ai phân lớp.');
           }
-          const aiLinks = [];
-          for (let i = 0; i < aiFiles.length; i++) {
-            const af = aiFiles[i];
+          const aiLinks = aiFiles.map((af, i) => {
             const blob = new Blob([af.bytes], { type: 'application/pdf' });
             const url = window.URL.createObjectURL(blob);
-            aiLinks.push({
+            return {
               billingFeature: exportFeature('ai'),
               pageNumber: af.pageNumber || i + 1,
               fileName: af.fileName,
+              role: 'cut',
               bytes: af.bytes,
               url,
               sizeKb: Math.max(1, Math.round((af.bytes?.byteLength || 0) / 1024)),
-            });
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = af.fileName;
-            a.rel = 'noopener';
-            document.body.appendChild(a);
-            if(!desktop)a.click(); else if(i===0)await saveBatch(aiFiles,exportFeature(stickerRole));
-            a.remove();
-            if (i < aiFiles.length - 1) {
-              await new Promise((r) => setTimeout(r, 350));
-            }
-          }
+            };
+          });
+          const aiOutcome = desktop
+            ? await runSequentialFileExports(aiFiles, async (_af, idx) => {
+                if (idx === 0) await saveBatch(aiFiles, exportFeature(stickerRole));
+              })
+            : await runSequentialFileExports(aiLinks, async (lnk, idx) => {
+                const a = document.createElement('a');
+                a.href = lnk.url;
+                a.download = lnk.fileName;
+                a.rel = 'noopener';
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                if (idx < aiLinks.length - 1) {
+                  await new Promise((r) => setTimeout(r, 350));
+                }
+              });
           setV1LastExport({
-            status: bundle.finalCheck?.status || 'PASS',
+            status: aiOutcome.complete ? bundle.finalCheck?.status || 'PASS' : 'PARTIAL',
             finalCheck: bundle.finalCheck || null,
             postExportVerification: bundle.postExportVerification || null,
             geometryReport: bundle.geometryReport || null,
@@ -3067,27 +3102,39 @@ export default function PdfEditor() {
             cutSplitCount: aiFiles.length,
             aiDownloadLinks: aiLinks,
             exportKind: 'ai',
+            partialFailure: aiOutcome.complete ? null : aiOutcome,
             warnings: bundle.finalCheck?.warnings || [],
           });
-        } else if (stickerRole === 'cut') {
-          for (let i = 0; i < bundle.cutPageFiles.length; i++) {
-            const pf = bundle.cutPageFiles[i];
-            const blob = new Blob([pf.bytes], { type: 'application/pdf' });
-            const url = window.URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download =
-              bundle.cutPageFiles.length > 1 ? pf.fileName : `PrintKitV1_FileBe_${base}.pdf`;
-            document.body.appendChild(a);
-            if(!desktop)a.click(); else if(i===0)await saveBatch(bundle.cutPageFiles,exportFeature(stickerRole));
-            a.remove();
-            setTimeout(() => window.URL.revokeObjectURL(url), 5000);
-            if (i < bundle.cutPageFiles.length - 1) {
-              await new Promise((r) => setTimeout(r, 180));
-            }
+          if (!aiOutcome.complete) {
+            setError(aiOutcome.summaryMessage);
+            return;
           }
+        } else if (stickerRole === 'cut') {
+          const cutItems = bundle.cutPageFiles.map((pf) => ({
+            ...pf,
+            role: 'cut',
+            fileName: bundle.cutPageFiles.length > 1 ? pf.fileName : `PrintKitV1_FileBe_${base}.pdf`,
+          }));
+          const cutOutcome = desktop
+            ? await runSequentialFileExports(cutItems, async (_pf, idx) => {
+                if (idx === 0) await saveBatch(bundle.cutPageFiles, exportFeature(stickerRole));
+              })
+            : await runSequentialFileExports(cutItems, async (pf, idx) => {
+                const blob = new Blob([pf.bytes], { type: 'application/pdf' });
+                const url = window.URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = pf.fileName;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => window.URL.revokeObjectURL(url), 5000);
+                if (idx < cutItems.length - 1) {
+                  await new Promise((r) => setTimeout(r, 180));
+                }
+              });
           setV1LastExport({
-            status: bundle.finalCheck?.status || 'PASS',
+            status: cutOutcome.complete ? bundle.finalCheck?.status || 'PASS' : 'PARTIAL',
             finalCheck: bundle.finalCheck || null,
             postExportVerification: bundle.postExportVerification || null,
             geometryReport: bundle.geometryReport || null,
@@ -3096,8 +3143,13 @@ export default function PdfEditor() {
             previewParity: bundle.previewParity || null,
             cutSplitCount: bundle.cutPageFiles.length,
             exportKind: 'cut',
+            partialFailure: cutOutcome.complete ? null : cutOutcome,
             warnings: bundle.finalCheck?.warnings || [],
           });
+          if (!cutOutcome.complete) {
+            setError(cutOutcome.summaryMessage);
+            return;
+          }
         } else {
           let finalPrintBytes = bundle.printPdfBytes;
           let printFileName = `PrintKitV1_FileIn_${base}.pdf`;
@@ -3593,6 +3645,7 @@ export default function PdfEditor() {
         ? activeBookletPaperPreset.labelVi
         : `Tùy chỉnh (${Number(bookletPaperThicknessMm || 0.1).toFixed(3)} mm)`;
 
+      const { exportBookletJobTicketPdf } = await import('../engine/bookletJobTicketExporter');
       const ticketRes = await exportBookletJobTicketPdf({
         jobTitle: 'Lệnh Bình Sách & Gia Công Sau In',
         sourceFileName: sourceFiles[0]?.file?.name || 'booklet.pdf',
@@ -3773,6 +3826,14 @@ export default function PdfEditor() {
         stickerBackOffsetYmm,
         stickerKnifeRole,
         v1RepeatCompleteSets,
+        v1BleedPolicy,
+        stickerAutoFillSheet,
+        stickerQtyInput,
+        toolpathPreset,
+        exportColorMode,
+        exportCmykProfile,
+        exportPreserveK100,
+        currentSheetIndex,
         productionTarget,
         activeMachineChoice,
       };
@@ -3975,6 +4036,13 @@ export default function PdfEditor() {
       if (s.stickerBackOffsetYmm != null) setStickerBackOffsetYmm(Number(s.stickerBackOffsetYmm) || 0);
       if (s.stickerKnifeRole) setStickerKnifeRole(s.stickerKnifeRole);
       if (typeof s.v1RepeatCompleteSets === 'boolean') setV1RepeatCompleteSets(s.v1RepeatCompleteSets);
+      if (s.v1BleedPolicy) setV1BleedPolicy(s.v1BleedPolicy);
+      if (typeof s.stickerAutoFillSheet === 'boolean') setStickerAutoFillSheet(s.stickerAutoFillSheet);
+      if (typeof s.stickerQtyInput === 'string') setStickerQtyInput(s.stickerQtyInput);
+      if (s.toolpathPreset) setToolpathPreset(s.toolpathPreset);
+      if (s.exportColorMode) setExportColorMode(s.exportColorMode);
+      if (s.exportCmykProfile) setExportCmykProfile(s.exportCmykProfile);
+      if (typeof s.exportPreserveK100 === 'boolean') setExportPreserveK100(s.exportPreserveK100);
       if (s.productionTarget) setProductionTarget(s.productionTarget);
       if (s.activeMachineChoice) setActiveMachineChoice(s.activeMachineChoice);
 
@@ -4006,7 +4074,7 @@ export default function PdfEditor() {
         });
         setSourceFiles(rehydrated);
       }
-      setCurrentSheetIndex(0);
+      setCurrentSheetIndex(Math.max(0, Number(s.currentSheetIndex) || 0));
       setProjectStatusNote(`Đã mở dự án ${file.name} (${restoredAssets.length} tệp)`);
       setSuccess(false);
     } catch (err) {
@@ -4213,8 +4281,9 @@ export default function PdfEditor() {
           <button
             type="button"
             onClick={() => {
-              setActiveStudio((prev) => (prev === 'guide' ? 'viewer' : 'guide'));
-              setShowSettingsPanel(false);
+              const target = activeStudio === 'guide' ? (lastNonGuideStudioRef.current || 'viewer') : 'guide';
+              setActiveStudio(target);
+              setShowSettingsPanel(target !== 'viewer' && target !== 'library' && target !== 'guide');
             }}
             title="Hướng dẫn nhanh sử dụng PrintKit trong 5 bước"
             className={`h-8 px-2.5 rounded-md border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors shrink-0 ${
@@ -4295,6 +4364,13 @@ export default function PdfEditor() {
         <React.Suspense fallback={<StudioSuspenseFallback />}>
         {activeStudio === 'guide' && (
           <QuickGuideStudio
+            contextStudio={lastNonGuideStudioRef.current}
+            isDuplexActive={duplexMode !== 'simplex'}
+            onClose={() => {
+              const target = lastNonGuideStudioRef.current || 'viewer';
+              setActiveStudio(target);
+              setShowSettingsPanel(target !== 'viewer' && target !== 'library' && target !== 'guide');
+            }}
             onOpenStudio={(studioId) => {
               setActiveStudio(studioId);
               setShowSettingsPanel(studioId !== 'viewer' && studioId !== 'library' && studioId !== 'guide');
@@ -4662,6 +4738,26 @@ export default function PdfEditor() {
             }}
             imposeSummary={plan?.summary}
             imposeSheetDim={plan?.sheetDim}
+            imposeLayoutContext={{
+              signature: buildPreflightLayoutSignature({
+                fileName: sourceFiles[0]?.file?.name || v1StickerPayload?.sourceFileName || '',
+                fileSize: sourceFiles[0]?.file?.size || 0,
+                activeStudio,
+                paperSizeKey,
+                sheetW: plan?.sheetDim?.w ?? activeSheetW,
+                sheetH: plan?.sheetDim?.h ?? activeSheetH,
+                orientation,
+                duplexMode,
+                marginTop,
+                marginRight,
+                marginBottom,
+                marginLeft,
+                gutterX,
+                gutterY,
+                totalSheets: plan?.summary?.totalSheets || 0,
+              }),
+              label: `Khổ ${Math.round(plan?.sheetDim?.w ?? activeSheetW)}×${Math.round(plan?.sheetDim?.h ?? activeSheetH)} mm${plan?.summary?.totalSheets ? ` · ${plan.summary.totalSheets} tờ` : ''}`,
+            }}
           />
         )}
         </React.Suspense>
@@ -9074,6 +9170,21 @@ export default function PdfEditor() {
                     <option value={EXTENDED_BOOKLET_STYLES.BROCHURE}>Tờ gấp (Brochure)</option>
                     <option value={EXTENDED_BOOKLET_STYLES.ZINE_8}>Zine 8 trang</option>
                   </select>
+                  {(() => {
+                    const srcPages = plan?.summary?.totalSourcePages || pdfPages.length || 0;
+                    if (srcPages <= 0) return null;
+                    const mult = bookletStyle === EXTENDED_BOOKLET_STYLES.PERFECT_BOUND ? Math.max(4, Number(pagesPerSignature) || 8) : 4;
+                    const rem = srcPages % mult;
+                    const blanks = rem === 0 ? 0 : mult - rem;
+                    const positions = Array.from({ length: blanks }, (_, i) => srcPages + i + 1);
+                    return (
+                      <div className={`rounded-lg border px-2 py-1.5 text-[10px] leading-snug ${blanks > 0 ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-emerald-200 bg-emerald-50/70 text-emerald-900'}`}>
+                        {blanks > 0
+                          ? `Đề xuất trang trắng: ${srcPages} trang cần thêm ${blanks} trang trắng (vị trí trang ${positions.join(', ')}) để đủ bội số ${mult} (${srcPages + blanks} trang).`
+                          : `${srcPages} trang đã đủ bội số ${mult} — không cần thêm trang trắng.`}
+                      </div>
+                    );
+                  })()}
                   {bookletStyle !== EXTENDED_BOOKLET_STYLES.ZINE_8 && bookletStyle !== EXTENDED_BOOKLET_STYLES.BROCHURE && (
                     <div className="flex flex-col gap-1">
                       <div className="flex items-center justify-between text-[10px]">
@@ -9999,11 +10110,24 @@ export default function PdfEditor() {
                           >
                             📋 Xuất Report sản xuất (JSON)
                           </button>
+                          {isExportResultStale(v1LastExport, v1PlanState?.previewParitySignature) && (
+                            <div className="rounded-lg border border-amber-300 bg-amber-50 p-2 text-[10px] text-amber-900 leading-snug">
+                              ⚠️ Khổ giấy hoặc bố cục đã thay đổi sau lần xuất trước — kết quả cũ cần kiểm tra và xuất lại để khớp bản xem trước mới.
+                            </div>
+                          )}
                           {(v1LastExport?.geometryReport || v1PlanState?.geometryReport) && (
                             <div className="rounded-lg border border-slate-200 bg-slate-50 p-2 flex flex-col gap-1 text-[10px]">
                               {(() => {
-                                const geo = v1LastExport?.geometryReport || v1PlanState?.geometryReport;
-                                const mac = v1LastExport?.machineReport || v1PlanState?.machineReport;
+                                const exportStale = isExportResultStale(
+                                  v1LastExport,
+                                  v1PlanState?.previewParitySignature
+                                );
+                                const geo = exportStale
+                                  ? v1PlanState?.geometryReport
+                                  : v1LastExport?.geometryReport || v1PlanState?.geometryReport;
+                                const mac = exportStale
+                                  ? v1PlanState?.machineReport
+                                  : v1LastExport?.machineReport || v1PlanState?.machineReport;
                                 const badgeCls = (st) =>
                                   st === 'PASS'
                                     ? 'bg-emerald-100 text-emerald-800 border-emerald-300'

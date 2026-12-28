@@ -1,6 +1,11 @@
 import { desktop, saveBatch } from '../engine/desktopExport.js';
 import { numberingFeature } from '../engine/exportPolicy.mjs';
-import { formatBleedMetadataNotice } from '../engine/phase11UxHelpers.js';
+import { evaluatePreflightStaleness, formatBleedMetadataNotice } from '../engine/phase11UxHelpers.js';
+import {
+  evaluateQuoteInputs,
+  validateNumberingBatches,
+  auditVdpDataset,
+} from '../engine/phase11Dot3Helpers.js';
 import { planRanges, detectBlankPairs, sampleInk, templatePage, stackGrid } from '../engine/vdpRanges';
 import { embedReference, readNumberReference } from '../engine/vdpReference';
 import VdpRangePanel from './VdpRangePanel';
@@ -382,6 +387,7 @@ export default function PrepressToolsStudio({
   onSendToImpose,
   imposeSummary,
   imposeSheetDim,
+  imposeLayoutContext = null,
   settingsCollapsed = false,
   onToggleSettings,
   isFocusMode = false,
@@ -482,21 +488,44 @@ export default function PrepressToolsStudio({
     setVdpPreviewRow(0);
   }, [pdfBytes]);
 
-  // 3. Preflight report state
-  const [preflightReport, setPreflightReport] = useState(null);
+  // 3. Preflight report state (persisted in sharedCacheRef to detect layout staleness across studio switches)
+  const [preflightReport, setPreflightReport] = useState(
+    () => sharedCacheRef?.current?.lastPreflightReport || null
+  );
+  const [preflightScanTick, setPreflightScanTick] = useState(0);
+  const preflightStaleness = useMemo(
+    () => evaluatePreflightStaleness(preflightReport, imposeLayoutContext),
+    [preflightReport, imposeLayoutContext]
+  );
   const panViewport = useDragPan();
 
-  // 4. Print Quote state
-  const [quoteQty, setQuoteQty] = useState(1000);
-  const [paperCostPerSheet, setPaperCostPerSheet] = useState(1800);
-  const [printCostPerSide, setPrintCostPerSide] = useState(1200);
-  const [laminationType, setLaminationType] = useState('matte'); // 'none' | 'matte' | 'gloss'
-  const [lamCostPerSheet, setLamCostPerSheet] = useState(600);
-  const [finishingCost, setFinishingCost] = useState(80000);
-  const [wastePct, setWastePct] = useState(5);
-  const [profitPct, setProfitPct] = useState(30);
-  const [duplexSides, setDuplexSides] = useState(2);
+  // 4. Print Quote state (persisted in sharedCacheRef so entered unit prices survive re-imposition)
+  const savedQuote = sharedCacheRef?.current?.quoteRates || {};
+  const [quoteQty, setQuoteQty] = useState(() => savedQuote.quoteQty ?? 1000);
+  const [paperCostPerSheet, setPaperCostPerSheet] = useState(() => savedQuote.paperCostPerSheet ?? 1800);
+  const [printCostPerSide, setPrintCostPerSide] = useState(() => savedQuote.printCostPerSide ?? 1200);
+  const [laminationType, setLaminationType] = useState(() => savedQuote.laminationType ?? 'matte'); // 'none' | 'matte' | 'gloss'
+  const [lamCostPerSheet, setLamCostPerSheet] = useState(() => savedQuote.lamCostPerSheet ?? 600);
+  const [finishingCost, setFinishingCost] = useState(() => savedQuote.finishingCost ?? 80000);
+  const [wastePct, setWastePct] = useState(() => savedQuote.wastePct ?? 5);
+  const [profitPct, setProfitPct] = useState(() => savedQuote.profitPct ?? 30);
+  const [duplexSides, setDuplexSides] = useState(() => savedQuote.duplexSides ?? 2);
   const [copiedQuote, setCopiedQuote] = useState(false);
+
+  useEffect(() => {
+    if (!sharedCacheRef?.current) return;
+    sharedCacheRef.current.quoteRates = {
+      quoteQty,
+      paperCostPerSheet,
+      printCostPerSide,
+      laminationType,
+      lamCostPerSheet,
+      finishingCost,
+      wastePct,
+      profitPct,
+      duplexSides,
+    };
+  }, [sharedCacheRef, quoteQty, paperCostPerSheet, printCostPerSide, laminationType, lamCostPerSheet, finishingCost, wastePct, profitPct, duplexSides]);
 
   const canvasPreviewRef = useRef(null);
   const pdfjsDocRef = useRef(null);
@@ -831,10 +860,13 @@ export default function PrepressToolsStudio({
     }
   }, [initialFile]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Run Preflight automatically when entering Preflight tool with a PDF loaded
+  // Run Preflight automatically when entering Preflight tool with a PDF loaded or when manually re-triggered
   useEffect(() => {
     if (activeTool !== 'preflight' || !pdfBytes) return;
     let cancelled = false;
+    let completed = false;
+    const scanSignature = imposeLayoutContext?.signature || '';
+    const scanLayoutLabel = imposeLayoutContext?.label || '';
     const runScan = async () => {
       setLoading(true);
       setProgressText('Đang kiểm tra Preflight từng trang...');
@@ -928,7 +960,12 @@ export default function PrepressToolsStudio({
         }
 
         if (!cancelled) {
-          setPreflightReport({
+          completed = true;
+          const nextReport = {
+            status: 'complete',
+            layoutSignature: scanSignature,
+            layoutLabel: scanLayoutLabel,
+            checkedAt: Date.now(),
             totalPages: pages.length,
             hasRgb,
             hasCmyk,
@@ -936,10 +973,34 @@ export default function PrepressToolsStudio({
             sizeMismatchCount,
             lowEdgeSafeCount,
             pageResults,
-          });
+          };
+          setPreflightReport(nextReport);
+          if (sharedCacheRef?.current) {
+            sharedCacheRef.current.lastPreflightReport = nextReport;
+          }
         }
       } catch (e) {
         console.error(e);
+        if (!cancelled) {
+          const errReport = {
+            status: 'error',
+            errorMessage: e?.message || 'Không thể đọc tệp PDF',
+            layoutSignature: scanSignature,
+            layoutLabel: scanLayoutLabel,
+            checkedAt: Date.now(),
+            totalPages: pageInfo?.numPages || 0,
+            hasRgb: false,
+            hasCmyk: false,
+            missingTrimCount: 0,
+            sizeMismatchCount: 0,
+            lowEdgeSafeCount: 0,
+            pageResults: [],
+          };
+          setPreflightReport(errReport);
+          if (sharedCacheRef?.current) {
+            sharedCacheRef.current.lastPreflightReport = errReport;
+          }
+        }
       } finally {
         if (!cancelled) {
           setLoading(false);
@@ -950,8 +1011,15 @@ export default function PrepressToolsStudio({
     runScan();
     return () => {
       cancelled = true;
+      if (!completed && sharedCacheRef?.current) {
+        sharedCacheRef.current.lastPreflightReport = {
+          ...(sharedCacheRef.current.lastPreflightReport || {}),
+          status: 'cancelled',
+          incomplete: true,
+        };
+      }
     };
-  }, [activeTool, pdfBytes]);
+  }, [activeTool, pdfBytes, preflightScanTick]);
 
   const formatBatchPreviewText = (batch, sampleMode = 'first') => {
     if (!batch || batch.mode === 'static') return '';
@@ -1445,6 +1513,28 @@ export default function PrepressToolsStudio({
     }
   };
 
+  const quoteValidation = useMemo(
+    () =>
+      evaluateQuoteInputs({
+        quoteQty,
+        paperCostPerSheet,
+        printCostPerSide,
+        laminationType,
+        lamCostPerSheet,
+      }),
+    [quoteQty, paperCostPerSheet, printCostPerSide, laminationType, lamCostPerSheet]
+  );
+  const numberingValidation = useMemo(() => validateNumberingBatches(numBatches), [numBatches]);
+  const vdpAudit = useMemo(
+    () =>
+      auditVdpDataset({
+        rows: parsedVdp.rows,
+        headers: parsedVdp.headers,
+        fields: vdpFields,
+      }),
+    [parsedVdp.rows, parsedVdp.headers, vdpFields]
+  );
+
   // Quote math
   const itemsPerSheet = Math.max(1, imposeSummary?.itemsPerSheet || 20);
   const netSheets = Math.ceil(Math.max(1, quoteQty) / itemsPerSheet);
@@ -1722,6 +1812,11 @@ export default function PrepressToolsStudio({
                   {totalSheetsWithWaste} tờ (gồm {wastePct}% bù hao)
                 </span>
               </div>
+              {!quoteValidation.isComplete && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                  ⚠️ {quoteValidation.notice}
+                </div>
+              )}
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div className="p-3 rounded-lg bg-[#F3F5F7] border border-[#E2E8F0]">
@@ -1793,17 +1888,33 @@ export default function PrepressToolsStudio({
           ) : activeTool === 'preflight' ? (
             /* PREFLIGHT REPORT CARDS */
             <div className="m-auto w-full max-w-3xl bg-white rounded-xl border border-[#E2E8F0] shadow-2xl p-5 flex flex-col gap-4 shrink-0">
-              <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3">
+              <div className="flex items-center justify-between gap-2 border-b border-[#E2E8F0] pb-3">
                 <div>
                   <h2 className="text-sm font-bold text-[#17212F]">Báo cáo Kiểm tra File In (Preflight)</h2>
-                  <p className="text-xs text-[#64748B]">{sourceFile?.name} · {preflightReport?.totalPages || pageInfo.numPages} trang</p>
+                  <p className="text-xs text-[#64748B]">
+                    {sourceFile?.name} · {preflightReport?.totalPages || pageInfo.numPages} trang
+                    {preflightReport?.layoutLabel ? ` · ${preflightReport.layoutLabel}` : ''}
+                  </p>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setPreflightScanTick((t) => t + 1)}
+                  disabled={loading || !pdfBytes}
+                  className="px-2.5 py-1.5 rounded-lg border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[11px] font-semibold text-[#1E293B] disabled:opacity-50 cursor-pointer shrink-0"
+                >
+                  {loading ? 'Đang kiểm tra…' : 'Kiểm tra lại'}
+                </button>
               </div>
+              {preflightStaleness.isStale && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 flex items-center justify-between gap-2">
+                  <span>⚠️ {preflightStaleness.message}</span>
+                </div>
+              )}
               {preflightReport && (
                 <>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
-                    <div className={`p-3 rounded-lg border ${preflightReport.sizeMismatchCount > 0 ? 'bg-rose-50 border-rose-200 text-[#DC4545]' : 'bg-[#DDF5EC] border-[#087F5B]/30 text-[#064E3B]'}`}>
-                      <div className="font-bold">{preflightReport.sizeMismatchCount === 0 ? 'Đạt' : 'Cảnh báo'}</div>
+                    <div className={`p-3 rounded-lg border ${preflightStaleness.isStale ? 'bg-amber-50 border-amber-200 text-amber-800' : preflightReport.sizeMismatchCount > 0 ? 'bg-rose-50 border-rose-200 text-[#DC4545]' : 'bg-[#DDF5EC] border-[#087F5B]/30 text-[#064E3B]'}`}>
+                      <div className="font-bold">{preflightStaleness.isStale ? 'Cần kiểm tra lại' : preflightReport.sizeMismatchCount === 0 ? 'Đạt' : 'Cảnh báo'}</div>
                       <div className="text-[11px] mt-0.5">Đồng nhất khổ ({preflightReport.sizeMismatchCount} lệch)</div>
                     </div>
                     {(() => {
@@ -1816,8 +1927,8 @@ export default function PrepressToolsStudio({
                         totalPages: preflightReport.totalPages,
                       });
                       return (
-                        <div className={`p-3 rounded-lg border ${preflightReport.missingTrimCount > 0 ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-[#DDF5EC] border-[#087F5B]/30 text-[#064E3B]'}`}>
-                          <div className="font-bold">{preflightReport.missingTrimCount === 0 ? 'Đạt' : 'Chưa khai báo TrimBox'}</div>
+                        <div className={`p-3 rounded-lg border ${preflightStaleness.isStale || preflightReport.missingTrimCount > 0 ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-[#DDF5EC] border-[#087F5B]/30 text-[#064E3B]'}`}>
+                          <div className="font-bold">{preflightStaleness.isStale ? 'Cần kiểm tra lại' : preflightReport.missingTrimCount === 0 ? 'Đạt' : 'Chưa khai báo TrimBox'}</div>
                           <div className="text-[11px] mt-0.5">
                             {preflightReport.missingTrimCount === 0
                               ? 'Đủ thông tin khung cắt'
@@ -1826,12 +1937,12 @@ export default function PrepressToolsStudio({
                         </div>
                       );
                     })()}
-                    <div className={`p-3 rounded-lg border ${preflightReport.hasRgb ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-[#DDF5EC] border-[#087F5B]/30 text-[#064E3B]'}`}>
-                      <div className="font-bold">{preflightReport.hasRgb ? 'Có hệ màu RGB' : 'Chưa phát hiện RGB vector'}</div>
+                    <div className={`p-3 rounded-lg border ${preflightStaleness.isStale || preflightReport.hasRgb ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-[#DDF5EC] border-[#087F5B]/30 text-[#064E3B]'}`}>
+                      <div className="font-bold">{preflightStaleness.isStale ? 'Cần kiểm tra lại' : preflightReport.hasRgb ? 'Có hệ màu RGB' : 'Chưa phát hiện RGB vector'}</div>
                       <div className="text-[11px] mt-0.5">{preflightReport.hasRgb ? 'Nên kiểm tra lại màu in' : 'Không phát hiện RGB vector'}</div>
                     </div>
-                    <div className={`p-3 rounded-lg border ${preflightReport.lowEdgeSafeCount > 0 ? 'bg-rose-50 border-rose-200 text-[#DC4545]' : 'bg-[#DDF5EC] border-[#087F5B]/30 text-[#064E3B]'}`}>
-                      <div className="font-bold">{preflightReport.lowEdgeSafeCount === 0 ? 'An toàn' : 'Sát mép cắt'}</div>
+                    <div className={`p-3 rounded-lg border ${preflightStaleness.isStale ? 'bg-amber-50 border-amber-200 text-amber-800' : preflightReport.lowEdgeSafeCount > 0 ? 'bg-rose-50 border-rose-200 text-[#DC4545]' : 'bg-[#DDF5EC] border-[#087F5B]/30 text-[#064E3B]'}`}>
+                      <div className="font-bold">{preflightStaleness.isStale ? 'Cần kiểm tra lại' : preflightReport.lowEdgeSafeCount === 0 ? 'An toàn' : 'Sát mép cắt'}</div>
                       <div className="text-[11px] mt-0.5">{preflightReport.lowEdgeSafeCount} trang có chi tiết sát lề</div>
                     </div>
                   </div>
@@ -2222,6 +2333,13 @@ export default function PrepressToolsStudio({
 
         {activeTool === 'numbering' && activeNumBatch && (
           <>
+            {numberingValidation.issues.length > 0 && (
+              <div className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-900 space-y-0.5">
+                {numberingValidation.issues.slice(0, 3).map((iss, i) => (
+                  <div key={i}>⚠️ {iss.message}</div>
+                ))}
+              </div>
+            )}
             {/* Multi-batch list card (supports multiple templates & static unnumbered copies in one job) */}
             <div className="flex flex-col gap-1.5 p-2.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-xs">
               <div className="flex items-center justify-between gap-1">
@@ -2774,6 +2892,43 @@ export default function PrepressToolsStudio({
                   />
                 </label>
               </div>
+              {!ranges && parsedVdp.rows.length > 0 && (
+                <div className="flex flex-col gap-1">
+                  {(vdpAudit.missingColumns.length > 0 || vdpAudit.emptyCells.length > 0 || vdpAudit.duplicateIds.length > 0 || vdpAudit.longCells.length > 0) && (
+                    <div className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[10px] text-amber-900 space-y-0.5">
+                      {vdpAudit.missingColumns.length > 0 && (
+                        <div>⚠️ Thiếu cột dữ liệu: {vdpAudit.missingColumns.join(', ')}</div>
+                      )}
+                      {vdpAudit.emptyCells.length > 0 && (
+                        <div>⚠️ {vdpAudit.emptyCells.length} ô trống (vd: dòng {vdpAudit.emptyCells[0].rowNum} · cột {vdpAudit.emptyCells[0].column})</div>
+                      )}
+                      {vdpAudit.duplicateIds.length > 0 && (
+                        <div>⚠️ Trùng mã "{vdpAudit.duplicateIds[0].value}" ở dòng {vdpAudit.duplicateIds[0].rows.join(' & ')}</div>
+                      )}
+                      {vdpAudit.longCells.length > 0 && (
+                        <div>⚠️ {vdpAudit.longCells.length} chuỗi dài có nguy cơ tràn khung (vd: dòng {vdpAudit.longCells[0].rowNum})</div>
+                      )}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap gap-1 text-[10px]">
+                    {vdpAudit.sampleIndices.shortestIdx >= 0 && (
+                      <button type="button" onClick={() => setVdpPreviewRow(vdpAudit.sampleIndices.shortestIdx)} className="px-1.5 py-0.5 rounded border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[#334155] cursor-pointer">
+                        Mẫu ngắn nhất (#{vdpAudit.sampleIndices.shortestIdx + 1})
+                      </button>
+                    )}
+                    {vdpAudit.sampleIndices.longestIdx >= 0 && (
+                      <button type="button" onClick={() => setVdpPreviewRow(vdpAudit.sampleIndices.longestIdx)} className="px-1.5 py-0.5 rounded border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[#334155] cursor-pointer">
+                        Mẫu dài nhất (#{vdpAudit.sampleIndices.longestIdx + 1})
+                      </button>
+                    )}
+                    {vdpAudit.sampleIndices.vietnameseSampleIdx >= 0 && (
+                      <button type="button" onClick={() => setVdpPreviewRow(vdpAudit.sampleIndices.vietnameseSampleIdx)} className="px-1.5 py-0.5 rounded border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[#334155] cursor-pointer">
+                        Có dấu TV (#{vdpAudit.sampleIndices.vietnameseSampleIdx + 1})
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
               {vdpImportedData ? (
                 <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-md bg-[#DDF5EC] border border-[#087F5B]/30 text-[11px]">
                   <div className="min-w-0">

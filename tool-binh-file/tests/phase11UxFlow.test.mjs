@@ -17,7 +17,13 @@ import {
   captureStickerReturnSnapshot,
   resolveStickerReturnRestoration,
   formatBleedMetadataNotice,
+  buildPreflightLayoutSignature,
+  evaluatePreflightStaleness,
+  isExportResultStale,
+  runSequentialFileExports,
+  diffProjectRoundTrip,
 } from '../resources/js/engine/phase11UxHelpers.js';
+import { packPrintKitProject, unpackPrintKitProject } from '../resources/js/engine/projectArchive.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -111,5 +117,113 @@ test('Phase 11 UI wiring is present in PdfEditor.jsx and PrepressToolsStudio.jsx
   assert.match(editor, /captureStickerReturnSnapshot/);
   assert.match(editor, /resolveStickerReturnRestoration/);
   assert.match(editor, /formatBleedMetadataNotice/);
+  assert.match(editor, /buildPreflightLayoutSignature/);
+  assert.match(editor, /isExportResultStale/);
+  assert.match(editor, /runSequentialFileExports/);
   assert.match(prepress, /formatBleedMetadataNotice/);
+  assert.match(prepress, /evaluatePreflightStaleness/);
+});
+
+test('Dot 2.1 Preflight staleness invalidates old results after paper size change and rejects cancelled scans', () => {
+  const sigA = buildPreflightLayoutSignature({
+    fileName: 'card.pdf',
+    fileSize: 4096,
+    paperSizeKey: 'D320x480',
+    sheetW: 320,
+    sheetH: 480,
+    orientation: 'portrait',
+    duplexMode: 'workAndTurn',
+    totalSheets: 10,
+  });
+  const sigB = buildPreflightLayoutSignature({
+    fileName: 'card.pdf',
+    fileSize: 4096,
+    paperSizeKey: 'D330x390',
+    sheetW: 330,
+    sheetH: 390,
+    orientation: 'portrait',
+    duplexMode: 'workAndTurn',
+    totalSheets: 12,
+  });
+  const freshReport = { status: 'complete', layoutSignature: sigA, layoutLabel: 'Khổ 320×480 mm · 10 tờ' };
+  assert.equal(evaluatePreflightStaleness(freshReport, { signature: sigA }).isStale, false);
+  assert.equal(evaluatePreflightStaleness(freshReport, { signature: sigA }).canConcludePass, true);
+
+  const stale = evaluatePreflightStaleness(freshReport, { signature: sigB, label: 'Khổ 330×390 mm · 12 tờ' });
+  assert.equal(stale.state, 'stale');
+  assert.equal(stale.isStale, true);
+  assert.equal(stale.canConcludePass, false);
+  assert.match(stale.message, /cần kiểm tra lại/);
+
+  const cancelled = evaluatePreflightStaleness({ status: 'cancelled', incomplete: true }, { signature: sigA });
+  assert.equal(cancelled.state, 'incomplete');
+  assert.equal(cancelled.canConcludePass, false);
+
+  assert.equal(isExportResultStale({ previewParitySignature: 'sig-1' }, 'sig-2'), true);
+  assert.equal(isExportResultStale({ previewParitySignature: 'sig-2' }, 'sig-2'), false);
+});
+
+test('Dot 2.2 Partial export reports created vs failed files when second file fails and succeeds on retry', async () => {
+  const items = [
+    { fileName: 'DON01_IN.pdf', role: 'print', bytes: Uint8Array.of(1, 2, 3) },
+    { fileName: 'DON01_BE.ai', role: 'cut', bytes: Uint8Array.of(4, 5, 6) },
+  ];
+
+  // Simulate error on second file (File BẾ)
+  const partial = await runSequentialFileExports(
+    items,
+    async (item, idx) => {
+      if (idx === 1) throw new Error('Ổ đĩa đầy hoặc bị chặn ghi');
+    },
+    { requiredRoles: ['print', 'cut'] }
+  );
+  assert.equal(partial.complete, false);
+  assert.equal(partial.succeeded.length, 1);
+  assert.equal(partial.failed.length, 1);
+  assert.match(partial.summaryMessage, /DON01_IN\.pdf/);
+  assert.match(partial.summaryMessage, /DON01_BE\.ai/);
+  assert.match(partial.summaryMessage, /Xuất chưa hoàn tất/);
+
+  // Simulate retry succeeding for both files
+  const retry = await runSequentialFileExports(items, async () => {}, { requiredRoles: ['print', 'cut'] });
+  assert.equal(retry.complete, true);
+  assert.equal(retry.succeeded.length, 2);
+  assert.equal(retry.failed.length, 0);
+
+  // Missing cut file in a pair export must never report full completion
+  const missingCut = await runSequentialFileExports([items[0]], async () => {}, { requiredRoles: ['print', 'cut'] });
+  assert.equal(missingCut.complete, false);
+  assert.match(missingCut.summaryMessage, /File BẾ/);
+});
+
+test('Dot 2.3 .printkit project archive round-trips source, export config, toolpathPreset and active sheet', () => {
+  const beforeSettings = {
+    activeStudio: 'sticker',
+    paperSizeKey: 'D330x390',
+    v1BleedPolicy: 'allow_waste_overlap',
+    stickerAutoFillSheet: true,
+    stickerQtyInput: '160',
+    toolpathPreset: 'fastest',
+    exportColorMode: 'CMYK',
+    exportCmykProfile: 'FOGRA39',
+    exportPreserveK100: true,
+    currentSheetIndex: 2,
+    v1RepeatCompleteSets: true,
+  };
+  const packed = packPrintKitProject({
+    settings: beforeSettings,
+    runCounts: { 1: 8, 2: 8 },
+    pageEdits: {
+      sourceNames: ['tem_20_mau.pdf'],
+      orderIdByPage: { 1: 'ORD-01' },
+    },
+    assets: [{ name: 'tem_20_mau.pdf', bytes: Uint8Array.of(37, 80, 68, 70), mimeType: 'application/pdf' }],
+  });
+  const unpacked = unpackPrintKitProject(packed);
+  assert.equal(unpacked.ok, true);
+  assert.equal(unpacked.assets.length, 1);
+  const diff = diffProjectRoundTrip(beforeSettings, unpacked.manifest.settings);
+  assert.equal(diff.ok, true);
+  assert.deepEqual(unpacked.manifest.runCounts, { 1: 8, 2: 8 });
+  assert.deepEqual(unpacked.manifest.pageEdits.sourceNames, ['tem_20_mau.pdf']);
 });

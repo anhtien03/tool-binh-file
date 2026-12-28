@@ -3,6 +3,7 @@ import { pngFeature } from '../engine/exportPolicy.mjs';
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import { DIELINE_TEMPLATES, generateDieline, exportDielineSvg } from '../engine/dielineEngine';
+import { transferEcmaTemplateParams, validateBoxDimensions } from '../engine/phase11Dot3Helpers.js';
 import { exportDielinePdf, exportImposedDielinePdf } from '../engine/dielinePdfExporter';
 import { PAPER_SIZES, solveDutchCut, solveSimpleGrid } from '../engine/impositionEngine';
 import { useDragPan } from '../hooks/useDragPan';
@@ -170,10 +171,42 @@ export default function DielineStudio({
   const [innerArtworkName, setInnerArtworkName] = useState('');
   const [exporting, setExporting] = useState(false);
 
-  // Sync defaults when user switches template from Library
+  const prevTemplateRef = useRef(templateId);
+  const pendingRestoreParamsRef = useRef(null);
+  const [ecmaTransferNotice, setEcmaTransferNotice] = useState(null);
+
+  // Preserve compatible box dimensions when switching ECMA templates & allow 1-click undo
   useEffect(() => {
-    setParams(DIELINE_TEMPLATES[templateId]?.defaults || DIELINE_TEMPLATES.ste.defaults);
+    if (pendingRestoreParamsRef.current) {
+      const restored = pendingRestoreParamsRef.current;
+      pendingRestoreParamsRef.current = null;
+      prevTemplateRef.current = templateId;
+      setParams(restored);
+      setEcmaTransferNotice(null);
+      return;
+    }
+    if (prevTemplateRef.current === templateId) return;
+    const prevId = prevTemplateRef.current;
+    prevTemplateRef.current = templateId;
+    setParams((curParams) => {
+      const transferred = transferEcmaTemplateParams({
+        prevTemplateId: prevId,
+        prevParams: curParams,
+        nextTemplateId: templateId,
+        templates: DIELINE_TEMPLATES,
+      });
+      setEcmaTransferNotice({
+        notice: transferred.notice,
+        undoSnapshot: transferred.undoSnapshot,
+      });
+      return transferred.nextParams;
+    });
   }, [templateId]);
+
+  const boxValidation = useMemo(
+    () => validateBoxDimensions(params, templateId),
+    [params, templateId]
+  );
 
   const dieline = useMemo(() => generateDieline(templateId, params, dimensionMode), [templateId, params, dimensionMode]);
   const flatPanels = useMemo(() => flattenPanels(dieline.rootPanel), [dieline]);
@@ -1113,6 +1146,31 @@ export default function DielineStudio({
                 </option>
               ))}
             </select>
+            {ecmaTransferNotice && (
+              <div className="mt-2 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-[10px] text-sky-900 flex flex-col gap-1">
+                <span>{ecmaTransferNotice.notice}</span>
+                {ecmaTransferNotice.undoSnapshot && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const snap = ecmaTransferNotice.undoSnapshot;
+                      pendingRestoreParamsRef.current = snap.params;
+                      onChangeTemplate(snap.templateId);
+                    }}
+                    className="self-start font-semibold text-[#087F5B] hover:underline cursor-pointer"
+                  >
+                    ↩ Quay lại mẫu trước ({DIELINE_TEMPLATES[ecmaTransferNotice.undoSnapshot.templateId]?.shortName || ecmaTransferNotice.undoSnapshot.templateId})
+                  </button>
+                )}
+              </div>
+            )}
+            {boxValidation.issues.length > 0 && (
+              <div className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[10px] text-amber-900 space-y-0.5">
+                {boxValidation.issues.map((iss, idx) => (
+                  <div key={idx}>⚠️ {iss.message}</div>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Dimensions */}

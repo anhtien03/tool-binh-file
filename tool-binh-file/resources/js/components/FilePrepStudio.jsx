@@ -4,6 +4,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { PDFDocument, degrees, rgb } from 'pdf-lib';
 import { MM_TO_PT } from '../engine/impositionEngine';
+import { analyzePdfResizeRisk, describeFlipVsRotate } from '../engine/phase11Dot3Helpers.js';
 import {
   DEFAULT_PDF_FONT_KEY,
   PDF_FONT_CATALOG,
@@ -366,6 +367,7 @@ export default function FilePrepStudio({
   const [flipPagesExpr, setFlipPagesExpr] = useState('even');
   const [flipAxis, setFlipAxis] = useState('horizontal'); // 'horizontal' | 'vertical'
   const [shuffleExpr, setShuffleExpr] = useState('1-5, 3* all, >2, ^4');
+  const [shuffleHistory, setShuffleHistory] = useState([]);
 
   // 11. Color Management & Hairline Preflight state ('colorManage')
   const [colorAnalysis, setColorAnalysis] = useState(null);
@@ -2255,6 +2257,21 @@ export default function FilePrepStudio({
               <option value="stretch">Kéo giãn 2 chiều (Ép khít W × H)</option>
               <option value="center100">Giữ nguyên tỷ lệ 100% (Đặt giữa khổ mới)</option>
             </select>
+            {rawPages[activePageIdx] && (() => {
+              const risk = analyzePdfResizeRisk({
+                srcWmm: rawPages[activePageIdx].widthMm,
+                srcHmm: rawPages[activePageIdx].heightMm,
+                dstWmm: targetWmm,
+                dstHmm: targetHmm,
+                fitMode: resizeFitMode,
+              });
+              if (!risk.valid) return null;
+              return (
+                <div className={`rounded-lg border px-2.5 py-1.5 text-[10px] leading-snug ${risk.willDistort ? 'border-amber-300 bg-amber-50 text-amber-900' : 'border-slate-200 bg-slate-50 text-slate-700'}`}>
+                  {risk.willDistort ? '⚠️ ' : 'ℹ️ '}{risk.message}
+                </div>
+              );
+            })()}
 
             <div className="flex items-center justify-between text-xs pt-1">
               <span className="text-slate-600">Áp dụng cho:</span>
@@ -3345,6 +3362,13 @@ export default function FilePrepStudio({
                 className="accent-[#087F5B]"
               />
             </label>
+            {vectorOverlayPageCount === 1 && rawPages.length > 1 && (
+              <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[10px] text-slate-700 leading-snug">
+                {vectorOverlayRepeat
+                  ? `Nguồn chồng lớp có 1 trang — sẽ lặp cho toàn bộ ${rawPages.length} trang, giữ tỷ lệ 1:1 (không tự co giãn lớp khuôn).`
+                  : 'Nguồn chồng lớp có 1 trang — chỉ ghép 1 lần vào trang đầu tiên, giữ tỷ lệ 1:1 (không tự co giãn lớp khuôn).'}
+              </div>
+            )}
 
             <div>
               <label className="text-[10px] text-slate-500">
@@ -3439,6 +3463,9 @@ export default function FilePrepStudio({
 
               {flipShuffleMode === 'flip' ? (
                 <div className="flex flex-col gap-2.5">
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[10px] text-amber-900 leading-snug">
+                    ℹ️ {describeFlipVsRotate({ mode: 'mirror' }).description}
+                  </div>
                   <div>
                     <label className="text-[10px] text-slate-500">
                       Trang cần lật ({parsePageExpression(flipPagesExpr || 'even', rawPages.length).length}/{rawPages.length} trang)
@@ -3499,11 +3526,30 @@ export default function FilePrepStudio({
               ) : (
                 <div className="flex flex-col gap-2">
                   <div>
-                    <label className="text-[10px] text-slate-500">Biểu thức Shuffle (PDF Snake syntax)</label>
+                    <div className="flex items-center justify-between gap-1">
+                      <label className="text-[10px] text-slate-500">Biểu thức Shuffle (PDF Snake syntax)</label>
+                      {shuffleHistory.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const prev = shuffleHistory[shuffleHistory.length - 1];
+                            setShuffleHistory((h) => h.slice(0, -1));
+                            setShuffleExpr(prev);
+                          }}
+                          className="text-[10px] font-semibold text-[#087F5B] hover:underline cursor-pointer"
+                        >
+                          ↩ Hoàn tác
+                        </button>
+                      )}
+                    </div>
                     <input
                       type="text"
                       value={shuffleExpr}
-                      onChange={(e) => setShuffleExpr(e.target.value)}
+                      onChange={(e) => {
+                        const nextVal = e.target.value;
+                        setShuffleHistory((h) => (h[h.length - 1] === shuffleExpr ? h : [...h.slice(-9), shuffleExpr]));
+                        setShuffleExpr(nextVal);
+                      }}
                       placeholder="1-5, 3* all, >2, ^4"
                       className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold text-[#087F5B]"
                     />

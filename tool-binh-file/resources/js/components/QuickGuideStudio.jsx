@@ -530,8 +530,40 @@ const GUIDE_ARTICLES = {
 
 const ORDERED_ARTICLE_IDS = GUIDE_GROUPS.flatMap((g) => g.articleIds);
 
-export default function QuickGuideStudio({ onOpenStudio }) {
-  const [activeId, setActiveId] = useState('quick-start');
+export function resolveContextualGuideArticle(contextStudio = '') {
+  switch (contextStudio) {
+    case 'bleed':
+      return 'bleed-contour';
+    case 'sticker':
+      return 'sticker-impose';
+    case 'namecard':
+      return 'cut-trim';
+    case 'booklet':
+      return 'booklet';
+    case 'numbering':
+    case 'vdp':
+    case 'preflight':
+    case 'quote':
+      return 'vdp-numbering';
+    case 'dieline':
+    case 'library':
+      return 'dieline-3d';
+    case 'fileprep':
+    case 'splitSheet':
+    case 'resize':
+    case 'crop':
+    case 'overlay':
+    case 'split':
+    case 'pdfOverlay':
+    case 'flipShuffle':
+      return 'file-prep';
+    default:
+      return 'quick-start';
+  }
+}
+
+export default function QuickGuideStudio({ onOpenStudio, contextStudio = '', isDuplexActive = false, onClose }) {
+  const [activeId, setActiveId] = useState(() => resolveContextualGuideArticle(contextStudio));
   const [openGroups, setOpenGroups] = useState(() =>
     Object.fromEntries(GUIDE_GROUPS.map((g) => [g.id, g.defaultOpen]))
   );
@@ -582,6 +614,20 @@ export default function QuickGuideStudio({ onOpenStudio }) {
           </span>
           <span className="text-[13px] font-extrabold text-[#17212F]">Hướng dẫn sử dụng</span>
         </button>
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-full mb-2.5 px-2.5 py-1.5 rounded-md border border-[#CBD5E1] bg-white hover:bg-[#F1F5F9] text-left text-[11.5px] font-semibold text-[#087F5B] cursor-pointer"
+          >
+            ← Quay lại công việc đang làm
+          </button>
+        )}
+        {isDuplexActive && article.id === 'cut-trim' && (
+          <div className="mb-2.5 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-900">
+            Gợi ý: Bạn đang bật chế độ 2 mặt — xem mục kiểm tra chiều lật và mặt sau trong bài này.
+          </div>
+        )}
 
         <nav className="flex flex-col gap-3" aria-label="Mục lục hướng dẫn">
           {GUIDE_GROUPS.map((grp) => {
