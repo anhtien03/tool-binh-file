@@ -44,7 +44,7 @@ export default function LicensePanel(){
   wait(true);
   try{
    const b=await window.syncPrintKitLicense();
-   report(!b?'Chưa xác thực được.':!b.online||!check?message(b):b.release?'Có phiên bản '+b.release.version:'Bạn đang dùng bản mới nhất.');
+   report(!b?'Chưa xác thực được.':!b.online||!check?message(b):b.release?'':'Bạn đang dùng bản mới nhất.');
    if(check)hide('');
   }finally{wait(false)}
  };
