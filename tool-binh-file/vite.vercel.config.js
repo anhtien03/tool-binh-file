@@ -53,6 +53,8 @@ export default defineConfig({
   plugins: [dataUriJsPlugin(), tailwindcss(), react()],
   build: {
     outDir: 'dist',
+    sourcemap: false,
+    minify: true,
     emptyOutDir: true,
     chunkSizeWarningLimit: 1300,
     rolldownOptions: {

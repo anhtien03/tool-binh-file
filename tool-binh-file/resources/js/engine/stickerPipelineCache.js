@@ -11,7 +11,7 @@
  */
 
 import { canonicalStringify } from './v1Schema.js';
-import { precisionBleedFromCut } from './bleedContourEngine.js';
+import { compensatedPrecisionBleedFromCut } from './compensatedBleed.js';
 import { computeProductionGeoHash, deriveProductionGeometry } from './productionGeometry.js';
 
 export const STICKER_PIPELINE_CACHE_VERSION = '1.0';
@@ -98,7 +98,7 @@ export function createStickerPipelineCache({ hashTextFn = defaultSha256Text } = 
     stats.geoCacheMisses++;
     const countedPrecisionBleed = (...args) => {
       stats.bleedEngineCalls++;
-      return precisionBleedFromCut(...args);
+      return compensatedPrecisionBleedFromCut(...args);
     };
 
     const derived = await deriveProductionGeometry({

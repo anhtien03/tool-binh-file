@@ -62,7 +62,8 @@ export async function saveAnchor(a,feature){
 }
 export async function saveBatch(items,feature){
  if(!items.length||items.some(i=>!i.bytes?.byteLength))throw Error('File xuất trống.');
- const name=i=>i.fileName||i.name;
+ // Each archive member must stay a single filename, even with imported labels.
+ const name=i=>String(i.fileName||i.name||'output').replace(/[\\/:*?"<>|\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g,'_');
  if(items.length===1)return saveFile(name(items[0]),items[0].bytes,feature);
  const {buildStoreZip}=await import('./rasterSheetExporter.js');
  return saveFile('PrintKit_'+items.length+'_files.zip',buildStoreZip(items.map((i,k)=>({name:(k+1)+'_'+name(i),bytes:i.bytes}))),feature);

@@ -15,9 +15,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { PDFDocument, degrees, rgb } from 'pdf-lib';
+import { PDFDocument, degrees, cmyk, pushGraphicsState, popGraphicsState, concatTransformationMatrix, rgb } from 'pdf-lib';
 import { MM_TO_PT } from '../resources/js/engine/impositionEngine.js';
-import { expandNumberingBatches } from '../resources/js/engine/vdpEngine.js';
+import { encodeQrMatrix, QR_QUIET_ZONE_MODULES, parseTabularData, expandNumberingBatches } from '../resources/js/engine/vdpEngine.js';
 import {
   DEFAULT_PDF_FONT_KEY,
   embedVietnameseFont,
@@ -61,7 +61,7 @@ function loadStudioPureHelpers() {
   const factory = new Function(
     'deps',
     `
-    const { PDFDocument, rgb, MM_TO_PT, normalizeVietnamesePdfText, stackGrid } = deps;
+    const { PDFDocument, rgb, cmyk, pushGraphicsState, popGraphicsState, concatTransformationMatrix, MM_TO_PT, normalizeVietnamesePdfText, stackGrid } = deps;
     ${helperCode}
     return {
       expandRecordsForMultiPart,
@@ -70,11 +70,11 @@ function loadStudioPureHelpers() {
       createTemplateLoader,
       drawTicketPerforationOnPdfPage,
       drawBookSlipSheetOnPdfDoc,
-      splitPdfDocIntoRipChunks,
+      createRipWriter,
     };
     `
   );
-  return factory({ PDFDocument, rgb, MM_TO_PT, normalizeVietnamesePdfText, stackGrid });
+  return factory({ PDFDocument, rgb, cmyk, pushGraphicsState, popGraphicsState, concatTransformationMatrix, MM_TO_PT, normalizeVietnamesePdfText, stackGrid });
 }
 
 test('Numbering keeps all batches above 10,000 and never silently truncates a limited export', () => {
@@ -124,26 +124,27 @@ test('Cut & Stack preserves template sizes, row order and NCR sets across size c
     outDoc, repeatParts: 2, sheet: { width: 330, height: 480 }, gutterMm: 2,
     entries: expandRecordsForMultiPart(rows, 2),
     getTemplate,
-    drawOverlay(page, entry, width, height, x, y) {
+    drawOverlay(page, entry, width, height, localX, localY, {x,y,w,h}) {
       assert.equal(width, (entry.item === 0 ? 105 : 90) * MM_TO_PT);
       assert.equal(height, (entry.item === 0 ? 50 : 65) * MM_TO_PT);
+      assert.equal(w*h, width*height);
       assert.ok(x >= 8 * MM_TO_PT && y >= 8 * MM_TO_PT);
-      assert.ok(x + width <= page.getWidth() - 8 * MM_TO_PT);
-      assert.ok(y + height <= page.getHeight() - 8 * MM_TO_PT);
+      assert.ok(x + w <= page.getWidth() - 8 * MM_TO_PT);
+      assert.ok(y + h <= page.getHeight() - 8 * MM_TO_PT);
       order.push(entry.logicalIndex);
     },
   };
   await drawCutAndStack(params);
-  assert.equal(outDoc.getPageCount(), 8);
-  assert.deepEqual(order.slice(0, 9), [0, 2, 4, 6, 8, 10, 12, 14, 16]);
+  assert.equal(outDoc.getPageCount(), 6);
+  assert.deepEqual(order.slice(0, 9), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
   assert.deepEqual(order.slice(-4), [17, 17, 18, 18]);
   assert.deepEqual(order.sort((a, b) => a - b), params.entries.map(entry => entry.logicalIndex));
   const reloaded = await PDFDocument.load(await outDoc.save());
-  assert.equal(reloaded.getPageCount(), 8);
+  assert.equal(reloaded.getPageCount(), 6);
   await assert.rejects(drawCutAndStack({
     ...params, entries: expandRecordsForMultiPart([0, 2], 2),
   }), /Trang 3 .*vượt vùng in/);
-  assert.equal(outDoc.getPageCount(), 8);
+  assert.equal(outDoc.getPageCount(), 6);
 });
 
 test('PrepressToolsStudio.jsx has zero legacy #146C53 tokens and uses unified #087F5B', () => {
@@ -376,20 +377,18 @@ test('drawBookSlipSheetOnPdfDoc inserts amber Vietnamese Tờ Mẹc Bìa before 
   assert.match(streamOps, /\/BeVietnamPro-Bold-[0-9]+\s+[0-9.]+\s+Tf/, 'Slip sheet must render Vietnamese UTF-8 text with embedded TTF');
 });
 
-test('splitPdfDocIntoRipChunks keeps 1 file when under threshold and splits into _Phan_01..N.pdf when exceeding exportChunkSizePages', async () => {
-  const { splitPdfDocIntoRipChunks } = loadStudioPureHelpers();
-
-  const bigDoc = await PDFDocument.create();
-  for (let i = 0; i < 450; i++) {
-    const p = bigDoc.addPage([200, 100]);
-    p.drawRectangle({ x: 10, y: 10, width: 20, height: 20, color: rgb(0.1, 0.4, 0.3) });
+test('createRipWriter keeps 1 file when under threshold and splits into _Phan_01..N.pdf when exceeding exportChunkSizePages', async () => {
+  const { createRipWriter } = loadStudioPureHelpers();
+  async function render(limit, progress) {
+    const writer = await createRipWriter(limit, async () => ({}), progress);
+    for (let i = 0; i < 450; i++) {
+      const {outDoc} = await writer.nextPage();
+      const p = outDoc.addPage([200, 100]);
+      p.drawRectangle({ x: 10, y: 10, width: 20, height: 20, color: rgb(0.1, 0.4, 0.3) });
+    }
+    return writer.finish('SoNhay_VeXe.pdf');
   }
-
-  // 1. Disabled (chunkSizePages = 0) -> single combined file
-  const singleResult = await splitPdfDocIntoRipChunks(bigDoc, {
-    chunkSizePages: 0,
-    baseFileName: 'SoNhay_VeXe.pdf',
-  });
+  const singleResult = await render(0);
   assert.equal(singleResult.length, 1);
   assert.equal(singleResult[0].fileName, 'SoNhay_VeXe.pdf');
   const loadedSingle = await PDFDocument.load(singleResult[0].bytes);
@@ -397,11 +396,7 @@ test('splitPdfDocIntoRipChunks keeps 1 file when under threshold and splits into
 
   // 2. Chunked at 200 sheets/file -> 3 valid part PDFs (200 + 200 + 50)
   const progressEvents = [];
-  const chunkedResult = await splitPdfDocIntoRipChunks(bigDoc, {
-    chunkSizePages: 200,
-    baseFileName: 'SoNhay_VeXe.pdf',
-    onProgress: (ev) => progressEvents.push(ev),
-  });
+  const chunkedResult = await render(200, ev => progressEvents.push(ev));
 
   assert.equal(chunkedResult.length, 3);
   assert.equal(progressEvents.length, 3);
@@ -424,4 +419,99 @@ test('splitPdfDocIntoRipChunks keeps 1 file when under threshold and splits into
   assert.equal(p1.getPageCount(), 200);
   assert.equal(p2.getPageCount(), 200);
   assert.equal(p3.getPageCount(), 50);
+});
+
+test('5,000 BIBs retain global Cut & Stack order across 200-page PDF boundaries', async () => {
+  const {createRipWriter, createTemplateLoader, drawCutAndStack, expandRecordsForMultiPart} = loadStudioPureHelpers();
+  const source = await PDFDocument.create();
+  source.addPage([140 * MM_TO_PT, 200 * MM_TO_PT]).drawText('BIB');
+  let peak = 0;
+  const writer = await createRipWriter(200, async doc => ({
+    font: await doc.embedFont('Helvetica'),
+    load: createTemplateLoader(doc, source.getPages()),
+  }));
+  const {items} = expandNumberingBatches([{start:1,end:5000,pad:4}]);
+  await drawCutAndStack({
+    writer, repeatParts:1, sheet:{width:330,height:480}, gutterMm:2,
+    entries:expandRecordsForMultiPart(items,1),
+    getTemplate: rec=>writer.context.load(rec.pageIndex),
+    drawOverlay(page,entry,w,h,x,y) {
+      peak = Math.max(peak, writer.doc.getPageCount());
+      page.drawText(entry.item.formattedText,{font:writer.context.font,x,y});
+    },
+  });
+  const parts=await writer.finish('BIB.pdf');
+  assert.equal(peak,200);
+  assert.deepEqual(parts.map(p=>p.endPage-p.startPage+1),[200,200,200,200,200,200,50]);
+  const stacks=[[],[],[],[]];
+  for (const part of parts) {
+    const doc=await PDFDocument.load(part.bytes);
+    for(const page of doc.getPages()) {
+      const stream=page.node.Contents().lookup(0);
+      const ops=zlib.inflateSync(stream.contents).toString('latin1');
+      assert.equal((ops.match(/ Do\b/g)||[]).length,4);
+      const codes=[...ops.matchAll(/<([A-Fa-f0-9]+)> Tj/g)];
+      assert.equal(codes.length,4);
+      codes.forEach(([,hex],i)=>stacks[i].push(Buffer.from(hex,'hex').toString()));
+    }
+  }
+  assert.deepEqual(stacks.flat(),Array.from({length:5000},(_,i)=>String(i+1).padStart(4,'0')));
+});
+
+test('VDP keeps untrusted headers as plain data fields',()=>{
+ const {rows}=parseTabularData('__proto__,constructor,name\nA,B,C');
+ assert.equal(Object.getPrototypeOf(rows[0]),Object.prototype);
+ assert.equal(rows[0].__proto__,'A');
+ assert.equal(rows[0].constructor,'B');
+});
+
+test('QR PDF run merging preserves every dark module and the quiet zone',()=>{
+  const source=studioSrc.slice(studioSrc.indexOf('  const drawQrOnPdfPage ='),studioSrc.indexOf('  // Export VDP PDF'));
+  const draw=new Function('encodeQrMatrix','QR_QUIET_ZONE_MODULES','MM_TO_PT','rgb','hexToPdfColor','pureBlackCmyk',source+';return drawQrOnPdfPage')(encodeQrMatrix,QR_QUIET_ZONE_MODULES,MM_TO_PT,rgb,()=>null,true);
+  for(const value of ['BIB-0001','5000 · Nguyễn Văn An · 42 km']){
+    const matrix=encodeQrMatrix(value);
+    const q=QR_QUIET_ZONE_MODULES, size=matrix.length+2*q;
+    const rectangles=[];
+    draw({drawRectangle:r=>rectangles.push(r)},value,0,size,size/MM_TO_PT,'#000000');
+    const actual=matrix.map(row=>row.map(()=>0));
+    rectangles.shift();
+    for(const {x,y,width} of rectangles){
+      const row=Math.round(size-y-1)-q;
+      for(let i=0;i<Math.round(width);i++)actual[row][Math.round(x)-q+i]++;
+    }
+    assert.deepEqual(actual,matrix);
+    assert.ok(rectangles.length < matrix.flat().filter(Boolean).length);
+  }
+});
+
+test('100 VDP cards rotate together, four centered sheets, marks and proof preserve stack order',async()=>{
+  const {drawCutAndStack,expandRecordsForMultiPart}=loadStudioPureHelpers();
+  const entries=expandRecordsForMultiPart(Array.from({length:100},(_,i)=>i+1),1);
+  async function run(proof,marks=true) {
+    const outDoc=await PDFDocument.create(), slots=[];
+    await drawCutAndStack({
+      outDoc, proof, marks, entries, repeatParts:1, sheet:{width:330,height:480},gutterMm:2,
+      getTemplate:async()=>({width:90*MM_TO_PT,height:55*MM_TO_PT}),
+      drawOverlay(page,entry,width,height,x,y,box) {
+        assert.equal(x,0);
+        assert.equal(y,0);
+        slots.push([entry.item,...Object.values(box).map(v=>Number((v/MM_TO_PT).toFixed(3)))]);
+      }
+    });
+    const pages=outDoc.getPages();
+    for(const page of pages){
+      const ops=zlib.inflateSync(page.node.Contents().lookup(0).getContents()).toString('latin1');
+      assert.equal((ops.match(/^S$/gm)||[]).length,marks?40:0);
+      assert.equal((ops.match(/^0 -1 1 0 /gm)||[]).length,25);
+    }
+    assert.equal(pages.length,proof?1:4);
+    return slots;
+  }
+  const actual=await run(null);
+  assert.deepEqual(actual[0],[1,23.5,379,55,90]);
+  assert.deepEqual(actual[24],[97,251.5,11,55,90]);
+  const proof={index:3};
+  assert.deepEqual(await run(proof,false),actual.slice(75));
+  assert.deepEqual(proof,{index:3,cols:5,rows:5,angle:90,total:4,printed:25});
+  for(let i=0;i<100;i++) assert.equal(actual[i%4*25+Math.floor(i/4)][0],i+1);
 });

@@ -15,7 +15,7 @@ import { summarizeRanges } from '../engine/vdpRanges';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { PDFDocument, degrees, rgb, pushGraphicsState, popGraphicsState, concatTransformationMatrix } from 'pdf-lib';
+import { PDFDocument, degrees, rgb, cmyk, pushGraphicsState, popGraphicsState, concatTransformationMatrix } from 'pdf-lib';
 import { MM_TO_PT, PAPER_SIZES } from '../engine/impositionEngine';
 import {
   DEFAULT_PDF_FONT_KEY,
@@ -297,9 +297,35 @@ function createTemplateLoader(outDoc, srcPages) {
 
 // Consecutive templates with the same page size share a stack. Restart the
 // cutting grid when the size changes so stack order still follows the input.
+// Paired trim marks outside the entire stack. Shared edges get only one mark.
+function drawStackMarks(page, left, bottom, cols, rows, w, h, gap) {
+  const edges = (n, size) => {
+    const offsets = [0];
+    for (let i=0; i<n; i++) {
+      if (gap && i) offsets.push(i*(size+gap));
+      offsets.push(i*(size+gap)+size);
+    }
+    return offsets;
+  };
+  const xs=edges(cols,w), ys=edges(rows,h);
+  const ink = cmyk(0,0,0,1);
+  const line = (x,y,dx,dy) => page.drawLine({
+    start:{x:x+dx*MM_TO_PT,y:y+dy*MM_TO_PT},
+    end:{x:x+dx*5*MM_TO_PT,y:y+dy*5*MM_TO_PT}, thickness:0.25, color:ink,
+  });
+  for (const x of xs) {
+    line(left+x,bottom,0,-1);
+    line(left+x,bottom+ys.at(-1),0,1);
+  }
+  for (const y of ys) {
+    line(left,bottom+y,-1,0);
+    line(left+xs.at(-1),bottom+y,1,0);
+  }
+}
+
 async function drawCutAndStack({
   outDoc, font, entries, repeatParts, sheet, gutterMm, sheetsPerBook, orderCode,
-  getTemplate, drawOverlay, describe, onProgress, writer,
+  getTemplate, drawOverlay, describe, onProgress, writer, marks = true, proof = null,
 }) {
   const sheetWpt = sheet.width * MM_TO_PT;
   const sheetHpt = sheet.height * MM_TO_PT;
@@ -309,25 +335,31 @@ async function drawCutAndStack({
     const { width, height, pageIndex } = await getTemplate(entries[i].item);
     let run = runs.at(-1);
     if (!run || run.width !== width || run.height !== height) {
-      const {cols, rows} = stackGrid(width/MM_TO_PT, height/MM_TO_PT, sheet, gutterMm);
+      const {cols, rows, rotated} = stackGrid(width/MM_TO_PT, height/MM_TO_PT, sheet, gutterMm);
       if (!(width > 0 && height > 0 && cols >= 1 && rows >= 1)) {
         throw new RangeError(`Trang ${pageIndex + 1} (${(width / MM_TO_PT).toFixed(2)} × ${(height / MM_TO_PT).toFixed(2)} mm) vượt vùng in ${sheet.width - 16} × ${sheet.height - 16} mm. Chọn khổ giấy lớn hơn.`);
       }
-      run = { start: i, count: 0, width, height, cols, rows };
+      run = { start: i, count: 0, width, height, cols, rows, rotated };
       runs.push(run);
     }
     run.count++;
   }
 
-  let printed = 0;
-  for (const { start, count, width, height, cols, rows } of runs) {
+  let printed = 0, sheetIndex = 0;
+  for (const { start, count, width, height, cols, rows, rotated } of runs) {
     const perSheet = cols * rows;
     const numSheets = computeMultiPartCutStackSheetCount(count, perSheet, repeatParts);
-    const left = (sheetWpt - cols * width - (cols - 1) * gap) / 2;
-    const bottom = (sheetHpt - rows * height - (rows - 1) * gap) / 2;
+    // Use a common cutting grid even when the last stack is incomplete.
+    const w = rotated ? height : width, h = rotated ? width : height;
+    const slots = Math.ceil(count * repeatParts / numSheets);
+    const usedCols = Math.min(cols, slots), usedRows = Math.ceil(slots / usedCols);
+    const left = (sheetWpt - usedCols * w - (usedCols - 1) * gap) / 2;
+    const bottom = (sheetHpt - usedRows * h - (usedRows - 1) * gap) / 2;
     const length = count * repeatParts;
     for (let s = 0; s < numSheets; s++) {
-      if (sheetsPerBook > 0 && s % sheetsPerBook === 0) {
+      if (proof && sheetIndex++ !== proof.index) continue;
+      if (proof) Object.assign(proof,{cols:usedCols,rows:usedRows,angle:rotated?90:0});
+      if (!proof && sheetsPerBook > 0 && s % sheetsPerBook === 0) {
         const sheetEnd = Math.min(numSheets, s + sheetsPerBook);
         const lastStack = Math.floor((length - 1 - s) / numSheets);
         const lastIndex = Math.min(length - 1, lastStack * numSheets + sheetEnd - 1);
@@ -344,15 +376,20 @@ async function drawCutAndStack({
       }
       if (writer) ({ outDoc, font } = await writer.nextPage());
       const page = outDoc.addPage([sheetWpt, sheetHpt]);
-      for (let slot = 0; slot < perSheet; slot++) {
+      if (marks) drawStackMarks(page,left,bottom,usedCols,usedRows,w,h,gap);
+      for (let slot = 0; slot < slots; slot++) {
         const offset = slot * numSheets + s;
         if (offset >= length) break;
         const entry = entries[start + offset];
         const { embedded } = await getTemplate(entry.item);
-        const x = left + (slot % cols) * (width + gap);
-        const y = bottom + (rows - 1 - Math.floor(slot / cols)) * (height + gap);
-        if (embedded) page.drawPage(embedded, { x, y });
-        drawOverlay(page, entry, width, height, x, y);
+        const x = left + (slot % usedCols) * (w + gap);
+        const y = bottom + (usedRows - 1 - Math.floor(slot / usedCols)) * (h + gap);
+        // Rotate the entire item including barcode, numbering and perforation.
+        if (rotated) page.pushOperators(pushGraphicsState(), concatTransformationMatrix(0,-1,1,0,x,y+h));
+        const origin = rotated ? {x:0,y:0} : {x,y};
+        if (embedded) page.drawPage(embedded, origin);
+        drawOverlay(page, entry, width, height, origin.x, origin.y, {x,y,w,h});
+        if (rotated) page.pushOperators(popGraphicsState());
         printed++;
         if (printed % 100 === 0) {
           onProgress?.(`Đang bình Cut & Stack… ${printed}/${entries.length} bản`);
@@ -360,6 +397,11 @@ async function drawCutAndStack({
         }
       }
     }
+  }
+  if (proof) {
+    if (!printed) throw new RangeError('Không có tờ này để xem trước.');
+    Object.assign(proof,{total:sheetIndex, printed});
+    return;
   }
   if (printed !== entries.length) throw new Error(`Chỉ bình được ${printed}/${entries.length} bản.`);
 }
@@ -386,6 +428,8 @@ export default function PrepressToolsStudio({
   const [loading, setLoading] = useState(false);
   const [progressText, setProgressText] = useState('');
   const [error, setError] = useState(null);
+  const [stackMarks, setStackMarks] = useState(true);
+  const [sheetProof, setSheetProof] = useState(null);
   const [zoom, setZoom] = useState(1.0);
   const [customFontsVersion, setCustomFontsVersion] = useState(0);
   const [pureBlackCmyk, setPureBlackCmyk] = useState(true);
@@ -1123,8 +1167,25 @@ export default function PrepressToolsStudio({
     if (stretch !== 1) pg.pushOperators(popGraphicsState());
   };
 
+  // Render one production sheet through the same PDF writer, without saving or billing.
+  const showProof = async (writer, proof) => {
+    const task = pdfjsLib.getDocument({data:await writer.doc.save({addDefaultPage:false})});
+    try {
+      const pdf = await task.promise;
+      const pg = await pdf.getPage(1);
+      const viewport = pg.getViewport({scale:1.6});
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.ceil(viewport.width);
+      canvas.height = Math.ceil(viewport.height);
+      await pg.render({canvasContext:canvas.getContext('2d'),viewport}).promise;
+      setSheetProof({...proof, image:canvas.toDataURL('image/png')});
+    } finally {
+      await task.destroy();
+    }
+  };
+
   // Export Numbering PDF (Multi-batch + Multi-template page + Static copies + Cut & Stack + Split-batch + Send-to-Impose)
-  const handleExportNumbering = async (exportModeArg = 'merged') => {
+  const handleExportNumbering = async (exportModeArg = 'merged', proof = null) => {
     if (!pdfBytes || !pageInfo) return;
     const exportMode =
       exportModeArg === true ? 'impose' : exportModeArg === false ? 'merged' : String(exportModeArg || 'merged');
@@ -1215,7 +1276,7 @@ export default function PrepressToolsStudio({
 
         if (allowCutAndStack && numCutAndStack && !sendToImpose) {
           await drawCutAndStack({
-            writer, entries: expandedRecords, repeatParts,
+            writer, entries: expandedRecords, repeatParts, marks:stackMarks, proof,
             sheet: PAPER_SIZES[numSheetKey] || PAPER_SIZES.D330x480,
             gutterMm: numGutterMm, sheetsPerBook, orderCode: numOrderCode,
             getTemplate: (record) => getEmbeddedForPage(record.pageIndex),
@@ -1290,6 +1351,7 @@ export default function PrepressToolsStudio({
         await triggerSequentialChunkDownloads(batchDownloads,numberingFeature(numBatches.length,numCutAndStack));
       } else {
         const writer = await buildPdfForBatches(numBatches, true);
+        if (proof) return await showProof(writer, proof);
         const outName = `${numCutAndStack && !sendToImpose ? 'CutStack_' : 'SoNhay_'}${base}.pdf`;
 
         if (sendToImpose && onSendToImpose) {
@@ -1344,7 +1406,7 @@ export default function PrepressToolsStudio({
   };
 
   // Export VDP PDF (Multi-template page switching per Excel row + Auto-fit + Align + Pure Black 100% K + Cut & Stack)
-  const handleExportVdp = async (sendToImpose = false) => {
+  const handleExportVdp = async (sendToImpose = false, proof = null) => {
     if (!pdfBytes || rangeError || parsedVdp.rows.length === 0) return;
     setError(null);
     const repeatParts = Math.min(5, Math.max(1, parseInt(vdpRepeatParts, 10) || 1));
@@ -1433,7 +1495,7 @@ export default function PrepressToolsStudio({
 
       if (vdpCutAndStack && !sendToImpose) {
         await drawCutAndStack({
-          writer, entries: expandedRows, repeatParts,
+          writer, entries: expandedRows, repeatParts, marks:stackMarks, proof,
           sheet: PAPER_SIZES[vdpSheetKey] || PAPER_SIZES.D330x480,
           gutterMm: vdpGutterMm, sheetsPerBook, orderCode: numOrderCode,
           getTemplate: getRowTemplate,
@@ -1482,6 +1544,7 @@ export default function PrepressToolsStudio({
         }
       }
 
+      if (proof) return await showProof(writer, proof);
       setProgressText('Đang đóng gói file PDF...');
       const base = (sourceFile?.name || 'VDP').replace(/\.pdf$/i, '');
       const outName = `${vdpCutAndStack && !sendToImpose ? 'CutStack_VDP_' : 'VDP_'}${base}.pdf`;
@@ -1669,8 +1732,34 @@ export default function PrepressToolsStudio({
     }
   };
 
+  const previewStack = index => activeTool === 'vdp'
+    ? handleExportVdp(false,{index}) : handleExportNumbering('merged',{index});
+  const stackControls = <>
+    <label className="col-span-2 flex items-center gap-2">
+      <input type="checkbox" checked={stackMarks} onChange={e=>setStackMarks(e.target.checked)} />
+      Dấu xén ngoài lưới
+    </label>
+    <button type="button" className="col-span-2 rounded-md border border-emerald-600 p-2 font-semibold text-emerald-800 disabled:opacity-50"
+      disabled={loading || !pdfBytes || (activeTool==='vdp' && (!!rangeError || !parsedVdp.rows.length))}
+      onClick={()=>previewStack(0)}>Xem trước tờ bình</button>
+  </>;
+
   return (
     <div className="flex flex-1 min-w-0 h-full overflow-hidden">
+      {sheetProof && <div role="dialog" aria-modal="true" aria-label="Xem trước tờ bình"
+        className="fixed inset-0 z-[9999] flex flex-col items-center bg-slate-800 p-3 gap-3"
+        onKeyDown={e=>{if(e.key==='Escape' && !loading) setSheetProof(null)}}>
+        <div className="flex flex-wrap items-center justify-center gap-4 text-sm text-white">
+          <button disabled={loading || !sheetProof.index} className="disabled:opacity-30" onClick={()=>previewStack(sheetProof.index-1)}>← Trước</button>
+          <span>Tờ {sheetProof.index+1}/{sheetProof.total} · {sheetProof.printed} bản · {sheetProof.cols} × {sheetProof.rows} · {sheetProof.angle}°</span>
+          <button disabled={loading || sheetProof.index+1>=sheetProof.total} className="disabled:opacity-30" onClick={()=>previewStack(sheetProof.index+1)}>Sau →</button>
+          <button autoFocus disabled={loading} className="rounded bg-white text-slate-800 px-3 py-1" onClick={()=>setSheetProof(null)}>Đóng</button>
+        </div>
+        {loading && <span className="text-white">Đang dựng tờ…</span>}
+        {error && <span className="text-amber-200">{error}</span>}
+        <img className="min-h-0 max-w-full flex-1 object-contain" alt="Tờ in Cut & Stack" src={sheetProof.image}/>
+        <span className="text-xs text-slate-200">Chỉ hiển thị tờ sản phẩm, bỏ qua tờ chèn.</span>
+      </div>}
       {/* LEFT: WORKSPACE VIEW */}
       <main className="flex-1 min-w-0 bg-[#52565E] flex flex-col overflow-hidden">
         <div className="min-h-[40px] px-3 py-1 bg-[#F8FAFC] border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2 shrink-0 select-none">
@@ -2644,7 +2733,8 @@ export default function PrepressToolsStudio({
 
             {numCutAndStack && (
               <div className="grid grid-cols-2 gap-2 text-xs">
-                <p className="col-span-2 text-slate-600">Giữ kích thước gốc. Mỗi lần đổi khổ mẫu sẽ bắt đầu tờ mới.</p>
+                <p className="col-span-2 text-slate-600">Tự xoay 0° / 90° và căn giữa. Đổi khổ phôi sẽ sang tờ mới.</p>
+                {stackControls}
                 <select value={numSheetKey} onChange={(e) => setNumSheetKey(e.target.value)} className="border border-[#E2E8F0] rounded-md px-2 py-1.5 text-xs">
                   <option value="D330x480">330 × 480 mm</option>
                   <option value="SRA3">SRA3 (320 × 450)</option>
@@ -3305,7 +3395,8 @@ export default function PrepressToolsStudio({
 
             {vdpCutAndStack && (
               <div className="grid grid-cols-2 gap-2 text-xs">
-                <p className="col-span-2 text-slate-600">Giữ kích thước gốc. Mỗi lần đổi khổ mẫu sẽ bắt đầu tờ mới.</p>
+                <p className="col-span-2 text-slate-600">Tự xoay 0° / 90° và căn giữa. Đổi khổ phôi sẽ sang tờ mới.</p>
+                {stackControls}
                 <select value={vdpSheetKey} onChange={(e) => setVdpSheetKey(e.target.value)} className="border border-[#E2E8F0] rounded-md px-2 py-1.5 text-xs">
                   <option value="D330x480">330 × 480 mm</option>
                   <option value="SRA3">SRA3 (320 × 450)</option>

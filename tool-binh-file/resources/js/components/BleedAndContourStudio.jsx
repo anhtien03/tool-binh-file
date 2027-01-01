@@ -5626,31 +5626,38 @@ export default function BleedAndContourStudio({
                     const ps = v.precisionSummary;
                     const geomOk = v.geometryValid !== undefined ? v.geometryValid : v.valid;
                     const tolOk = v.offsetWithinTolerance !== undefined ? v.offsetWithinTolerance : true;
+                    const hasWarnings = Array.isArray(v.warnings) && v.warnings.length > 0;
                     const isCrowdedMultiSheet = geomOk && !tolOk && contoursMm.length > 1;
-                    const prodReady =
-                      (v.productionReady !== undefined ? v.productionReady : (geomOk && tolOk)) ||
-                      isCrowdedMultiSheet;
+                    const needsCheck = geomOk && ((!tolOk && !isCrowdedMultiSheet) || hasWarnings);
+                    const hasNoticeOnly = geomOk && !needsCheck && isCrowdedMultiSheet;
+                    const prodReady = geomOk && tolOk && !hasWarnings;
                     const bleedActive = Boolean(showBleedContour && ps?.enabled);
                     const failedList = ps?.failedStickers || v.offsetToleranceIssues || [];
                     const friendlyIssues = !geomOk ? dedupeAndHumanizeContourErrors(v.errors || []) : [];
 
-                    const cardClass = prodReady
-                      ? 'bg-[#E6F4EF]/70 border-emerald-300 text-[#112A24]'
-                      : geomOk && !tolOk
+                    const cardClass = !geomOk
+                      ? 'bg-rose-50 border-rose-300 text-rose-950'
+                      : needsCheck
                         ? 'bg-amber-50 border-amber-300 text-amber-950'
-                        : 'bg-rose-50 border-rose-300 text-rose-950';
-                    const headerTitle = prodReady
-                      ? '✓ Đường cắt & tràn nền sẵn sàng'
-                      : geomOk && !tolOk
-                        ? '⚠ Phần tràn nền sát mép giấy hơi hẹp'
-                        : `⚠️ Có ${friendlyIssues.length || 1} cảnh báo đường viền`;
-                    const operatorSummary = prodReady
-                      ? isCrowdedMultiSheet
-                        ? `Đã nhận diện ${v.stickerCount} tem. Các chỗ tem nằm sát nhau sẽ tự bung đủ ${Number(bleedOffsetMm).toFixed(2)} mm tràn nền khi Tách trang hoặc Chuyển sang Bình Tem.`
-                        : `Đã sẵn sàng sản xuất (${v.stickerCount} tem khớp biên, không chồng lấn).`
-                      : geomOk && !tolOk
-                        ? `Hình đang nằm sát mép ảnh gốc nên tràn nền mỏng hơn mức ${Number(bleedOffsetMm).toFixed(2)} mm.`
-                        : 'Bấm xem vị trí để kiểm tra đường bế hoặc đường tràn nền được báo.';
+                        : hasNoticeOnly
+                          ? 'bg-sky-50 border-sky-300 text-sky-950'
+                          : 'bg-[#E6F4EF]/70 border-emerald-300 text-[#112A24]';
+                    const headerTitle = !geomOk
+                      ? `🔴 Không thể xuất · ${friendlyIssues.length || 1} lỗi đường bế`
+                      : needsCheck
+                        ? `🟠 Cần kiểm tra${hasWarnings ? ` · ${v.warnings.length} cảnh báo` : ' · Bleed hẹp'}`
+                        : hasNoticeOnly
+                          ? '🔵 Lưu ý · Các tem sát nhau trên tờ gốc'
+                          : '✓ Đường cắt & tràn nền sẵn sàng';
+                    const operatorSummary = !geomOk
+                      ? 'Đường bế giao nhau hoặc lỗi hình học nghiêm trọng — bấm xem vị trí để sửa trước khi xuất.'
+                      : needsCheck
+                        ? hasWarnings
+                          ? v.warnings[0]
+                          : `Tràn nền mỏng hơn mức ${Number(bleedOffsetMm).toFixed(2)} mm ở một số vị trí — cần kiểm tra trước khi xuất.`
+                        : hasNoticeOnly
+                          ? `Đã nhận diện ${v.stickerCount} tem. Các chỗ tem nằm sát nhau trên ảnh gốc sẽ tự bung đủ ${Number(bleedOffsetMm).toFixed(2)} mm tràn nền khi Tách trang hoặc Chuyển sang Bình Tem.`
+                          : `Đã sẵn sàng sản xuất (${v.stickerCount} tem khớp biên, không chồng lấn).`;
 
                     return (
                       <div className={`rounded-xl p-2.5 border text-[11px] flex flex-col gap-1.5 ${cardClass}`}>

@@ -547,6 +547,7 @@ export default function PdfEditor() {
   const [currentSheetIndex, setCurrentSheetIndex] = useState(0);
   const [loading, setLoading] = useState(false);
   const exporting = loading;
+  const [exportingRole, setExportingRole] = useState('print');
   const [exportProgressPct, setExportProgressPct] = useState(0);
   const [error, setError] = useState(null);
   const [success, setSuccess] = useState(false);
@@ -2847,6 +2848,7 @@ export default function PdfEditor() {
 
   const handleExportSopPair = async () => {
     if (stickerPreflight?.blocking) return;
+    setExportingRole('sop_pair');
     if (!isV1StickerActive) {
       if (sourceFiles.length === 0 || plan.sheets.length === 0) {
         setError('Vui lòng chọn ít nhất 1 file PDF trước khi xuất cặp File In (.PDF) + File Bế (.AI).');
@@ -3111,6 +3113,7 @@ export default function PdfEditor() {
 
   const handleDownload = async (stickerRole = 'print') => {
     if (mode === 'sticker' && stickerPreflight?.blocking) return;
+    setExportingRole(stickerRole);
     if (isV1StickerActive) {
       if (!v1PlanState?.supported || !v1PlanState?.checkpoint) {
         setError(v1PlanState?.unsupportedReasons?.[0] || 'Kế hoạch bình tem chưa hợp lệ — không thể xuất file.');
@@ -5597,25 +5600,40 @@ export default function PdfEditor() {
                           In {plan.summary.ratioSheetsNeeded} tờ
                         </span>
                       )}
-                      {mode === 'sticker' && (
-                        <span
-                          role="status"
-                          data-testid="imposition-sync-status"
-                          className={`px-2 py-0.5 rounded font-sans text-[10px] font-semibold whitespace-nowrap border ${
-                            isRecomputingPlan || v1PlanLoading
-                              ? 'bg-sky-50 border-sky-200 text-sky-800'
-                              : stickerPreflight?.blocking
-                                ? 'bg-rose-50 border-rose-200 text-rose-800'
-                                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                          }`}
-                        >
-                          {isRecomputingPlan || v1PlanLoading
-                            ? 'Đang tính lại…'
-                            : stickerPreflight?.blocking
-                              ? 'Bị chặn xuất'
-                              : `Đã áp dụng · khe ${Math.min(gutterX, gutterY).toLocaleString('vi-VN', { maximumFractionDigits: 2 })} mm`}
-                        </span>
-                      )}
+                      {mode === 'sticker' && (() => {
+                        const issues = stickerPreflight?.issues || [];
+                        const errCount = issues.filter((i) => i.severity === 'error').length;
+                        const warnCount = issues.filter((i) => i.severity === 'warning').length;
+                        const infoCount = issues.filter((i) => i.severity === 'info').length;
+                        const isBlocked = Boolean(stickerPreflight?.blocking || errCount > 0);
+                        return (
+                          <span
+                            role="status"
+                            data-testid="imposition-sync-status"
+                            className={`px-2 py-0.5 rounded font-sans text-[10px] font-semibold whitespace-nowrap border ${
+                              isRecomputingPlan || v1PlanLoading
+                                ? 'bg-sky-50 border-sky-200 text-sky-800'
+                                : isBlocked
+                                  ? 'bg-rose-50 border-rose-200 text-rose-800'
+                                  : warnCount > 0
+                                    ? 'bg-amber-50 border-amber-200 text-amber-900'
+                                    : infoCount > 0
+                                      ? 'bg-sky-50 border-sky-200 text-sky-800'
+                                      : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            }`}
+                          >
+                            {isRecomputingPlan || v1PlanLoading
+                              ? 'Đang tính lại…'
+                              : isBlocked
+                                ? 'Không thể xuất'
+                                : warnCount > 0
+                                  ? `Cần kiểm tra (${warnCount})`
+                                  : infoCount > 0
+                                    ? `Lưu ý (${infoCount}) · khe ${Math.min(gutterX, gutterY).toLocaleString('vi-VN', { maximumFractionDigits: 2 })} mm`
+                                    : `Sẵn sàng · khe ${Math.min(gutterX, gutterY).toLocaleString('vi-VN', { maximumFractionDigits: 2 })} mm`}
+                          </span>
+                        );
+                      })()}
                     </>
                   )}
                   {isFocusMode && (
@@ -5840,12 +5858,22 @@ export default function PdfEditor() {
                   title={
                     rasterExporting
                       ? 'Đang render ảnh độ phân giải cao...'
-                      : 'Đang xuất file in chuẩn sản xuất...'
+                      : exportingRole === 'ai_cut_only' || exportingRole === 'ai'
+                        ? 'Đang xuất File BẾ (.AI) chuẩn vector...'
+                        : exportingRole === 'sop_pair'
+                          ? 'Đang xuất cặp File IN (.PDF) + File BẾ (.AI)...'
+                          : exportingRole === 'cut'
+                            ? 'Đang xuất File BẾ (.PDF)...'
+                            : 'Đang xuất File IN (.PDF) chuẩn sản xuất...'
                   }
                   subtitle={
                     rasterExporting
                       ? `Đang kết xuất tờ in ${rasterFormat.toUpperCase()} ở độ phân giải ${rasterDpi} DPI — vui lòng chờ giây lát.`
-                      : 'Hệ thống đang đóng gói dữ liệu vector CMYK, đường bế và boong định vị.'
+                      : exportingRole === 'ai_cut_only' || exportingRole === 'ai'
+                        ? 'Hệ thống đang đóng gói đường bế Spot CutContour và boong định vị.'
+                        : exportingRole === 'sop_pair'
+                          ? 'Hệ thống đang đóng gói đồng bộ File IN chuẩn CMYK và File BẾ vector.'
+                          : 'Hệ thống đang đóng gói dữ liệu vector CMYK, tràn nền và boong định vị.'
                   }
                   percent={exportProgressPct || (rasterExporting ? 68 : 60)}
                 />
@@ -10094,452 +10122,1070 @@ export default function PdfEditor() {
             )}
 
                 {/* Export Buttons */}
-                <div className="flex flex-col gap-2 pt-2 border-t border-slate-100">
-                  {inspectorTab === 'advanced' && (
-                    <>
-                  {mode === 'sticker' ? (
-                    <>
-                      {isV1StickerActive && (
-                        <>
-                          {Array.isArray(v1LastExport?.aiDownloadLinks) && v1LastExport.aiDownloadLinks.length > 0 && (
-                            <div className="rounded-lg border border-indigo-200 bg-indigo-50/70 p-2 flex flex-col gap-1.5 text-[10px]">
-                              <div className="font-bold text-indigo-900">
-                                📥 File AI đã tạo ({v1LastExport.aiDownloadLinks.length} trang) — bấm nếu trình duyệt chặn tải tự động:
-                              </div>
-                              <div className="flex flex-wrap gap-1">
-                                {v1LastExport.aiDownloadLinks.map((lnk) => (
-                                  <button
-                                    key={lnk.fileName}
-                                    type="button"
-                                    onClick={async () => {
-                                      try {
-                                        if(desktop)return saveFile(lnk.fileName,lnk.bytes,lnk.billingFeature || exportFeature('ai')).catch(()=>{});
-                                        if (typeof window.showSaveFilePicker === 'function' && lnk.bytes) {
-                                          const handle = await window.showSaveFilePicker({
-                                            suggestedName: lnk.fileName,
-                                            types: [
-                                              {
-                                                description: 'Adobe Illustrator (.ai)',
-                                                accept: { 'application/pdf': ['.ai'] },
-                                              },
-                                            ],
-                                          });
-                                          const writable = await handle.createWritable();
-                                          await writable.write(lnk.bytes);
-                                          await writable.close();
-                                          return;
-                                        }
-                                      } catch (pickErr) {
-                                        if (pickErr?.name === 'AbortError') return;
-                                      }
-                                      const freshBlob = new Blob([lnk.bytes || new Uint8Array()], { type: 'application/pdf' });
-                                      const freshUrl = window.URL.createObjectURL(freshBlob);
-                                      const a = document.createElement('a');
-                                      a.href = freshUrl;
-                                      a.download = lnk.fileName;
-                                      document.body.appendChild(a);
-                                      a.click();
-                                      a.remove();
-                                      setTimeout(() => window.URL.revokeObjectURL(freshUrl), 30000);
-                                    }}
-                                    className="px-2 py-1 rounded bg-white hover:bg-indigo-100 border border-indigo-300 text-indigo-800 font-bold cursor-pointer"
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Ghép đôi 2 cuốn/tờ (2-Up Gang Booklet) cho Ghim giữa & Keo gáy */}
+                        {(bookletStyle === 'saddleStitch' || bookletStyle === 'perfectBound') && (
+                          <div
+                            data-testid="booklet-twoup-card"
+                            className="flex flex-col gap-1.5 bg-[#F8FAFC] p-2.5 rounded-lg border border-[#E2E8F0]"
+                          >
+                            <label className="text-[11px] font-semibold text-[#17212F]">
+                              Ghép đôi 2 cuốn/tờ (2-Up Tiết kiệm 50% giấy):
+                            </label>
+                            <select
+                              data-testid="booklet-twoup-select"
+                              value={bookletTwoUpMode}
+                              onChange={(e) => setBookletTwoUpMode(e.target.value)}
+                              className="bg-white border border-[#CBD5E1] rounded-md px-2 py-1.5 text-xs font-semibold text-[#17212F]"
+                            >
+                              <option value={TWO_UP_BOOKLET_MODES?.OFF || 'off'}>Tắt (1 cuốn / tờ chuẩn)</option>
+                              <option value={TWO_UP_BOOKLET_MODES?.REPEAT_2UP || 'repeat_2up'}>
+                                Nhân đôi 2 cuốn giống nhau / tờ (Repeat 2-Up)
+                              </option>
+                              <option value={TWO_UP_BOOKLET_MODES?.CUT_STACK_2UP || 'cut_stack_2up'}>
+                                Cắt chồng đúng thứ tự tép (Cut &amp; Stack 2-Up)
+                              </option>
+                            </select>
+                            {extendedBookletPlan?.twoUpActive && (
+                              <div
+                                data-testid="booklet-twoup-active-badge"
+                                className="flex flex-col gap-1 rounded-md bg-[#DDF5EC] border border-[#087F5B]/35 px-2 py-1.5 text-[10.5px] text-[#064E3B]"
+                              >
+                                <div className="font-bold flex items-center justify-between gap-1">
+                                  <span>✓ Đang ghép 2-Up chuẩn xưởng</span>
+                                  <span className="font-mono font-extrabold text-[#087F5B]">
+                                    {extendedBookletPlan.summary?.physicalSheets ??
+                                      Math.max(1, Math.ceil((extendedBookletPlan.sheets?.length || 0) / 2))}{' '}
+                                    tờ in
+                                  </span>
+                                </div>
+                                {extendedBookletPlan.centerSplitLineMm && (
+                                  <div
+                                    data-testid="booklet-center-split-indicator"
+                                    className="pt-1 border-t border-dashed border-[#087F5B]/60 flex items-center justify-between text-[10px] font-mono text-[#064E3B]"
                                   >
-                                    {lnk.fileName?.toLowerCase().endsWith('.pdf')
-                                      ? `⬇️ In T${lnk.pageNumber}.pdf (${lnk.sizeKb}KB)`
-                                      : `⬇️ T${lnk.pageNumber}.ai (${lnk.sizeKb}KB)`}
+                                    <span>✂ Đường xả đôi giữa tờ:</span>
+                                    <span>Y = {extendedBookletPlan.centerSplitLineMm.y1} mm</span>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                            {bookletTwoUpMode !== 'off' && extendedBookletPlan?.twoUpCannotFitReason && (
+                              <div
+                                data-testid="booklet-twoup-fallback-hint"
+                                className="rounded-md bg-amber-50 border border-amber-200 px-2 py-1.5 text-[10.5px] text-amber-900 leading-snug"
+                              >
+                                ⚠ {extendedBookletPlan.twoUpCannotFitReason}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {bookletStyle === 'perfectBound' && (() => {
+                          const sigInfo = computeSmythSewnSignatures(Math.max(4, pdfPages.length), pagesPerSignature);
+                          const spineInfo = calculateSpineThicknessMm({
+                            interiorPageCount: Math.max(4, pdfPages.length - 4),
+                            paperThicknessMm: bookletPaperThicknessMm,
+                            glueAllowanceMm: bookletGlueMm,
+                            paperPresetId: bookletPaperPresetId !== 'custom' ? bookletPaperPresetId : undefined,
+                            glueType: bookletGlueType !== 'custom' ? bookletGlueType : undefined,
+                          });
+                          const coverTrimW = Number(firstPage?.trimWmm || firstPage?.mediaWmm || 148);
+                          const coverTrimH = Number(firstPage?.trimHmm || firstPage?.mediaHmm || 210);
+                          const coverBleed = Math.max(2, Number(bleedMm) || 3);
+                          const totalCoverTrimWidthMm = Number(
+                            (coverTrimW * 2 + spineInfo.spineMm + bookletFlapWidthMm * 2).toFixed(2)
+                          );
+                          const totalCoverSpreadWidthMm = Number(
+                            (totalCoverTrimWidthMm + coverBleed * 2).toFixed(2)
+                          );
+                          const totalCoverSpreadHeightMm = Number((coverTrimH + coverBleed * 2).toFixed(2));
+                          return (
+                            <div className="flex flex-col gap-2 bg-[#F8FAFC] p-2.5 rounded-lg border border-[#E2E8F0]">
+                              <div className="flex items-center justify-between gap-2">
+                                <label className="text-[11px] font-semibold text-[#17212F]">Khâu chỉ chia tép:</label>
+                                <select
+                                  value={pagesPerSignature}
+                                  onChange={(e) => setPagesPerSignature(Number(e.target.value))}
+                                  className="bg-white border border-[#CBD5E1] rounded px-2 py-0.5 text-xs font-mono font-bold text-[#087F5B]"
+                                >
+                                  <option value={4}>1 tờ (4 trang / tép)</option>
+                                  <option value={8}>2 tờ (8 trang / tép)</option>
+                                  <option value={12}>3 tờ (12 trang / tép · C150)</option>
+                                  <option value={16}>4 tờ (16 trang / tép)</option>
+                                  <option value={20}>5 tờ (20 trang / tép)</option>
+                                  <option value={24}>6 tờ (24 trang / tép)</option>
+                                  <option value={32}>8 tờ (32 trang / tép)</option>
+                                </select>
+                              </div>
+                              <label className="flex items-center justify-between gap-2 text-[10.5px] text-slate-600 cursor-pointer">
+                                <span>Đệm trang trắng cho đủ tép cuối (Fill last saddle)</span>
+                                <input
+                                  type="checkbox"
+                                  className="accent-[#087F5B]"
+                                  checked={bookletFillLastSaddle}
+                                  onChange={(e) => setBookletFillLastSaddle(e.target.checked)}
+                                />
+                              </label>
+                              <label className="flex items-center justify-between gap-2 text-[10.5px] text-slate-700 font-semibold cursor-pointer">
+                                <span>In vạch đen bậc thang kiểm tép ở gáy</span>
+                                <input
+                                  type="checkbox"
+                                  data-testid="booklet-draw-spine-marks-checkbox"
+                                  className="accent-[#087F5B]"
+                                  checked={bookletDrawSpineMarks}
+                                  onChange={(e) => setBookletDrawSpineMarks(e.target.checked)}
+                                />
+                              </label>
+                              <div className="text-[10px] font-mono text-[#64748B]">
+                                Tổng: <b className="text-[#17212F]">{sigInfo.signatureCount} tép</b> ({sigInfo.paddedPages} trang) · Có dấu bắt tay gáy
+                              </div>
+                              <div className="flex flex-col gap-1 pt-1.5 border-t border-[#E2E8F0]">
+                                <label className="text-[10px] font-semibold text-[#64748B]">Loại keo vào bìa:</label>
+                                <select
+                                  data-testid="booklet-glue-preset-select"
+                                  value={bookletGlueType}
+                                  onChange={(e) => {
+                                    const nextGlue = e.target.value;
+                                    setBookletGlueType(nextGlue);
+                                    if (nextGlue !== 'custom' && Array.isArray(BINDING_GLUE_PRESETS)) {
+                                      const found = BINDING_GLUE_PRESETS.find((g) => g.id === nextGlue);
+                                      if (found) {
+                                        setBookletGlueMm(found.glueMm);
+                                      }
+                                    }
+                                  }}
+                                  className="bg-white border border-[#CBD5E1] rounded px-2 py-1 text-xs font-semibold text-[#17212F]"
+                                >
+                                  {Array.isArray(BINDING_GLUE_PRESETS) &&
+                                    BINDING_GLUE_PRESETS.map((g) => (
+                                      <option key={g.id} value={g.id}>
+                                        {g.labelVi}
+                                      </option>
+                                    ))}
+                                  <option value="custom">Tùy chỉnh bù keo (mm)...</option>
+                                </select>
+                              </div>
+                              <div className="grid grid-cols-3 gap-1.5 items-end">
+                                <div className="flex flex-col gap-0.5">
+                                  <label className="text-[10px] text-[#64748B]">Độ dày tờ (mm)</label>
+                                  <input
+                                    type="number"
+                                    min="0.04"
+                                    max="0.6"
+                                    step="0.005"
+                                    value={bookletPaperThicknessMm}
+                                    onChange={(e) => {
+                                      setBookletPaperPresetId('custom');
+                                      setBookletPaperThicknessMm(Math.max(0.04, parseFloat(e.target.value) || 0.1));
+                                    }}
+                                    className="bg-white border border-[#CBD5E1] rounded px-2 py-1 text-xs font-mono"
+                                  />
+                                </div>
+                                <div className="flex flex-col gap-0.5">
+                                  <label className="text-[10px] text-[#64748B]">Cộng keo (mm)</label>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    max="3"
+                                    step="0.1"
+                                    value={bookletGlueMm}
+                                    onChange={(e) => {
+                                      setBookletGlueType('custom');
+                                      setBookletGlueMm(Math.max(0, parseFloat(e.target.value) || 0));
+                                    }}
+                                    className="bg-white border border-[#CBD5E1] rounded px-2 py-1 text-xs font-mono"
+                                  />
+                                </div>
+                                <div className="flex flex-col gap-0.5">
+                                  <label className="text-[10px] text-[#64748B]" title="Phay gáy keo (Milling mm)">
+                                    Phay gáy keo (Milling mm)
+                                  </label>
+                                  <input
+                                    type="number"
+                                    data-testid="booklet-spine-milling-input"
+                                    min="0"
+                                    max="5"
+                                    step="0.5"
+                                    value={bookletSpineMillingMm}
+                                    onChange={(e) =>
+                                      setBookletSpineMillingMm(
+                                        Math.min(5, Math.max(0, parseFloat(e.target.value) || 0))
+                                      )
+                                    }
+                                    className="bg-white border border-[#CBD5E1] rounded px-2 py-1 text-xs font-mono"
+                                  />
+                                </div>
+                              </div>
+
+                              {/* Tay gấp bìa (French Flaps mm) */}
+                              <div className="flex flex-col gap-1.5 pt-1.5 border-t border-[#E2E8F0]">
+                                <div className="flex items-center justify-between gap-2">
+                                  <label className="text-[10.5px] font-semibold text-[#17212F]">
+                                    Tay gấp bìa (French Flaps mm)
+                                  </label>
+                                  <input
+                                    type="number"
+                                    data-testid="booklet-flap-width-input"
+                                    min="0"
+                                    max="150"
+                                    step="1"
+                                    value={bookletFlapWidthMm}
+                                    onChange={(e) =>
+                                      setBookletFlapWidthMm(
+                                        Math.min(150, Math.max(0, parseFloat(e.target.value) || 0))
+                                      )
+                                    }
+                                    className="w-16 bg-white border border-[#CBD5E1] rounded px-1.5 py-0.5 text-xs font-mono text-right"
+                                  />
+                                </div>
+                                <div className="grid grid-cols-4 gap-1">
+                                  {[0, 70, 80, 100].map((flapVal) => (
+                                    <button
+                                      key={flapVal}
+                                      type="button"
+                                      onClick={() => setBookletFlapWidthMm(flapVal)}
+                                      className={`py-1 rounded text-[10px] font-mono font-bold border cursor-pointer transition-colors ${Number(bookletFlapWidthMm) === flapVal
+                                        ? 'bg-[#087F5B] text-white border-[#087F5B]'
+                                        : 'bg-white text-slate-700 border-[#CBD5E1] hover:border-[#087F5B]/50'
+                                        }`}
+                                    >
+                                      {flapVal} mm
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+
+                              <div className="flex flex-col gap-0.5 text-[11px] bg-[#DDF5EC]/60 border border-[#087F5B]/30 rounded px-2 py-1.5">
+                                <div className="flex items-center justify-between">
+                                  <span className="font-semibold text-[#064E3B]">Độ dày gáy dự kiến:</span>
+                                  <span className="font-mono font-extrabold text-[#087F5B]">{spineInfo.spineMm} mm</span>
+                                </div>
+                                <div
+                                  data-testid="booklet-total-cover-spread-width"
+                                  className="flex items-center justify-between gap-2 text-[10px] text-[#064E3B]/90"
+                                >
+                                  <span className="min-w-0">
+                                    Khổ trải bìa tổng{bookletFlapWidthMm > 0 ? ` (gồm 2 tai ${bookletFlapWidthMm}mm)` : ''}:
+                                  </span>
+                                  <span className="font-mono font-bold whitespace-nowrap shrink-0">
+                                    {totalCoverSpreadWidthMm} × {totalCoverSpreadHeightMm} mm
+                                  </span>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={loading || sourceFiles.length === 0}
+                                onClick={handleExportBookletCoverSpread}
+                                className="w-full py-1.5 px-2.5 rounded-md bg-white hover:bg-[#DDF5EC] border border-[#087F5B] text-[#064E3B] text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 transition-colors"
+                              >
+                                <PkIcon name="book" className="w-3.5 h-3.5 text-[#087F5B]" />
+                                <span>
+                                  {bookletFlapWidthMm > 0
+                                    ? `Xuất riêng Spread Bìa (6 đường cấn · Tai ${bookletFlapWidthMm}mm)`
+                                    : 'Xuất riêng Spread Bìa (4 đường cấn)'}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={loading}
+                                onClick={handleDownloadBlankCoverTemplate}
+                                className="w-full py-1.5 px-2.5 rounded-md bg-[#F8FAFC] hover:bg-[#E2E8F0]/70 border border-[#CBD5E1] text-[#17212F] text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 transition-colors"
+                              >
+                                <PkIcon name="download" className="w-3.5 h-3.5 text-[#087F5B]" />
+                                <span>Tải khung bìa có gáy (PDF)</span>
+                              </button>
+                            </div>
+                          );
+                        })()}
+
+                        {(bookletStyle === 'saddleStitch' || bookletStyle === 'perfectBound') && (
+                          <label className="flex items-center justify-between gap-2 text-[11px] text-[#475569] cursor-pointer">
+                            <span>Dán đối lưng 180° (xoay mặt sau 180°)</span>
+                            <input
+                              type="checkbox"
+                              className="accent-[#087F5B]"
+                              checked={bookletBackToBack180}
+                              onChange={(e) => setBookletBackToBack180(e.target.checked)}
+                            />
+                          </label>
+                        )}
+
+                        {/* LỀ & BÙ GÁY — Trimto-style compact 1-row control + 3-edge bleed mode */}
+                        <div
+                          data-testid="booklet-bleed-spine-card"
+                          className="bg-slate-50/80 border border-slate-200 rounded-xl p-2 flex flex-col gap-2"
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="text-[10px] font-extrabold uppercase tracking-wide text-slate-600">
+                              Lề &amp; Bù gáy
+                            </span>
+                            <span className="text-[9.5px] font-mono text-slate-500">
+                              Cạnh gáy: 0mm bleed
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2">
+                            {/* Lề xén bleed + Eye toggle */}
+                            <div className="flex flex-col gap-0.5">
+                              <label className="text-[10px] text-slate-500 font-semibold">Lề xén bleed</label>
+                              <div className="flex items-center gap-1">
+                                <div className="relative flex-1">
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    step="0.5"
+                                    disabled={bookletBleedMode === BOOKLET_BLEED_MODES.NONE}
+                                    value={bookletBleedMode === BOOKLET_BLEED_MODES.NONE ? 0 : bleedMm}
+                                    onChange={(e) => setBleedMm(Math.max(0, parseFloat(e.target.value) || 0))}
+                                    className="w-full bg-white border border-slate-200 rounded-lg pl-2 pr-7 py-1 text-xs font-mono disabled:bg-slate-100 disabled:text-slate-400"
+                                  />
+                                  <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-slate-400 pointer-events-none">
+                                    mm
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  data-testid="booklet-bleed-eye-toggle"
+                                  onClick={() => setShowBleedOverlay((v) => !v)}
+                                  title={showBleedOverlay ? 'Ẩn đường Bleed trên bản xem trước' : 'Hiện đường Bleed trên bản xem trước'}
+                                  className={`p-1.5 rounded-lg border transition-colors cursor-pointer shrink-0 ${showBleedOverlay
+                                    ? 'bg-[#DDF5EC] border-[#087F5B]/40 text-[#087F5B]'
+                                    : 'bg-white border-slate-200 text-slate-400 hover:text-slate-600'
+                                    }`}
+                                >
+                                  <PkIcon name="eye" className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* Lề gáy (Keo gáy / Lò xo / Brochure) hoặc Bù đẩy trang Creep (Ghim giữa) */}
+                            {bookletStyle === 'saddleStitch' ? (
+                              <div className="flex flex-col gap-0.5">
+                                <label className="text-[10px] text-slate-500 font-semibold">Bù đẩy trang (Creep)</label>
+                                <div className="relative">
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    max="5"
+                                    step="0.05"
+                                    value={bookletCreep}
+                                    onChange={(e) => setBookletCreep(Math.min(5, Math.max(0, parseFloat(e.target.value) || 0)))}
+                                    className="w-full bg-white border border-slate-200 rounded-lg pl-2 pr-8 py-1 text-xs font-mono"
+                                  />
+                                  <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-slate-400 pointer-events-none">
+                                    mm
+                                  </span>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="flex flex-col gap-0.5">
+                                <label
+                                  className="text-[10px] text-slate-500 font-semibold"
+                                  title="Keo gáy: chừa 3–5mm phay gáy · Lò xo: chừa 8–10mm đục lỗ"
+                                >
+                                  Lề gáy
+                                </label>
+                                <div className="relative">
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    step="0.5"
+                                    disabled={bookletStyle === 'zine8'}
+                                    value={bookletSpineMarginMm}
+                                    onChange={(e) => setBookletSpineMarginMm(Math.max(0, parseFloat(e.target.value) || 0))}
+                                    className="w-full bg-white border border-slate-200 rounded-lg pl-2 pr-7 py-1 text-xs font-mono disabled:bg-slate-100 disabled:text-slate-400"
+                                  />
+                                  <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-slate-400 pointer-events-none">
+                                    mm
+                                  </span>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Chiều đẩy Creep (Ghim giữa) */}
+                          {bookletStyle === 'saddleStitch' && (
+                            <div className="flex items-center justify-between gap-2 text-[10px]">
+                              <span className="text-slate-500 font-semibold">Chiều đẩy Creep:</span>
+                              <div className="grid grid-cols-2 gap-1 w-36">
+                                {[
+                                  { id: CREEP_DIRECTIONS.INWARD, label: 'Vào gáy' },
+                                  { id: CREEP_DIRECTIONS.OUTWARD, label: 'Ra ngoài' },
+                                ].map((dir) => (
+                                  <button
+                                    key={dir.id}
+                                    type="button"
+                                    onClick={() => setBookletCreepDirection(dir.id)}
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold border cursor-pointer transition-colors ${bookletCreepDirection === dir.id
+                                      ? 'bg-[#DDF5EC] text-[#064E3B] border-[#087F5B]/45'
+                                      : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300'
+                                      }`}
+                                  >
+                                    {dir.label}
                                   </button>
                                 ))}
                               </div>
                             </div>
                           )}
-                          <button
-                            type="button"
-                            onClick={handleDownloadProductionReport}
-                            disabled={!v1PlanState?.supported}
-                            className={`w-full py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer border ${
-                              !v1PlanState?.supported
-                                ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
-                                : 'bg-white hover:bg-slate-50 text-slate-800 border-slate-300 shadow-xs'
-                            }`}
-                          >
-                            📋 Xuất Report sản xuất (JSON)
-                          </button>
-                          {isExportResultStale(v1LastExport, v1PlanState?.previewParitySignature) && (
-                            <div className="rounded-lg border border-amber-300 bg-amber-50 p-2 text-[10px] text-amber-900 leading-snug">
-                              ⚠️ Khổ giấy hoặc bố cục đã thay đổi sau lần xuất trước — kết quả cũ cần kiểm tra và xuất lại để khớp bản xem trước mới.
+
+                          {/* 3-way Booklet Bleed Mode selector */}
+                          <div className="grid grid-cols-3 gap-1">
+                            {[
+                              { id: BOOKLET_BLEED_MODES.DOCUMENT, label: 'Theo file gốc' },
+                              { id: BOOKLET_BLEED_MODES.AUTO_EXTEND_3EDGE, label: 'Tự tràn 3 mép' },
+                              { id: BOOKLET_BLEED_MODES.NONE, label: 'Tắt bleed' },
+                            ].map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => setBookletBleedMode(opt.id)}
+                                className={`px-1.5 py-1 rounded-md text-[10px] font-bold border transition-colors cursor-pointer ${bookletBleedMode === opt.id
+                                  ? 'bg-[#087F5B] text-white border-[#087F5B]'
+                                  : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300'
+                                  }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+
+                          {bookletBleedMode === BOOKLET_BLEED_MODES.AUTO_EXTEND_3EDGE && bleedMm > 0 && (
+                            <div className="text-[10px] text-[#064E3B] bg-[#DDF5EC]/70 border border-[#087F5B]/25 rounded-md px-2 py-1">
+                              Tự lật gương tràn nền ra thêm <strong>+{bleedMm} mm</strong> ở 3 cạnh ngoài (Trên/Dưới/Ngoài) · Cạnh gáy tự động giữ <strong>0 mm</strong>.
                             </div>
                           )}
-                          {(v1LastExport?.geometryReport || v1PlanState?.geometryReport) && (
-                            <div className="rounded-lg border border-slate-200 bg-slate-50 p-2 flex flex-col gap-1 text-[10px]">
+
+                          {/* Creep > 2mm safety warning */}
+                          {bookletStyle === 'saddleStitch' && pdfPages.length > 4 && Math.max(0, (Math.ceil(pdfPages.length / 4) - 1) * bookletCreep) > 2 && (
+                            <div className="text-[10px] text-amber-900 bg-amber-50 border border-amber-200 rounded-md px-2 py-1">
+                              ⚠ Tổng Creep = <strong>{((Math.ceil(pdfPages.length / 4) - 1) * bookletCreep).toFixed(2)} mm</strong> (&gt; 2 mm) — nên chuyển sang <strong>May chỉ chia tép</strong> hoặc <strong>Keo gáy</strong>.
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Tự động đánh số trang + Xuất tách 2 file Ruột & Bìa */}
+                        <div className="bg-slate-50/80 border border-slate-200 rounded-xl p-2 flex flex-col gap-1.5">
+                          <label className="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-700 cursor-pointer">
+                            <span>Tự động đánh số trang (UTF-8)</span>
+                            <input
+                              type="checkbox"
+                              className="accent-[#087F5B]"
+                              checked={bookletAutoPageNumbers}
+                              onChange={(e) => setBookletAutoPageNumbers(e.target.checked)}
+                            />
+                          </label>
+                          {bookletAutoPageNumbers && (
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <input
+                                type="text"
+                                value={bookletPageNumPrefix}
+                                onChange={(e) => setBookletPageNumPrefix(e.target.value)}
+                                placeholder='Tiền tố (vd "Trang ")'
+                                className="bg-white border border-slate-200 rounded px-2 py-1 text-[11px]"
+                              />
+                              <select
+                                value={bookletPageNumPos}
+                                onChange={(e) => setBookletPageNumPos(e.target.value)}
+                                className="bg-white border border-slate-200 rounded px-1.5 py-1 text-[11px]"
+                              >
+                                <option value="bottomCenter">Giữa chân trang</option>
+                                <option value="bottomOuter">Góc ngoài đối xứng</option>
+                              </select>
+                            </div>
+                          )}
+                          {sourceFiles.length > 0 && pdfPages.length >= 6 && (
+                            <button
+                              type="button"
+                              data-testid="booklet-split-body-cover-btn"
+                              onClick={async () => {
+                                try {
+                                  const raw = new Uint8Array(await sourceFiles[0].file.arrayBuffer());
+                                  const { bodyBytes, coverBytes } = await splitBookletBodyAndCoverPdf(raw, {
+                                    coverFrontCount: 2,
+                                    coverBackCount: 2,
+                                  });
+                                  const stem = (sourceFiles[0].file.name || 'book').replace(/\.pdf$/i, '');
+                                  const triggerDl = (bytes, name) => {
+                                    if (!bytes) return;
+                                    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+                                    const a = document.createElement('a');
+                                    a.href = url;
+                                    a.download = name;
+                                    document.body.appendChild(a);
+                                    if (!desktop) a.click();
+                                    a.remove();
+                                    setTimeout(() => URL.revokeObjectURL(url), 4000);
+                                  };
+                                  if (desktop) await saveBatch([{ name: stem + '_Ruot.pdf', bytes: bodyBytes }, { name: stem + '_Bia.pdf', bytes: coverBytes }], exportFeature());
+                                  triggerDl(bodyBytes, `${stem}_Ruot.pdf`);
+                                  triggerDl(coverBytes, `${stem}_Bia.pdf`);
+                                } catch (e) {
+                                  setError(`Lỗi tách Ruột & Bìa: ${e.message}`);
+                                }
+                              }}
+                              className="w-full mt-0.5 py-1.5 px-2 rounded-lg bg-white hover:bg-[#DDF5EC]/60 border border-[#087F5B]/35 text-[#064E3B] text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                            >
+                              <PkIcon name="download" className="w-3.5 h-3.5 text-[#087F5B]" />
+                              <span>Xuất tách 2 file Ruột.pdf &amp; Bìa.pdf</span>
+                            </button>
+                          )}
+                        </div>
+
+                        {(bookletStyle === 'saddleStitch' || bookletStyle === 'perfectBound') && (
+                          <label className="flex items-center justify-between gap-2 text-[11px] text-slate-600 cursor-pointer">
+                            <span>Giữ 2 trang bìa sau ở cuối sách</span>
+                            <input
+                              type="checkbox"
+                              className="accent-[#087F5B]"
+                              checked={coverPagesAtEnd > 0}
+                              onChange={(e) => setCoverPagesAtEnd(e.target.checked ? 2 : 0)}
+                            />
+                          </label>
+                        )}
+                      </div>
+                    ) : null}
+
+                    {inspectorTab === 'basic' && (
+                      <button
+                        type="button"
+                        onClick={() => setInspectorTab('advanced')}
+                        className="w-full mt-1 px-3 py-2 rounded-xl border border-dashed border-[#CBD5E1] hover:border-[#087F5B] bg-[#F8FAFC] hover:bg-[#DDF5EC]/50 text-[11px] font-semibold text-[#475569] hover:text-[#064E3B] flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                      >
+                        <span>
+                          {mode === 'sticker'
+                            ? '⚙️ Chỉnh Boong, Cắt 1 dao, 2 mặt & Xuất ảnh'
+                            : mode === 'booklet'
+                              ? '⚙️ Chỉnh Dấu xén, Báo cáo & Xuất ảnh'
+                              : '⚙️ Sổ liên, Mẹc bìa, Slug, Dấu xén & Xuất ảnh'}
+                        </span>
+                        <span className="font-bold shrink-0">Nâng cao →</span>
+                      </button>
+                    )}
+
+                    {/* Marks & Job Checks (Progressive Disclosure: Nâng cao tab) */}
+                    {inspectorTab === 'advanced' && (
+                      <>
+                        <div className="flex flex-col gap-2 pt-2 border-t border-slate-100">
+                          {mode !== 'sticker' ? (
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-bold text-slate-800">4. Dấu xén &amp; Báo cáo</span>
+                              <button
+                                onClick={() => setShowTrimMarkModal(true)}
+                                className="text-[11px] font-semibold text-[#087F5B] hover:underline cursor-pointer"
+                              >
+                                ⚙️ Tuỳ chỉnh Dấu Xén
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-bold text-slate-800">4. Tùy chọn hiển thị &amp; Báo cáo</span>
+                            </div>
+                          )}
+                          <div className="grid grid-cols-[1.45fr_1fr_1fr] gap-2">
+                            <select
+                              value={markStyle}
+                              onChange={(e) => setMarkStyle(e.target.value)}
+                              className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs"
+                            >
+                              <option value="western">Bon 1 vạch</option>
+                              <option value="tonbo">Tonbo Nhật</option>
+                              <option value="none">Tắt bon</option>
+                            </select>
+                            <input
+                              type="number"
+                              min="1"
+                              value={markLength}
+                              onChange={(e) => setMarkLength(Math.max(1, parseFloat(e.target.value) || 5))}
+                              title="Chiều dài bon (mm)"
+                              className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono"
+                            />
+                            <input
+                              type="number"
+                              min="0.5"
+                              step="0.5"
+                              value={markOffset}
+                              onChange={(e) => setMarkOffset(Math.max(0.5, parseFloat(e.target.value) || 3))}
+                              title="Khoảng cách bon (mm)"
+                              className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono"
+                            />
+                          </div>
+                          <div className="grid grid-cols-2 gap-1.5 text-[11px] text-slate-600">
+                            <label className="flex items-center gap-1.5 cursor-pointer">
+                              <input type="checkbox" className="accent-[#087F5B]" checked={registrationMarks} onChange={(e) => setRegistrationMarks(e.target.checked)} />
+                              Ốc chồng màu
+                            </label>
+                            <label className="flex items-center gap-1.5 cursor-pointer">
+                              <input type="checkbox" className="accent-[#087F5B]" checked={registrationColor} onChange={(e) => setRegistrationColor(e.target.checked)} />
+                              Registration 4 màu
+                            </label>
+                            <label className="flex items-center gap-1.5 cursor-pointer">
+                              <input type="checkbox" className="accent-[#087F5B]" checked={showSlugLine} onChange={(e) => setShowSlugLine(e.target.checked)} />
+                              Slug chân tờ
+                            </label>
+                            <label className="flex items-center gap-1.5 cursor-pointer">
+                              <input type="checkbox" className="accent-[#087F5B]" checked={showBleedOverlay} onChange={(e) => setShowBleedOverlay(e.target.checked)} />
+                              Soi Bleed đỏ
+                            </label>
+                            <label className="flex items-center gap-1.5 cursor-pointer">
+                              <input type="checkbox" className="accent-[#087F5B]" checked={showSafeArea} onChange={(e) => setShowSafeArea(e.target.checked)} />
+                              Vùng an toàn
+                            </label>
+                            <div className="flex items-center gap-1">
+                              <span className="text-[10px] text-slate-500">Safe (mm):</span>
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.5"
+                                value={safeInsetMm}
+                                onChange={(e) => setSafeInsetMm(Math.max(0, parseFloat(e.target.value) || 0))}
+                                className="w-12 bg-white border border-slate-200 rounded px-1.5 py-0.5 text-[11px] font-mono"
+                              />
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Job Checks Section (compact inside Settings Panel) */}
+                        {!isV1StickerActive && plan.jobChecks && plan.jobChecks.length > 0 && (
+                          <div className="pt-2 border-t border-slate-100 flex flex-col gap-1.5">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                KIỂM TRA BÀI (JOB CHECKS)
+                              </span>
                               {(() => {
-                                const exportStale = isExportResultStale(
-                                  v1LastExport,
-                                  v1PlanState?.previewParitySignature
-                                );
-                                const geo = exportStale
-                                  ? v1PlanState?.geometryReport
-                                  : v1LastExport?.geometryReport || v1PlanState?.geometryReport;
-                                const mac = exportStale
-                                  ? v1PlanState?.machineReport
-                                  : v1LastExport?.machineReport || v1PlanState?.machineReport;
-                                const badgeCls = (st) =>
-                                  st === 'PASS'
-                                    ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                                    : st === 'WARNING'
-                                      ? 'bg-amber-100 text-amber-800 border-amber-300'
-                                      : 'bg-rose-100 text-rose-800 border-rose-300';
+                                const warnCount = plan.jobChecks.filter((c) => c.level !== 'ok').length;
                                 return (
-                                  <>
-                                    <div className="flex items-center justify-between gap-1">
-                                      <span className="font-bold text-slate-700">Hình học CUT/BLEED:</span>
-                                      <span className={`px-1.5 py-0.5 rounded border font-extrabold whitespace-nowrap shrink-0 ${badgeCls(geo?.status)}`}>
-                                        {geo?.status || '—'}
-                                      </span>
-                                    </div>
-                                    <div className="flex items-center justify-between gap-1">
-                                      <span className="font-bold text-slate-700">Tương thích máy ({mac?.profileLabel}):</span>
-                                      <span className={`px-1.5 py-0.5 rounded border font-extrabold whitespace-nowrap shrink-0 ${badgeCls(mac?.status)}`}>
-                                        {mac?.status || '—'}
-                                      </span>
-                                    </div>
-                                    {mac?.blockers?.length > 0 && (
-                                      <div className="text-rose-700 font-semibold leading-snug pt-0.5 border-t border-slate-200">
-                                        ⛔ {mac.blockers[0].message}
-                                      </div>
-                                    )}
-                                    {mac?.blockers?.length === 0 && mac?.warnings?.length > 0 && (
-                                      <div className="text-amber-800 leading-snug pt-0.5 border-t border-slate-200">
-                                        ⚠️ {mac.warnings[0].message}
-                                      </div>
-                                    )}
-                                  </>
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${warnCount === 0
+                                      ? 'bg-[#E6F4EF] text-[#087F5B]'
+                                      : 'bg-amber-50 text-amber-700 border border-amber-200'
+                                      }`}
+                                  >
+                                    {warnCount === 0 ? 'Đạt chuẩn' : `${warnCount} lưu ý`}
+                                  </span>
                                 );
                               })()}
                             </div>
-                          )}
-                        </>
-                      )}
-                    </>
-                  ) : null}
-
-                  {/* Phase 1: Raster PNG/JPG Export (150 / 300 / 600 DPI) */}
-                  <div className="rounded-lg border border-slate-200 bg-slate-50/90 p-2 flex flex-col gap-1.5">
-                    <div className="flex items-center justify-between text-[10px] font-extrabold text-slate-700">
-                      <span>🖼️ Xuất ảnh PNG/JPG</span>
-                      <span className="font-mono text-slate-500">{rasterDpi} DPI</span>
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <select
-                        value={rasterFormat}
-                        onChange={(e) => setRasterFormat(e.target.value)}
-                        className="bg-white border border-slate-200 rounded px-1.5 py-1 text-[10.5px] font-bold text-slate-800"
-                      >
-                        <option value="png">PNG</option>
-                        <option value="jpg">JPG</option>
-                      </select>
-                      <select
-                        value={rasterDpi}
-                        onChange={(e) => setRasterDpi(Number(e.target.value))}
-                        className="bg-white border border-slate-200 rounded px-1.5 py-1 text-[10.5px] font-mono font-bold text-slate-800"
-                      >
-                        {RASTER_DPI_OPTIONS.map((dpiOpt) => (
-                          <option key={dpiOpt} value={dpiOpt}>
-                            {dpiOpt} DPI
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={handleExportRaster}
-                        disabled={
-                          loading ||
-                          rasterExporting ||
-                          (isV1StickerActive ? !v1PlanState?.supported || !v1PlanState?.checkpoint : sourceFiles.length === 0)
-                        }
-                        className="flex-1 py-1 px-2 rounded bg-slate-800 hover:bg-slate-900 text-white text-[10.5px] font-bold cursor-pointer disabled:opacity-40 truncate"
-                      >
-                        {rasterExporting ? 'Đang xuất...' : `Xuất ${rasterFormat.toUpperCase()}`}
-                      </button>
-                    </div>
-                    {rasterStatusNote && (
-                      <div className="text-[9.5px] text-slate-600 leading-snug">{rasterStatusNote}</div>
-                    )}
-                  </div>
-                  {mode === 'sticker' && isV1StickerActive && (
-                    <div
-                      data-testid="production-package-bar"
-                      className="rounded-lg border border-[#087F5B]/25 bg-[#F8FAFC] p-2 flex flex-col gap-1.5"
-                    >
-                      <div className="flex items-center justify-between gap-1.5">
-                        <span className="text-[10px] font-extrabold text-[#064E3B] uppercase">
-                          Gói xuất nâng cao (.ZIP)
-                        </span>
-                        <select
-                          data-testid="production-target-select"
-                          value={productionTarget}
-                          onChange={(e) => setProductionTarget(e.target.value)}
-                          className="bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[10.5px] font-bold text-slate-800"
-                        >
-                          {Object.values(PRODUCTION_TARGET_META).map((meta) => (
-                            <option key={meta.id} value={meta.id}>
-                              {meta.shortLabel}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      {productionTarget === PRODUCTION_TARGETS.CAMERACUT && (
-                        <div className="flex items-center gap-3 text-[10px] text-slate-700">
-                          <label className="flex items-center gap-1 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={cameraCutIncludeSvg}
-                              onChange={(e) => setCameraCutIncludeSvg(e.target.checked)}
-                              className="accent-[#087F5B]"
-                            />
-                            SVG chuẩn mm
-                          </label>
-                          <label className="flex items-center gap-1 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={cameraCutIncludeDxf}
-                              onChange={(e) => setCameraCutIncludeDxf(e.target.checked)}
-                              className="accent-[#087F5B]"
-                            />
-                            DXF chuẩn mm
-                          </label>
-                        </div>
-                      )}
-
-                      {productionTarget === PRODUCTION_TARGETS.ILLUSTRATOR && (
-                        <label className="flex items-center gap-1.5 text-[10px] text-slate-700 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={illustratorIncludeJsx}
-                            onChange={(e) => setIllustratorIncludeJsx(e.target.checked)}
-                            className="accent-[#087F5B]"
-                          />
-                          Kèm script mở nhanh Illustrator (.jsx — nâng cao)
-                        </label>
-                      )}
-
-                      <div
-                        data-testid="production-package-manifest"
-                        className="text-[9.5px] text-slate-600 bg-white border border-slate-200 rounded px-2 py-1 flex flex-col gap-0.5 max-h-16 overflow-y-auto"
-                      >
-                        <div className="font-semibold text-slate-700">
-                          Gồm {packageManifestPreview.entries.length} tệp đồng bộ:
-                        </div>
-                        {packageManifestPreview.entries.map((entry) => (
-                          <div key={entry.name} className="truncate font-mono text-[9px]">
-                            • {entry.name} — <span className="font-sans text-slate-500">{entry.role}</span>
+                            <div className="flex flex-col gap-1 max-h-36 overflow-y-auto pr-0.5">
+                              {plan.jobChecks.map((chk) => (
+                                <div
+                                  key={chk.id}
+                                  className={`rounded-lg px-2 py-1.5 border text-[10px] ${chk.level === 'error'
+                                    ? 'bg-rose-50 border-rose-200 text-rose-800'
+                                    : chk.level === 'warn'
+                                      ? 'bg-amber-50/70 border-amber-200 text-amber-900'
+                                      : 'bg-[#FAFBF9] border-slate-200 text-slate-700'
+                                    }`}
+                                >
+                                  <div className="font-bold">{chk.title}</div>
+                                  <div className="opacity-80 mt-0.5">{chk.detail}</div>
+                                </div>
+                              ))}
+                            </div>
                           </div>
-                        ))}
-                      </div>
+                        )}
+                      </>
+                    )}
 
-                      <button
-                        type="button"
-                        data-testid="export-production-package-btn"
-                        onClick={handleExportProductionPackage}
-                        disabled={!isExportSynced}
-                        className={`w-full py-1.5 px-3 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                          !isExportSynced
-                            ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
-                            : 'bg-slate-800 hover:bg-slate-900 text-white shadow-xs'
-                        }`}
-                      >
-                        <PkIcon name="download" className="w-3.5 h-3.5 shrink-0" />
-                        <span>
-                          {!isExportSynced
-                            ? isRecomputingPlan || v1PlanLoading
-                              ? 'Đang đồng bộ bài bình...'
-                              : 'Chưa đủ điều kiện xuất'
-                            : `Xuất gói ZIP (${PRODUCTION_TARGET_META[productionTarget]?.shortLabel || 'ZIP'})`}
-                        </span>
-                      </button>
+                    {/* Export Buttons */}
+                    <div className="flex flex-col gap-2 pt-2 border-t border-slate-100">
+                      {inspectorTab === 'advanced' && (
+                        <>
+                          {mode === 'sticker' ? (
+                            <>
+                              {isV1StickerActive && (
+                                <>
+                                  {Array.isArray(v1LastExport?.aiDownloadLinks) && v1LastExport.aiDownloadLinks.length > 0 && (
+                                    <div className="rounded-lg border border-indigo-200 bg-indigo-50/70 p-2 flex flex-col gap-1.5 text-[10px]">
+                                      <div className="font-bold text-indigo-900">
+                                        📥 File AI đã tạo ({v1LastExport.aiDownloadLinks.length} trang) — bấm nếu trình duyệt chặn tải tự động:
+                                      </div>
+                                      <div className="flex flex-wrap gap-1">
+                                        {v1LastExport.aiDownloadLinks.map((lnk) => (
+                                          <button
+                                            key={lnk.fileName}
+                                            type="button"
+                                            onClick={async () => {
+                                              try {
+                                                if (desktop) return saveFile(lnk.fileName, lnk.bytes, lnk.billingFeature || exportFeature('ai')).catch(() => { });
+                                                if (typeof window.showSaveFilePicker === 'function' && lnk.bytes) {
+                                                  const handle = await window.showSaveFilePicker({
+                                                    suggestedName: lnk.fileName,
+                                                    types: [
+                                                      {
+                                                        description: 'Adobe Illustrator (.ai)',
+                                                        accept: { 'application/pdf': ['.ai'] },
+                                                      },
+                                                    ],
+                                                  });
+                                                  const writable = await handle.createWritable();
+                                                  await writable.write(lnk.bytes);
+                                                  await writable.close();
+                                                  return;
+                                                }
+                                              } catch (pickErr) {
+                                                if (pickErr?.name === 'AbortError') return;
+                                              }
+                                  : v1LastExport?.machineReport || v1PlanState?.machineReport;
+                                const badgeCls = (st) =>
+                                        st === 'PASS'
+                                        ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                        : st === 'WARNING'
+                                        ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                        : 'bg-rose-100 text-rose-800 border-rose-300';
+                                        return (
+                                        <>
+                                          <div className="flex items-center justify-between gap-1">
+                                            <span className="font-bold text-slate-700">Hình học CUT/BLEED:</span>
+                                            <span className={`px-1.5 py-0.5 rounded border font-extrabold whitespace-nowrap shrink-0 ${badgeCls(geo?.status)}`}>
+                                              {geo?.status || '—'}
+                                            </span>
+                                          </div>
+                                          <div className="flex items-center justify-between gap-1">
+                                            <span className="font-bold text-slate-700">Tương thích máy ({mac?.profileLabel}):</span>
+                                            <span className={`px-1.5 py-0.5 rounded border font-extrabold whitespace-nowrap shrink-0 ${badgeCls(mac?.status)}`}>
+                                              {mac?.status || '—'}
+                                            </span>
+                                          </div>
+                                          {mac?.blockers?.length > 0 && (
+                                            <div className="text-rose-700 font-semibold leading-snug pt-0.5 border-t border-slate-200">
+                                              ⛔ {mac.blockers[0].message}
+                                            </div>
+                                          )}
+                                          {mac?.blockers?.length === 0 && mac?.warnings?.length > 0 && (
+                                            <div className="text-amber-800 leading-snug pt-0.5 border-t border-slate-200">
+                                              ⚠️ {mac.warnings[0].message}
+                                            </div>
+                                          )}
+                                        </>
+                                        );
+                              })()}
+                                      </div>
+                          )}
+                                    </>
+                                  )}
+                                </>
+                              ) : null}
+
+                              {/* Phase 1: Raster PNG/JPG Export (150 / 300 / 600 DPI) */}
+                              <div className="rounded-lg border border-slate-200 bg-slate-50/90 p-2 flex flex-col gap-1.5">
+                                <div className="flex items-center justify-between text-[10px] font-extrabold text-slate-700">
+                                  <span>🖼️ Xuất ảnh PNG/JPG</span>
+                                  <span className="font-mono text-slate-500">{rasterDpi} DPI</span>
+                                </div>
+                                <div className="flex items-center gap-1">
+                                  <select
+                                    value={rasterFormat}
+                                    onChange={(e) => setRasterFormat(e.target.value)}
+                                    className="bg-white border border-slate-200 rounded px-1.5 py-1 text-[10.5px] font-bold text-slate-800"
+                                  >
+                                    <option value="png">PNG</option>
+                                    <option value="jpg">JPG</option>
+                                  </select>
+                                  <select
+                                    value={rasterDpi}
+                                    onChange={(e) => setRasterDpi(Number(e.target.value))}
+                                    className="bg-white border border-slate-200 rounded px-1.5 py-1 text-[10.5px] font-mono font-bold text-slate-800"
+                                  >
+                                    {RASTER_DPI_OPTIONS.map((dpiOpt) => (
+                                      <option key={dpiOpt} value={dpiOpt}>
+                                        {dpiOpt} DPI
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <button
+                                    type="button"
+                                    onClick={handleExportRaster}
+                                    disabled={
+                                      loading ||
+                                      rasterExporting ||
+                                      (isV1StickerActive ? !v1PlanState?.supported || !v1PlanState?.checkpoint : sourceFiles.length === 0)
+                                    }
+                                    className="flex-1 py-1 px-2 rounded bg-slate-800 hover:bg-slate-900 text-white text-[10.5px] font-bold cursor-pointer disabled:opacity-40 truncate"
+                                  >
+                                    {rasterExporting ? 'Đang xuất...' : `Xuất ${rasterFormat.toUpperCase()}`}
+                                  </button>
+                                </div>
+                                {rasterStatusNote && (
+                                  <div className="text-[9.5px] text-slate-600 leading-snug">{rasterStatusNote}</div>
+                                )}
+                              </div>
+                              {mode === 'sticker' && isV1StickerActive && (
+                                <div
+                                  data-testid="production-package-bar"
+                                  className="rounded-lg border border-[#087F5B]/25 bg-[#F8FAFC] p-2 flex flex-col gap-1.5"
+                                >
+                                  <div className="flex items-center justify-between gap-1.5">
+                                    <span className="text-[10px] font-extrabold text-[#064E3B] uppercase">
+                                      Gói xuất nâng cao (.ZIP)
+                                    </span>
+                                    <select
+                                      data-testid="production-target-select"
+                                      value={productionTarget}
+                                      onChange={(e) => setProductionTarget(e.target.value)}
+                                      className="bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[10.5px] font-bold text-slate-800"
+                                    >
+                                      {Object.values(PRODUCTION_TARGET_META).map((meta) => (
+                                        <option key={meta.id} value={meta.id}>
+                                          {meta.shortLabel}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+
+                                  {productionTarget === PRODUCTION_TARGETS.CAMERACUT && (
+                                    <div className="flex items-center gap-3 text-[10px] text-slate-700">
+                                      <label className="flex items-center gap-1 cursor-pointer">
+                                        <input
+                                          type="checkbox"
+                                          checked={cameraCutIncludeSvg}
+                                          onChange={(e) => setCameraCutIncludeSvg(e.target.checked)}
+                                          className="accent-[#087F5B]"
+                                        />
+                                        SVG chuẩn mm
+                                      </label>
+                                      <label className="flex items-center gap-1 cursor-pointer">
+                                        <input
+                                          type="checkbox"
+                                          checked={cameraCutIncludeDxf}
+                                          onChange={(e) => setCameraCutIncludeDxf(e.target.checked)}
+                                          className="accent-[#087F5B]"
+                                        />
+                                        DXF chuẩn mm
+                                      </label>
+                                    </div>
+                                  )}
+
+                                  {productionTarget === PRODUCTION_TARGETS.ILLUSTRATOR && (
+                                    <label className="flex items-center gap-1.5 text-[10px] text-slate-700 cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        checked={illustratorIncludeJsx}
+                                        onChange={(e) => setIllustratorIncludeJsx(e.target.checked)}
+                                        className="accent-[#087F5B]"
+                                      />
+                                      Kèm script mở nhanh Illustrator (.jsx — nâng cao)
+                                    </label>
+                                  )}
+
+                                  <div
+                                    data-testid="production-package-manifest"
+                                    className="text-[9.5px] text-slate-600 bg-white border border-slate-200 rounded px-2 py-1 flex flex-col gap-0.5 max-h-16 overflow-y-auto"
+                                  >
+                                    <div className="font-semibold text-slate-700">
+                                      Gồm {packageManifestPreview.entries.length} tệp đồng bộ:
+                                    </div>
+                                    {packageManifestPreview.entries.map((entry) => (
+                                      <div key={entry.name} className="truncate font-mono text-[9px]">
+                                        • {entry.name} — <span className="font-sans text-slate-500">{entry.role}</span>
+                                      </div>
+                                    ))}
+                                  </div>
+
+                                  <button
+                                    type="button"
+                                    data-testid="export-production-package-btn"
+                                    onClick={handleExportProductionPackage}
+                                    disabled={!isExportSynced}
+                                    className={`w-full py-1.5 px-3 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${!isExportSynced
+                                      ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                                      : 'bg-slate-800 hover:bg-slate-900 text-white shadow-xs'
+                                      }`}
+                                  >
+                                    <PkIcon name="download" className="w-3.5 h-3.5 shrink-0" />
+                                    <span>
+                                      {!isExportSynced
+                                        ? isRecomputingPlan || v1PlanLoading
+                                          ? 'Đang đồng bộ bài bình...'
+                                          : 'Chưa đủ điều kiện xuất'
+                                        : `Xuất gói ZIP (${PRODUCTION_TARGET_META[productionTarget]?.shortLabel || 'ZIP'})`}
+                                    </span>
+                                  </button>
+                                </div>
+                              )}
+                            </>
+                          )}
+                        </div>
                     </div>
-                  )}
-                    </>
-                  )}
-                </div>
-                </div>
 
-                {/* STICKY BOTTOM EXPORT BAR (always visible without scrolling; dropdown opens upward) */}
-                <div className="shrink-0 bg-white border-t border-[#E2E8F0] px-3.5 py-2.5 flex flex-col gap-2 shadow-[0_-4px_12px_rgba(15,23,42,0.06)]">
-                  {mode === 'sticker' && isV1StickerActive && (
-                    <StickerPreflightPanel
-                      report={stickerPreflight}
-                      pending={isRecomputingPlan || v1PlanLoading}
-                      sheetIndex={currentSheetIndex}
-                      onShowLocation={handleShowPreflightLocation}
-                      onFix={handlePrintKitAutoFix}
-                    />
-                  )}
-                  {mode === 'sticker' && (
-                    <button
-                      type="button"
-                      data-testid="export-cut-ai-btn"
-                      onClick={() => handleDownload('ai_cut_only')}
-                      disabled={!isExportSynced}
-                      title="Xuất File BẾ (.AI) đường cắt chuẩn vector Spot CutContour + Boong (không artwork, không nét bleed)"
-                      className="w-full py-2 px-3 rounded-lg bg-white hover:bg-[#FDF2F8] border border-[#DB2777] text-[#9D174D] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shadow-2xs"
-                    >
-                      <PkIcon name="blade" className="w-3.5 h-3.5 shrink-0 text-[#DB2777]" />
-                      <span>Xuất File BẾ (.AI)</span>
-                    </button>
-                  )}
-
-                  {/* Compact 3-line Print Color Mode (RGB/PNG -> DeviceCMYK + K100) */}
-                  <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-2 flex flex-col gap-1.5">
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
-                        Hệ màu in PDF
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setShowAdvancedColor((v) => !v)}
-                        className="text-[10px] font-semibold text-[#087F5B] hover:underline cursor-pointer"
-                      >
-                        {showAdvancedColor ? 'Ẩn cấu hình ▴' : 'Cấu hình ▾'}
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-3 gap-1 p-0.5 rounded-md bg-white border border-[#E2E8F0]">
-                      {[
-                        { id: COLOR_TARGET_MODES.KEEP, label: 'Màu gốc' },
-                        { id: COLOR_TARGET_MODES.CMYK, label: 'CMYK chuẩn' },
-                        { id: COLOR_TARGET_MODES.GRAYSCALE, label: 'Đen trắng' },
-                      ].map((opt) => (
+                    {/* STICKY BOTTOM EXPORT BAR (always visible without scrolling; dropdown opens upward) */}
+                    <div className="shrink-0 bg-white border-t border-[#E2E8F0] px-3.5 py-2.5 flex flex-col gap-2 shadow-[0_-4px_12px_rgba(15,23,42,0.06)]">
+                      {mode === 'sticker' && isV1StickerActive && (
+                        <StickerPreflightPanel
+                          report={stickerPreflight}
+                          pending={isRecomputingPlan || v1PlanLoading}
+                          sheetIndex={currentSheetIndex}
+                          onShowLocation={handleShowPreflightLocation}
+                          onFix={handlePrintKitAutoFix}
+                        />
+                      )}
+                      {mode === 'sticker' && (
                         <button
-                          key={opt.id}
                           type="button"
-                          onClick={() => setExportColorMode(opt.id)}
-                          className={`py-1 px-1.5 rounded text-[10.5px] font-bold transition-colors cursor-pointer ${
-                            exportColorMode === opt.id
-                              ? 'bg-[#087F5B] text-white shadow-2xs'
-                              : 'text-[#475569] hover:bg-[#F1F5F9]'
-                          }`}
+                          data-testid="export-cut-ai-btn"
+                          onClick={() => handleDownload('ai_cut_only')}
+                          disabled={!isExportSynced}
+                          title="Xuất File BẾ (.AI) đường cắt chuẩn vector Spot CutContour + Boong (không artwork, không nét bleed)"
+                          className="w-full py-2 px-3 rounded-lg bg-white hover:bg-[#FDF2F8] border border-[#DB2777] text-[#9D174D] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shadow-2xs"
                         >
-                          {opt.label}
+                          <PkIcon name="blade" className="w-3.5 h-3.5 shrink-0 text-[#DB2777]" />
+                          <span>Xuất File BẾ (.AI)</span>
                         </button>
-                      ))}
-                    </div>
-                    {exportColorMode !== COLOR_TARGET_MODES.KEEP && (
-                      <div className="flex items-center justify-between gap-2 text-[10px]">
-                        <label className="flex items-center gap-1.5 font-semibold text-[#334155] cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={exportPreserveK100}
-                            onChange={(e) => setExportPreserveK100(e.target.checked)}
-                            className="accent-[#087F5B]"
-                          />
-                          <span>Ép đen thuần K=100%</span>
-                        </label>
-                        <span className="font-mono text-[9.5px] text-[#087F5B] font-bold shrink-0">
-                          {exportColorMode === COLOR_TARGET_MODES.GRAYSCALE
-                            ? 'Gray K100'
-                            : `${exportCmykProfile} · ≤300%`}
-                        </span>
+                      )}
+
+                      {/* Compact 3-line Print Color Mode (RGB/PNG -> DeviceCMYK + K100) */}
+                      <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-2 flex flex-col gap-1.5">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
+                            Hệ màu in PDF
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setShowAdvancedColor((v) => !v)}
+                            className="text-[10px] font-semibold text-[#087F5B] hover:underline cursor-pointer"
+                          >
+                            {showAdvancedColor ? 'Ẩn cấu hình ▴' : 'Cấu hình ▾'}
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1 p-0.5 rounded-md bg-white border border-[#E2E8F0]">
+                          {[
+                            { id: COLOR_TARGET_MODES.KEEP, label: 'Màu gốc' },
+                            { id: COLOR_TARGET_MODES.CMYK, label: 'CMYK chuẩn' },
+                            { id: COLOR_TARGET_MODES.GRAYSCALE, label: 'Đen trắng' },
+                          ].map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => setExportColorMode(opt.id)}
+                              className={`py-1 px-1.5 rounded text-[10.5px] font-bold transition-colors cursor-pointer ${exportColorMode === opt.id
+                                ? 'bg-[#087F5B] text-white shadow-2xs'
+                                : 'text-[#475569] hover:bg-[#F1F5F9]'
+                                }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                        {exportColorMode !== COLOR_TARGET_MODES.KEEP && (
+                          <div className="flex items-center justify-between gap-2 text-[10px]">
+                            <label className="flex items-center gap-1.5 font-semibold text-[#334155] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={exportPreserveK100}
+                                onChange={(e) => setExportPreserveK100(e.target.checked)}
+                                className="accent-[#087F5B]"
+                              />
+                              <span>Ép đen thuần K=100%</span>
+                            </label>
+                            <span className="font-mono text-[9.5px] text-[#087F5B] font-bold shrink-0">
+                              {exportColorMode === COLOR_TARGET_MODES.GRAYSCALE
+                                ? 'Gray K100'
+                                : `${exportCmykProfile} · ≤300%`}
+                            </span>
+                          </div>
+                        )}
+                        {showAdvancedColor && exportColorMode === COLOR_TARGET_MODES.CMYK && (
+                          <select
+                            value={exportCmykProfile}
+                            onChange={(e) => setExportCmykProfile(e.target.value)}
+                            className="w-full h-7 bg-white border border-[#CBD5E1] rounded px-2 text-[10.5px] font-semibold text-[#17212F]"
+                          >
+                            {Object.values(CMYK_PROFILES).map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.label}
+                              </option>
+                            ))}
+                          </select>
+                        )}
                       </div>
-                    )}
-                    {showAdvancedColor && exportColorMode === COLOR_TARGET_MODES.CMYK && (
-                      <select
-                        value={exportCmykProfile}
-                        onChange={(e) => setExportCmykProfile(e.target.value)}
-                        className="w-full h-7 bg-white border border-[#CBD5E1] rounded px-2 text-[10.5px] font-semibold text-[#17212F]"
-                      >
-                        {Object.values(CMYK_PROFILES).map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.label}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                  </div>
 
-                  {/* UX-2 Unified Export Split Button (1 Primary #087F5B CTA + Compact Drop-Up Menu) */}
-                  <ExportSplitButton
-                    dropUp
-                    fullWidth
-                    primaryLabel={
-                      loading
-                        ? 'Đang xuất...'
-                        : !isExportSynced && (isRecomputingPlan || v1PlanLoading)
-                          ? 'Đang cập nhật...'
-                          : mode === 'booklet'
-                          ? 'Xuất PDF Sách'
-                          : 'Xuất File IN (.PDF)'
-                    }
-                    onPrimaryClick={() => handleDownload('print')}
-                    primaryDisabled={!isExportSynced}
-                    loading={loading || exporting}
-                    menuItems={[
-                      ...(mode === 'sticker'
-                        ? [
-                            {
-                              id: 'sop_pair_export',
-                              label: 'Xuất cả cặp (File In .PDF + File Bế .AI)',
-                              disabled: !isExportSynced || !isV1StickerActive,
-                              onClick: handleExportSopPair,
-                            },
-                            {
-                              id: 'ai_cut_only',
-                              label: 'Xuất File Cắt sạch (.ai — chỉ Boong + Khuôn bế)',
-                              disabled: !isExportSynced,
-                              onClick: () => handleDownload('ai_cut_only'),
-                            },
-                          ]
-                        : []),
-                      ...(mode === 'booklet'
-                        ? [
-                            {
-                              id: 'booklet_job_ticket',
-                              label: 'Xuất Phiếu Lệnh Bình Sách (Job Ticket PDF)',
-                              disabled: loading || sourceFiles.length === 0,
-                              onClick: handleExportBookletJobTicket,
-                            },
-                          ]
-                        : []),
-                      {
-                        id: 'raster_export',
-                        label: `Xuất ảnh PNG/JPG (${rasterFormat.toUpperCase()} · ${rasterDpi} DPI)`,
-                        disabled:
-                          loading ||
-                          rasterExporting ||
-                          (isV1StickerActive
-                            ? !v1PlanState?.supported || !v1PlanState?.checkpoint
-                            : sourceFiles.length === 0),
-                        onClick: handleExportRaster,
-                      },
-                    ]}
-                  />
+                      {/* UX-2 Unified Export Split Button (1 Primary #087F5B CTA + Compact Drop-Up Menu) */}
+                      <ExportSplitButton
+                        dropUp
+                        fullWidth
+                        primaryLabel={
+                          loading
+                            ? 'Đang xuất...'
+                            : !isExportSynced && (isRecomputingPlan || v1PlanLoading)
+                              ? 'Đang cập nhật...'
+                              : mode === 'booklet'
+                                ? 'Xuất PDF Sách'
+                                : 'Xuất File IN (.PDF)'
+                        }
+                        onPrimaryClick={() => handleDownload('print')}
+                        primaryDisabled={!isExportSynced}
+                        loading={loading || exporting}
+                        menuItems={[
+                          ...(mode === 'sticker'
+                            ? [
+                              {
+                                id: 'sop_pair_export',
+                                label: 'Xuất cả cặp (File In .PDF + File Bế .AI)',
+                                disabled: !isExportSynced || !isV1StickerActive,
+                                onClick: handleExportSopPair,
+                              },
+                              {
+                                id: 'ai_cut_only',
+                                label: 'Xuất File Cắt sạch (.ai — chỉ Boong + Khuôn bế)',
+                                disabled: !isExportSynced,
+                                onClick: () => handleDownload('ai_cut_only'),
+                              },
+                            ]
+                            : []),
+                          ...(mode === 'booklet'
+                            ? [
+                              {
+                                id: 'booklet_job_ticket',
+                                label: 'Xuất Phiếu Lệnh Bình Sách (Job Ticket PDF)',
+                                disabled: loading || sourceFiles.length === 0,
+                                onClick: handleExportBookletJobTicket,
+                              },
+                            ]
+                            : []),
+                          {
+                            id: 'raster_export',
+                            label: `Xuất ảnh PNG/JPG (${rasterFormat.toUpperCase()} · ${rasterDpi} DPI)`,
+                            disabled:
+                              loading ||
+                              rasterExporting ||
+                              (isV1StickerActive
+                                ? !v1PlanState?.supported || !v1PlanState?.checkpoint
+                                : sourceFiles.length === 0),
+                            onClick: handleExportRaster,
+                          },
+                        ]}
+                      />
 
-                  {mode === 'booklet' && (
-                    <button
-                      type="button"
-                      data-testid="booklet-job-ticket-btn"
-                      disabled={loading || sourceFiles.length === 0}
-                      onClick={handleExportBookletJobTicket}
-                      className="w-full py-1.5 px-2.5 rounded-lg bg-white hover:bg-[#DDF5EC] border border-[#087F5B] text-[#064E3B] text-[11px] font-bold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors shadow-2xs"
-                    >
-                      <PkIcon name="file" className="w-3.5 h-3.5 shrink-0 text-[#087F5B]" />
-                      <span>Xuất Phiếu Lệnh Bình Sách (PDF)</span>
-                    </button>
-                  )}
-                </div>
-              </aside>
-            )}
-          </>
-        )}
+                      {mode === 'booklet' && (
+                        <button
+                          type="button"
+                          data-testid="booklet-job-ticket-btn"
+                          disabled={loading || sourceFiles.length === 0}
+                          onClick={handleExportBookletJobTicket}
+                          className="w-full py-1.5 px-2.5 rounded-lg bg-white hover:bg-[#DDF5EC] border border-[#087F5B] text-[#064E3B] text-[11px] font-bold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors shadow-2xs"
+                        >
+                          <PkIcon name="file" className="w-3.5 h-3.5 shrink-0 text-[#087F5B]" />
+                          <span>Xuất Phiếu Lệnh Bình Sách (PDF)</span>
+                        </button>
+                      )}
+                    </div>
+                </aside>
+              )}
+            </>
+          )}
 
         {/* 4B. FAR-RIGHT MODULE TOOLS DOCK (PrynX-style collapsible: 208-232px expanded <-> 52px icon rail) */}
         <aside
-          className={`${
-            isFocusMode
-              ? 'hidden'
-              : isToolRailCollapsed
+          className={`${isFocusMode
+            ? 'hidden'
+            : isToolRailCollapsed
               ? 'w-[52px] px-1.5 py-2'
               : 'w-[208px] xl:w-[232px] p-2'
-          } pk-panel-transition bg-white border-l border-[#E2E8F0] flex flex-col gap-2 shrink-0 h-full overflow-y-auto select-none`}
+            } pk-panel-transition bg-white border-l border-[#E2E8F0] flex flex-col gap-2 shrink-0 h-full overflow-y-auto select-none`}
         >
           {/* Top Collapse / Search Header */}
           {isToolRailCollapsed ? (
@@ -10749,7 +11395,7 @@ export default function PdfEditor() {
                   id: 'quote',
                   label: 'Báo giá & Giá thành',
                   icon: 'calculator',
-                  badge: 'Nội bộ',
+                  badge: 'PRO',
                   tip: 'Tính nhanh giá vốn & báo giá in dựa trên số tờ bình',
                 },
               ],
@@ -10798,11 +11444,10 @@ export default function PdfEditor() {
                           setShowSettingsPanel(tool.id !== 'viewer');
                           setCurrentSheetIndex(0);
                         }}
-                        className={`w-9 h-9 rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-[#DDF5EC] border-[#087F5B]/45 text-[#087F5B] shadow-2xs'
-                            : 'bg-transparent border-transparent hover:bg-[#F3F5F7] text-[#64748B] hover:text-[#17212F]'
-                        }`}
+                        className={`w-9 h-9 rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${active
+                          ? 'bg-[#DDF5EC] border-[#087F5B]/45 text-[#087F5B] shadow-2xs'
+                          : 'bg-transparent border-transparent hover:bg-[#F3F5F7] text-[#64748B] hover:text-[#17212F]'
+                          }`}
                       >
                         <PkIcon name={tool.icon} className="w-4 h-4 shrink-0" />
                       </button>
@@ -10828,11 +11473,10 @@ export default function PdfEditor() {
                         setShowSettingsPanel(tool.id !== 'viewer');
                         setCurrentSheetIndex(0);
                       }}
-                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border text-left transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-[#DDF5EC] border-[#087F5B]/35 text-[#064E3B]'
-                          : 'bg-transparent border-transparent hover:bg-[#F3F5F7] text-[#17212F]'
-                      }`}
+                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border text-left transition-colors cursor-pointer ${active
+                        ? 'bg-[#DDF5EC] border-[#087F5B]/35 text-[#064E3B]'
+                        : 'bg-transparent border-transparent hover:bg-[#F3F5F7] text-[#17212F]'
+                        }`}
                     >
                       <span className="flex items-center gap-2.5 min-w-0">
                         <PkIcon
@@ -10842,13 +11486,12 @@ export default function PdfEditor() {
                         <span className="text-[12.5px] font-medium truncate">{tool.label}</span>
                       </span>
                       <span
-                        className={`px-1.5 py-0.5 rounded text-[9px] font-bold shrink-0 ${
-                          active
-                            ? 'bg-[#087F5B] text-white'
-                            : tool.badge === 'PRO'
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-bold shrink-0 ${active
+                          ? 'bg-[#087F5B] text-white'
+                          : tool.badge === 'PRO'
                             ? 'bg-amber-50 text-amber-700 border border-amber-200/80'
                             : 'bg-[#F3F5F7] text-[#64748B]'
-                        }`}
+                          }`}
                       >
                         {tool.badge}
                       </span>
@@ -10886,22 +11529,20 @@ export default function PdfEditor() {
               <div className="grid grid-cols-2 gap-2.5">
                 <button
                   onClick={() => setMarkStyle('western')}
-                  className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                    markStyle === 'western'
-                      ? 'bg-indigo-50/70 border-indigo-600 ring-2 ring-indigo-500/15'
-                      : 'bg-white border-slate-200 hover:bg-slate-50'
-                  }`}
+                  className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${markStyle === 'western'
+                    ? 'bg-indigo-50/70 border-indigo-600 ring-2 ring-indigo-500/15'
+                    : 'bg-white border-slate-200 hover:bg-slate-50'
+                    }`}
                 >
                   <div className="text-xs font-bold text-slate-900">Tiêu chuẩn</div>
                   <div className="text-[11px] text-slate-500 mt-0.5">Nét đơn ở góc (Western)</div>
                 </button>
                 <button
                   onClick={() => setMarkStyle('tonbo')}
-                  className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                    markStyle === 'tonbo'
-                      ? 'bg-indigo-50/70 border-indigo-600 ring-2 ring-indigo-500/15'
-                      : 'bg-white border-slate-200 hover:bg-slate-50'
-                  }`}
+                  className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${markStyle === 'tonbo'
+                    ? 'bg-indigo-50/70 border-indigo-600 ring-2 ring-indigo-500/15'
+                    : 'bg-white border-slate-200 hover:bg-slate-50'
+                    }`}
                 >
                   <div className="text-xs font-bold text-slate-900">Nét đôi (Nhật)</div>
                   <div className="text-[11px] text-slate-500 mt-0.5">Trim + Bleed (トンボ)</div>

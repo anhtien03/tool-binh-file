@@ -94,12 +94,13 @@ fn swap(
     }
     Ok(())
 }
-pub fn cleanup_stale_backups() {
+#[tauri::command]
+pub fn confirm_update_healthy() {
     if let Ok(exe) = std::env::current_exe() {
-        cleanup_backups_in(&exe);
+        cleanup_backups_in(&exe, 1);
     }
 }
-fn cleanup_backups_in(exe: &Path) {
+fn cleanup_backups_in(exe: &Path, keep_latest_backups: usize) {
     let Some(dir) = exe.parent() else {
         return;
     };
@@ -110,6 +111,7 @@ fn cleanup_backups_in(exe: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
+    let mut backups: Vec<(std::time::SystemTime, std::path::PathBuf)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if path == exe || !path.is_file() {
@@ -118,9 +120,22 @@ fn cleanup_backups_in(exe: &Path) {
         let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
-        if name.starts_with(&prefix) && (name.ends_with(".bak") || name.ends_with(".tmp.exe")) {
-            let _ = fs::remove_file(path);
+        if !name.starts_with(&prefix) {
+            continue;
         }
+        if name.ends_with(".tmp.exe") {
+            let _ = fs::remove_file(path);
+        } else if name.ends_with(".bak") {
+            let modified = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            backups.push((modified, path));
+        }
+    }
+    backups.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    for (_, old_bak) in backups.into_iter().skip(keep_latest_backups) {
+        let _ = fs::remove_file(old_bak);
     }
 }
 #[tauri::command]
@@ -215,17 +230,21 @@ fn cleanup_removes_stale_backups_only() {
     let dir = std::env::temp_dir().join(crate::license::random().unwrap());
     fs::create_dir(&dir).unwrap();
     let exe = dir.join("PrintKit-Desktop.exe");
-    let stale_bak = dir.join("PrintKit-Desktop.5.6.0.abcdef12.bak");
+    let older_bak = dir.join("PrintKit-Desktop.5.6.0.aaaa1111.bak");
+    let newer_bak = dir.join("PrintKit-Desktop.5.6.1.ffff9999.bak");
     let stale_tmp = dir.join("PrintKit-Desktop.deadbeef.tmp.exe");
     let unrelated = dir.join("customer-job.bak");
     fs::write(&exe, b"exe").unwrap();
-    fs::write(&stale_bak, b"old").unwrap();
+    fs::write(&older_bak, b"old1").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    fs::write(&newer_bak, b"old2").unwrap();
     fs::write(&stale_tmp, b"tmp").unwrap();
     fs::write(&unrelated, b"keep").unwrap();
-    cleanup_backups_in(&exe);
+    cleanup_backups_in(&exe, 1);
     assert!(exe.exists());
-    assert!(!stale_bak.exists());
-    assert!(!stale_tmp.exists());
+    assert!(newer_bak.exists(), "Must keep at least 1 newest backup for rollback");
+    assert!(!older_bak.exists(), "Older backup beyond keep_latest=1 should be removed");
+    assert!(!stale_tmp.exists(), "Incomplete .tmp.exe download should be removed");
     assert!(unrelated.exists());
     let _ = fs::remove_dir_all(&dir);
 }

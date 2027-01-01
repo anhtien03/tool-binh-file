@@ -72,7 +72,9 @@ export function planRanges(ranges, totalPages, source = null) {
 export function stackGrid(width, height, sheet, gap) {
   const g = Math.max(0, Number(gap) || 0);
   const across = (span,item) => Math.floor((span - 16 + g + 1e-7) / (item + g));
-  return {cols: across(sheet.width,width), rows: across(sheet.height,height)};
+  const normal = {cols: across(sheet.width,width), rows: across(sheet.height,height)};
+  const rotated = {cols: across(sheet.width,height), rows: across(sheet.height,width), rotated:true};
+  return rotated.cols * rotated.rows > normal.cols * normal.rows ? rotated : normal;
 }
 
 // Count inserts per consecutive size run, just as drawCutAndStack does.

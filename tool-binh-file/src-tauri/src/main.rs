@@ -66,12 +66,12 @@ fn main() {
     if std::env::args().any(|x| x == "--verify-release") {
         return;
     }
-    updates::cleanup_stale_backups();
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             activate,
             updates::update_progress,
             updates::install_update,
+            updates::confirm_update_healthy,
             export::account,
             export::calculate_quote,
             export::quote_export,

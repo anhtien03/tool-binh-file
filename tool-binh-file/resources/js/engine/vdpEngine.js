@@ -137,11 +137,8 @@ function recordsToTabular(records) {
   if (!records || records.length === 0) return { headers: [], rows: [] };
   const headers = records[0].map((h, i) => String(h || '').trim() || `Cot_${i + 1}`);
   const rows = records.slice(1).map((vals) => {
-    const obj = {};
-    headers.forEach((h, i) => {
-      obj[h] = vals[i] ?? '';
-    });
-    return obj;
+    // Define headers as data properties even for names such as __proto__.
+    return Object.fromEntries(headers.map((h, i) => [h, vals[i] ?? '']));
   });
   return { headers, rows };
 }
