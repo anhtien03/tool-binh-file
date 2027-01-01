@@ -1,10 +1,14 @@
 {
   "productName": "PrintKit",
-  "version": "5.6.1",
+  "version": "5.6.2",
   "identifier": "vn.printkit.desktop",
   "build": { "frontendDist": "web", "beforeBuildCommand": "node src-tauri/build-web.mjs" },
   "app": {
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost blob: data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+    },
     "windows": [{
+      "label": "main",
       "create": false, "title": "PrintKit Desktop",
       "width": 1300, "height": 800, "minWidth": 960, "minHeight": 640,
       "maximized": true, "dragDropEnabled": false

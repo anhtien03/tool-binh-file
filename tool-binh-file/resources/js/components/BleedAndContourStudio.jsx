@@ -420,11 +420,11 @@ export default function BleedAndContourStudio({
     const isLocalDesktop = window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost';
     const pdf = await pdfjsLib.getDocument({
       data: bytes.slice(),
-      cMapUrl: isLocalDesktop ? '/cmaps/' : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.0.227/cmaps/',
+      cMapUrl: isLocalDesktop ? '/cmaps/' : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/cmaps/',
       cMapPacked: true,
       standardFontDataUrl: isLocalDesktop
         ? '/standard_fonts/'
-        : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.0.227/standard_fonts/',
+        : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/standard_fonts/',
     }).promise;
     // Strip trailing degenerate Illustrator micro-artboards (< 3 x 3 mm = 8.5 pt, e.g. 3x3pt stray Page 2 in `.ai` files)
     let usableNumPages = pdf.numPages;
@@ -574,11 +574,11 @@ export default function BleedAndContourStudio({
         if (!pdfDoc) {
           pdfDoc = await pdfjsLib.getDocument({
             data: bytes.slice(),
-            cMapUrl: isLocalDesktop ? '/cmaps/' : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.0.227/cmaps/',
+            cMapUrl: isLocalDesktop ? '/cmaps/' : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/cmaps/',
             cMapPacked: true,
             standardFontDataUrl: isLocalDesktop
               ? '/standard_fonts/'
-              : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.0.227/standard_fonts/',
+              : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/standard_fonts/',
           }).promise;
         }
         return pdfDoc;

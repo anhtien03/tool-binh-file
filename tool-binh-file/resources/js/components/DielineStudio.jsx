@@ -383,7 +383,7 @@ export default function DielineStudio({
       const isLocal = window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost';
       const pdf = await pdfjsLib.getDocument({
         data: bytes,
-        cMapUrl: isLocal ? '/cmaps/' : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.0.227/cmaps/',
+        cMapUrl: isLocal ? '/cmaps/' : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/cmaps/',
         cMapPacked: true,
       }).promise;
       const page = await pdf.getPage(1);

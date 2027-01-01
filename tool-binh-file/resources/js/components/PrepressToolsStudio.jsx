@@ -222,62 +222,47 @@ function drawBookSlipSheetOnPdfDoc(
   return slipPage;
 }
 
-async function splitPdfDocIntoRipChunks(outDoc, { chunkSizePages = 0, baseFileName = 'Output.pdf', onProgress } = {}) {
-  const totalPages = outDoc.getPageCount();
-  const maxChunk = Math.max(0, parseInt(chunkSizePages, 10) || 0);
-  const cleanStem = String(baseFileName || 'Output.pdf').replace(/\.pdf$/i, '');
-
-  if (maxChunk <= 0 || totalPages <= maxChunk) {
-    const bytes = await outDoc.save();
-    return [
-      {
-        partIndex: 1,
-        totalParts: 1,
-        startPage: 1,
-        endPage: totalPages,
-        fileName: `${cleanStem}.pdf`,
-        bytes,
-      },
-    ];
+// Keep one editable PDF at a time. The existing download / licensed ZIP
+// flow receives only finalized bytes, with a single authorization per job.
+async function createRipWriter(limit, init, progress) {
+  const parts = [];
+  let current;
+  let startPage = 1;
+  async function open() {
+    const outDoc = await PDFDocument.create();
+    current = { outDoc, ...await init(outDoc) };
   }
-
-  const totalParts = Math.ceil(totalPages / maxChunk);
-  const chunks = [];
-  for (let p = 0; p < totalParts; p++) {
-    const startIdx = p * maxChunk;
-    const endIdx = Math.min(totalPages, startIdx + maxChunk);
-    const indices = [];
-    for (let i = startIdx; i < endIdx; i++) indices.push(i);
-
-    const partTag = String(p + 1).padStart(2, '0');
-    const fileName = `${cleanStem}_Phan_${partTag}.pdf`;
-    if (typeof onProgress === 'function') {
-      onProgress({
-        partIndex: p + 1,
-        totalParts,
-        startPage: startIdx + 1,
-        endPage: endIdx,
-        fileName,
-      });
-    }
-
-    const partDoc = await PDFDocument.create();
-    const copiedPages = await partDoc.copyPages(outDoc, indices);
-    for (const pg of copiedPages) {
-      partDoc.addPage(pg);
-    }
-    const bytes = await partDoc.save();
-    chunks.push({
-      partIndex: p + 1,
-      totalParts,
-      startPage: startIdx + 1,
-      endPage: endIdx,
-      fileName,
-      bytes,
-    });
+  async function flush() {
+    const n = current.outDoc.getPageCount();
+    if (!n) throw new RangeError('Không có trang để xuất.');
+    progress?.('Đang đóng gói PDF phần ' + (parts.length + 1) + '…');
+    const bytes = await current.outDoc.save({ addDefaultPage: false });
+    parts.push({ bytes, startPage, endPage: startPage + n - 1 });
+    startPage += n;
+    current = null;
   }
-  return chunks;
+  await open();
+  return {
+    async nextPage() {
+      if (limit > 0 && current.outDoc.getPageCount() >= limit) {
+        await flush();
+        await open();
+      }
+      return current;
+    },
+    get context() { return current; },
+    get doc() { return current.outDoc; },
+    async finish(name) {
+      await flush();
+      const stem = name.replace(/\.pdf$/i, '');
+      return parts.map((part, i) => ({
+        ...part, partIndex: i + 1, totalParts: parts.length,
+        fileName: parts.length === 1 ? name : stem + '_Phan_' + String(i+1).padStart(2,'0') + '.pdf',
+      }));
+    },
+  };
 }
+
 function createTemplateLoader(outDoc, srcPages) {
   const cache = new Map();
   return async (pageIndex) => {
@@ -314,7 +299,7 @@ function createTemplateLoader(outDoc, srcPages) {
 // cutting grid when the size changes so stack order still follows the input.
 async function drawCutAndStack({
   outDoc, font, entries, repeatParts, sheet, gutterMm, sheetsPerBook, orderCode,
-  getTemplate, drawOverlay, describe, onProgress,
+  getTemplate, drawOverlay, describe, onProgress, writer,
 }) {
   const sheetWpt = sheet.width * MM_TO_PT;
   const sheetHpt = sheet.height * MM_TO_PT;
@@ -346,6 +331,7 @@ async function drawCutAndStack({
         const sheetEnd = Math.min(numSheets, s + sheetsPerBook);
         const lastStack = Math.floor((length - 1 - s) / numSheets);
         const lastIndex = Math.min(length - 1, lastStack * numSheets + sheetEnd - 1);
+        if (writer) ({ outDoc, font } = await writer.nextPage());
         drawBookSlipSheetOnPdfDoc(outDoc, font, {
           pageWpt: sheetWpt, pageHpt: sheetHpt,
           bookIndex: Math.floor(s / sheetsPerBook) + 1,
@@ -356,6 +342,7 @@ async function drawCutAndStack({
           repeatParts, perSheet, orderCode,
         });
       }
+      if (writer) ({ outDoc, font } = await writer.nextPage());
       const page = outDoc.addPage([sheetWpt, sheetHpt]);
       for (let slot = 0; slot < perSheet; slot++) {
         const offset = slot * numSheets + s;
@@ -604,7 +591,6 @@ export default function PrepressToolsStudio({
         setNumFontKey(meta.key);
       }
     } catch (e) {
-      console.error(e);
       setError(e?.message || 'Không thể nạp font .TTF / .OTF này.');
     }
   };
@@ -719,6 +705,10 @@ export default function PrepressToolsStudio({
     if (!file) return;
     setError(null);
     try {
+      if (file.size > 32 * 1024 * 1024) {
+        setError('File dữ liệu vượt 32 MB. Hãy chia nhỏ danh sách để nhập.');
+        return;
+      }
       const isExcel =
         /\.xlsx$/i.test(file.name) ||
         file.type === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -744,8 +734,7 @@ export default function PrepressToolsStudio({
           ? field
           : { ...field, col: parsed.headers[Math.min(i, parsed.headers.length - 1)] }));
       }
-    } catch (e) {
-      console.error(e);
+    } catch {
       setError('Không thể đọc file dữ liệu VDP (.xlsx / .csv).');
     }
   };
@@ -794,11 +783,11 @@ export default function PrepressToolsStudio({
       const isLocal = window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost';
       const pdf = await pdfjsLib.getDocument({
         data: bytes.slice(),
-        cMapUrl: isLocal ? '/cmaps/' : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.0.227/cmaps/',
+        cMapUrl: isLocal ? '/cmaps/' : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/cmaps/',
         cMapPacked: true,
         standardFontDataUrl: isLocal
           ? '/standard_fonts/'
-          : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.0.227/standard_fonts/',
+          : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/standard_fonts/',
       }).promise;
       pdfjsDocRef.current = pdf;
 
@@ -838,7 +827,6 @@ export default function PrepressToolsStudio({
       );
       setVdpDefaultPageIndex((prev) => Math.min(prev, Math.max(0, pdf.numPages - 1)));
     } catch (e) {
-      console.error(e);
       setError('Không thể đọc file PDF này.');
     } finally {
       setLoading(false);
@@ -876,7 +864,7 @@ export default function PrepressToolsStudio({
         const isLocal = window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost';
         const pdf = await pdfjsLib.getDocument({
           data: pdfBytes.slice(),
-          cMapUrl: isLocal ? '/cmaps/' : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.0.227/cmaps/',
+          cMapUrl: isLocal ? '/cmaps/' : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/cmaps/',
           cMapPacked: true,
         }).promise;
 
@@ -980,7 +968,6 @@ export default function PrepressToolsStudio({
           }
         }
       } catch (e) {
-        console.error(e);
         if (!cancelled) {
           const errReport = {
             status: 'error',
@@ -1215,23 +1202,25 @@ export default function PrepressToolsStudio({
       };
 
       const buildPdfForBatches = async (batchesList, allowCutAndStack) => {
-        const outDoc = await PDFDocument.create();
-        const font = await embedVietnameseFont(outDoc, numFontKey);
-        const getEmbeddedForPage = createTemplateLoader(outDoc, srcPages);
+        const writer = await createRipWriter(sendToImpose || splitByBatch ? 0 : exportChunkSizePages, async outDoc => ({
+          font: await embedVietnameseFont(outDoc, numFontKey),
+          load: createTemplateLoader(outDoc, srcPages),
+        }), setProgressText);
+        const getEmbeddedForPage = index => writer.context.load(index);
         const { items: baseRecords } = expandNumberingBatches(batchesList, {
           totalPages: srcPages.length,
         });
-        if (baseRecords.length === 0) return outDoc;
+        if (baseRecords.length === 0) return writer;
         const expandedRecords = expandRecordsForMultiPart(baseRecords, repeatParts);
 
         if (allowCutAndStack && numCutAndStack && !sendToImpose) {
           await drawCutAndStack({
-            outDoc, font, entries: expandedRecords, repeatParts,
+            writer, entries: expandedRecords, repeatParts,
             sheet: PAPER_SIZES[numSheetKey] || PAPER_SIZES.D330x480,
             gutterMm: numGutterMm, sheetsPerBook, orderCode: numOrderCode,
             getTemplate: (record) => getEmbeddedForPage(record.pageIndex),
             drawOverlay: (page, entry, width, height, x, y) =>
-              drawBatchRecordOverlay(page, font, entry.item, width, height, x, y),
+              drawBatchRecordOverlay(page, writer.context.font, entry.item, width, height, x, y),
             describe: (entry) => entry.item.formattedText || entry.item.batchLabel,
             onProgress: setProgressText,
           });
@@ -1241,7 +1230,8 @@ export default function PrepressToolsStudio({
 
           for (let i = 0; i < totalTickets; i++) {
             const rec = expandedRecords[i].item;
-            const meta = await getEmbeddedForPage(rec.pageIndex);
+            let { outDoc, font } = await writer.nextPage();
+            let meta = await getEmbeddedForPage(rec.pageIndex);
             if (sheetsPerBook > 0 && i % sheetsPerBook === 0) {
               const bookIndex = Math.floor(i / sheetsPerBook) + 1;
               const sheetStart = i + 1;
@@ -1260,6 +1250,8 @@ export default function PrepressToolsStudio({
                 perSheet: 1,
                 orderCode: numOrderCode,
               });
+              ({ outDoc, font } = await writer.nextPage());
+              meta = await getEmbeddedForPage(rec.pageIndex);
             }
 
             const pg = outDoc.addPage([meta.width, meta.height]);
@@ -1272,7 +1264,7 @@ export default function PrepressToolsStudio({
             }
           }
         }
-        return outDoc;
+        return writer;
       };
 
       if (splitByBatch) {
@@ -1280,7 +1272,7 @@ export default function PrepressToolsStudio({
         for (let bi = 0; bi < numBatches.length; bi++) {
           const b = numBatches[bi];
           setProgressText(`Đang xuất Lô ${bi + 1}/${numBatches.length} (${b.label})...`);
-          const doc = await buildPdfForBatches([b], true);
+          const { doc } = await buildPdfForBatches([b], true);
           if (doc.getPageCount() === 0) continue;
           const safeLabel = String(b.label || `Lo_${bi + 1}`).replace(/[^\w\-]+/g, '_');
           const rangeTag =
@@ -1297,25 +1289,18 @@ export default function PrepressToolsStudio({
         }
         await triggerSequentialChunkDownloads(batchDownloads,numberingFeature(numBatches.length,numCutAndStack));
       } else {
-        const outDoc = await buildPdfForBatches(numBatches, true);
+        const writer = await buildPdfForBatches(numBatches, true);
         const outName = `${numCutAndStack && !sendToImpose ? 'CutStack_' : 'SoNhay_'}${base}.pdf`;
 
         if (sendToImpose && onSendToImpose) {
-          const outBytes = await outDoc.save();
+          const outBytes = await writer.doc.save();
           onSendToImpose(Object.assign(new File([outBytes], outName, { type: 'application/pdf' }),{billingFeature:numberingFeature(numBatches.length)}));
         } else {
-          const chunks = await splitPdfDocIntoRipChunks(outDoc, {
-            chunkSizePages: exportChunkSizePages,
-            baseFileName: outName,
-            onProgress: ({ partIndex, totalParts, fileName }) => {
-              setProgressText(`Đang tách file RIP phần ${partIndex}/${totalParts} (${fileName})...`);
-            },
-          });
+          const chunks = await writer.finish(outName);
           await triggerSequentialChunkDownloads(chunks,numberingFeature(numBatches.length,numCutAndStack));
         }
       }
     } catch (e) {
-      console.error(e);
       setError(e instanceof RangeError ? e.message : 'Lỗi khi xuất file chạy số nhảy.');
     } finally {
       setLoading(false);
@@ -1343,10 +1328,13 @@ export default function PrepressToolsStudio({
     for (let r = 0; r < n; r++) {
       for (let c = 0; c < n; c++) {
         if (mat[r][c] === 1) {
+          // Draw each contiguous dark run once, preserving the original outer overlap.
+          const start = c;
+          while (c + 1 < n && mat[r][c + 1] === 1) c++;
           pg.drawRectangle({
-            x: xPt + (c + qz) * cell,
+            x: xPt + (start + qz) * cell,
             y: yTopPt - (r + qz + 1) * cell,
-            width: cell + 0.05,
+            width: (c - start + 1) * cell + 0.05,
             height: cell + 0.05,
             color: qrColor,
           });
@@ -1370,19 +1358,21 @@ export default function PrepressToolsStudio({
       const expandedRows = expandRecordsForMultiPart(parsedVdp.rows, repeatParts);
       const srcDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
       const srcPages = srcDoc.getPages();
-      const outDoc = await PDFDocument.create();
-      const font = await embedVietnameseFont(outDoc, normalFont);
-      const profiles = new Map();
-      const fonts = new Map([[normalFont,font]]);
-      for (const {page} of ranges || []) {
-        if (profiles.has(page)) continue;
-        const profile = layout.layouts[page];
-        const key = profile?.fontKey || 'roboto-regular';
-        if (!fonts.has(key)) fonts.set(key,await embedVietnameseFont(outDoc,key));
-        const digitFont = profile?.reference ? await embedReference(outDoc,profile.reference.data) : fonts.get(key);
-        profiles.set(page,{digitFont,face:profile?.face,fields:profile?.fields || [{...initialVdpFields.current[0],id:'serial',col:'STT',color:'#000000'}]});
-      }
-      const getEmbeddedVdpPage = createTemplateLoader(outDoc, srcPages);
+      const writer = await createRipWriter(sendToImpose ? 0 : exportChunkSizePages, async outDoc => {
+        const font = await embedVietnameseFont(outDoc, normalFont);
+        const profiles = new Map();
+        const fonts = new Map([[normalFont,font]]);
+        for (const {page} of ranges || []) {
+          if (profiles.has(page)) continue;
+          const profile = layout.layouts[page];
+          const key = profile?.fontKey || 'roboto-regular';
+          if (!fonts.has(key)) fonts.set(key,await embedVietnameseFont(outDoc,key));
+          const digitFont = profile?.reference ? await embedReference(outDoc,profile.reference.data) : fonts.get(key);
+          profiles.set(page,{digitFont,face:profile?.face,fields:profile?.fields || [{...initialVdpFields.current[0],id:'serial',col:'STT',color:'#000000'}]});
+        }
+        return { font, profiles, load: createTemplateLoader(outDoc, srcPages) };
+      }, setProgressText);
+      const getEmbeddedVdpPage = index => writer.context.load(index);
       const firstHeader = parsedVdp.headers[0] || '';
 
       const getRowTemplate = (row) => getEmbeddedVdpPage(row[templatePage] ?? resolveVdpTemplatePageIndex(row, {
@@ -1399,6 +1389,7 @@ export default function PrepressToolsStudio({
       };
 
       const drawVdpRowFields = (pg, row, rowIndex, originX, originY, itemHpt) => {
+        const { profiles, font } = writer.context;
         const profile = profiles.get(row[templatePage]);
         const digitFont = profile?.digitFont || font;
         for (const f of profile?.fields || vdpFields) {
@@ -1442,7 +1433,7 @@ export default function PrepressToolsStudio({
 
       if (vdpCutAndStack && !sendToImpose) {
         await drawCutAndStack({
-          outDoc, font, entries: expandedRows, repeatParts,
+          writer, entries: expandedRows, repeatParts,
           sheet: PAPER_SIZES[vdpSheetKey] || PAPER_SIZES.D330x480,
           gutterMm: vdpGutterMm, sheetsPerBook, orderCode: numOrderCode,
           getTemplate: getRowTemplate,
@@ -1455,7 +1446,8 @@ export default function PrepressToolsStudio({
         const totalBooks = sheetsPerBook > 0 ? Math.ceil(totalExpanded / sheetsPerBook) : 0;
         for (let i = 0; i < totalExpanded; i++) {
           const entry = expandedRows[i];
-          const meta = await getRowTemplate(entry.item);
+          let { outDoc, font } = await writer.nextPage();
+          let meta = await getRowTemplate(entry.item);
 
           if (sheetsPerBook > 0 && i % sheetsPerBook === 0) {
             const bookIndex = Math.floor(i / sheetsPerBook) + 1;
@@ -1475,6 +1467,8 @@ export default function PrepressToolsStudio({
               perSheet: 1,
               orderCode: numOrderCode,
             });
+            ({ outDoc, font } = await writer.nextPage());
+            meta = await getRowTemplate(entry.item);
           }
 
           const pg = outDoc.addPage([meta.width, meta.height]);
@@ -1492,20 +1486,13 @@ export default function PrepressToolsStudio({
       const base = (sourceFile?.name || 'VDP').replace(/\.pdf$/i, '');
       const outName = `${vdpCutAndStack && !sendToImpose ? 'CutStack_VDP_' : 'VDP_'}${base}.pdf`;
       if (sendToImpose && onSendToImpose) {
-        const outBytes = await outDoc.save();
+        const outBytes = await writer.doc.save();
         onSendToImpose(Object.assign(new File([outBytes], outName, { type: 'application/pdf' }),{billingFeature:numberingFeature(2)}));
       } else {
-        const chunks = await splitPdfDocIntoRipChunks(outDoc, {
-          chunkSizePages: exportChunkSizePages,
-          baseFileName: outName,
-          onProgress: ({ partIndex, totalParts, fileName }) => {
-            setProgressText(`Đang tách file RIP phần ${partIndex}/${totalParts} (${fileName})...`);
-          },
-        });
+        const chunks = await writer.finish(outName);
         await triggerSequentialChunkDownloads(chunks,numberingFeature(2,vdpCutAndStack));
       }
     } catch (e) {
-      console.error(e);
       setError(e instanceof RangeError ? e.message : 'Lỗi khi xuất file trộn dữ liệu VDP.');
     } finally {
       setLoading(false);

@@ -224,11 +224,11 @@ export default function PdfCanvasPreview({
       const isLocalDesktop = window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost';
       const loadingTask = pdfjsLib.getDocument({
         data: bytes.slice(),
-        cMapUrl: isLocalDesktop ? '/cmaps/' : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.0.227/cmaps/',
+        cMapUrl: isLocalDesktop ? '/cmaps/' : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/cmaps/',
         cMapPacked: true,
         standardFontDataUrl: isLocalDesktop
           ? '/standard_fonts/'
-          : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.0.227/standard_fonts/',
+          : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/standard_fonts/',
       });
       try {
         const pdf = await loadingTask.promise;

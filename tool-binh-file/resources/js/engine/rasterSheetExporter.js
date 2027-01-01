@@ -278,11 +278,11 @@ export async function exportPdfBytesAsRaster({
 
   const loadingTask = pdfjsLib.getDocument({
     data: pdfDataCopy,
-    cMapUrl: isLocalHost ? '/cmaps/' : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.0.227/cmaps/',
+    cMapUrl: isLocalHost ? '/cmaps/' : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/cmaps/',
     cMapPacked: true,
     standardFontDataUrl: isLocalHost
       ? '/standard_fonts/'
-      : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.0.227/standard_fonts/',
+      : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/standard_fonts/',
   });
 
   const pdfDoc = await loadingTask.promise;

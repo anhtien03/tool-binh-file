@@ -94,6 +94,35 @@ fn swap(
     }
     Ok(())
 }
+pub fn cleanup_stale_backups() {
+    if let Ok(exe) = std::env::current_exe() {
+        cleanup_backups_in(&exe);
+    }
+}
+fn cleanup_backups_in(exe: &Path) {
+    let Some(dir) = exe.parent() else {
+        return;
+    };
+    let Some(stem) = exe.file_stem().and_then(|s| s.to_str()) else {
+        return;
+    };
+    let prefix = format!("{stem}.");
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path == exe || !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if name.starts_with(&prefix) && (name.ends_with(".bak") || name.ends_with(".tmp.exe")) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
 #[tauri::command]
 pub fn update_progress() -> i32 {
     PROGRESS.load(Ordering::Relaxed)
@@ -180,4 +209,23 @@ fn rollback() {
     fs::remove_file(e).unwrap();
     fs::remove_file(b).unwrap();
     fs::remove_dir(dir).unwrap();
+}
+#[test]
+fn cleanup_removes_stale_backups_only() {
+    let dir = std::env::temp_dir().join(crate::license::random().unwrap());
+    fs::create_dir(&dir).unwrap();
+    let exe = dir.join("PrintKit-Desktop.exe");
+    let stale_bak = dir.join("PrintKit-Desktop.5.6.0.abcdef12.bak");
+    let stale_tmp = dir.join("PrintKit-Desktop.deadbeef.tmp.exe");
+    let unrelated = dir.join("customer-job.bak");
+    fs::write(&exe, b"exe").unwrap();
+    fs::write(&stale_bak, b"old").unwrap();
+    fs::write(&stale_tmp, b"tmp").unwrap();
+    fs::write(&unrelated, b"keep").unwrap();
+    cleanup_backups_in(&exe);
+    assert!(exe.exists());
+    assert!(!stale_bak.exists());
+    assert!(!stale_tmp.exists());
+    assert!(unrelated.exists());
+    let _ = fs::remove_dir_all(&dir);
 }

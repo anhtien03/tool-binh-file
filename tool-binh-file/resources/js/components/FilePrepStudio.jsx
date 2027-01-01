@@ -383,11 +383,11 @@ export default function FilePrepStudio({
       (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost');
     const pdf = await pdfjsLib.getDocument({
       data: bytes.slice(),
-      cMapUrl: isLocalDesktop ? '/cmaps/' : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.0.227/cmaps/',
+      cMapUrl: isLocalDesktop ? '/cmaps/' : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/cmaps/',
       cMapPacked: true,
       standardFontDataUrl: isLocalDesktop
         ? '/standard_fonts/'
-        : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.0.227/standard_fonts/',
+        : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/standard_fonts/',
     }).promise;
 
     try {
@@ -724,11 +724,11 @@ export default function FilePrepStudio({
       const isLocalDesktop = window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost';
       const pdf = await pdfjsLib.getDocument({
         data: bytes.slice(),
-        cMapUrl: isLocalDesktop ? '/cmaps/' : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.0.227/cmaps/',
+        cMapUrl: isLocalDesktop ? '/cmaps/' : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/cmaps/',
         cMapPacked: true,
         standardFontDataUrl: isLocalDesktop
           ? '/standard_fonts/'
-          : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.0.227/standard_fonts/',
+          : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/standard_fonts/',
       }).promise;
       const loaded = [];
       for (let p = 1; p <= pdf.numPages; p++) {
